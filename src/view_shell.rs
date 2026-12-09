@@ -22,6 +22,7 @@ impl Render for Estiba {
         let width = f32::from(window.viewport_size().width);
         let narrow = width < 1200.;
         let short = f32::from(window.viewport_size().height) < 720.;
+        self.sync_disk(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(narrow, short, cx).into_any_element(),
@@ -617,9 +618,10 @@ impl Estiba {
             ],
             Mode::Disk => &[
                 ("M", "Mark for deletion"),
+                ("Z", "Zoom the map"),
+                ("Tab", "Next list"),
                 ("Enter", "Show in browse"),
                 ("F5", "Rescan"),
-                ("Ctrl+1", "Browse"),
             ],
             Mode::Deletion => &[
                 ("Space", "Keep or skip"),

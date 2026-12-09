@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::{
+    disk::DiskView,
     files::{self, Bookmark, Drive, Entry},
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
@@ -242,7 +243,8 @@ pub struct Estiba {
     pub confirm: Option<Confirm>,
     pub deleting: bool,
 
-    pub scan: Option<Rc<Scan>>,
+    pub scan: Option<Arc<Scan>>,
+    pub disk: DiskView,
     /// Changes whenever the scan does, so cached layouts know to rebuild.
     pub scan_generation: u64,
     pub scan_free: u64,
@@ -304,6 +306,7 @@ impl Estiba {
             confirm: None,
             deleting: false,
             scan: None,
+            disk: DiskView::default(),
             scan_generation: 0,
             scan_free: 0,
             show_free: false,
@@ -642,7 +645,7 @@ impl Estiba {
         self.marks
             .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
         self.marked_paths = self.marks.iter().map(|mark| mark.path.clone()).collect();
-        let nodes = match &self.scan {
+        let nodes = match &self.shown_scan() {
             Some(scan) => self
                 .marks
                 .iter()
@@ -783,7 +786,7 @@ impl Estiba {
         let mut freed = 0;
 
         if let Some(scan) = &mut self.scan {
-            let scan = Rc::make_mut(scan);
+            let scan = Arc::make_mut(scan);
             for path in &gone {
                 if let Some(node) = scan.find(path) {
                     freed += scan.node(node).size;
@@ -905,7 +908,7 @@ impl Estiba {
                     } else {
                         0
                     };
-                    this.scan = Some(Rc::new(scan));
+                    this.scan = Some(Arc::new(scan));
                     this.scan_generation += 1;
                     this.expanded = HashSet::from([scan::ROOT]);
                     this.disk_cursor = 0;
@@ -929,7 +932,7 @@ impl Estiba {
     pub fn rebuild_rows(&mut self) {
         let selected = self.rows.get(self.disk_cursor).map(|&(node, _)| node);
         self.rows.clear();
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let mut pending = vec![(scan::ROOT, 0u16)];
@@ -961,7 +964,7 @@ impl Estiba {
 
     /// Puts the tree cursor on `node`, opening the folders above it.
     pub fn reveal_node(&mut self, node: u32) {
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let lineage = scan.lineage(node);
@@ -984,7 +987,7 @@ impl Estiba {
     }
 
     fn disk_expand(&mut self) {
-        let (Some(scan), Some(node)) = (self.scan.clone(), self.disk_node()) else {
+        let (Some(scan), Some(node)) = (self.shown_scan(), self.disk_node()) else {
             return;
         };
         if !scan.node(node).is_dir || scan.node(node).children.is_empty() {
@@ -998,7 +1001,7 @@ impl Estiba {
     }
 
     fn disk_collapse(&mut self) {
-        let (Some(scan), Some(node)) = (self.scan.clone(), self.disk_node()) else {
+        let (Some(scan), Some(node)) = (self.shown_scan(), self.disk_node()) else {
             return;
         };
         if self.expanded.remove(&node) {
@@ -1011,7 +1014,7 @@ impl Estiba {
     }
 
     pub fn show_node_in_browse(&mut self, node: u32) {
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let path = scan.path_of(node);
@@ -1022,8 +1025,8 @@ impl Estiba {
         }
     }
 
-    fn node_entry(&self, node: u32) -> Option<Entry> {
-        let scan = self.scan.as_ref()?;
+    pub fn node_entry(&self, node: u32) -> Option<Entry> {
+        let scan = self.shown_scan()?;
         if node == scan::ROOT || node == treemap::FREE_SPACE {
             return None;
         }
@@ -1582,6 +1585,9 @@ impl Estiba {
     fn disk_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
         if key == "escape" && self.scanning.is_some() {
             self.stop_scan();
+            return;
+        }
+        if self.disk_pane_key(key, shift, cx) {
             return;
         }
         match key {

@@ -3,7 +3,9 @@
 
 mod app;
 mod assets;
+mod disk;
 mod files;
+mod query;
 mod scan;
 mod settings;
 mod theme;

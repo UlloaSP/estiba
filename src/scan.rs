@@ -6,7 +6,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -18,11 +18,13 @@ use std::{
 
 use rayon::prelude::*;
 
-use crate::theme::{CATEGORY_COUNT, Category};
+use crate::{
+    query::Query,
+    theme::{CATEGORY_COUNT, Category},
+};
 
 pub const ROOT: u32 = 0;
 const NO_PARENT: u32 = u32::MAX;
-const LARGEST_FILES: usize = 200;
 
 #[derive(Clone)]
 pub struct Node {
@@ -55,7 +57,7 @@ pub struct Scan {
     pub root: PathBuf,
     pub nodes: Vec<Node>,
     pub extensions: Vec<ExtensionStat>,
-    /// The largest files, largest first.
+    /// Every file, largest first.
     pub largest: Vec<u32>,
     pub finished: SystemTime,
     pub elapsed: Duration,
@@ -141,10 +143,11 @@ fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
 #[derive(Default)]
 struct Totals {
     extensions: HashMap<Box<str>, (u64, u64)>,
-    largest: BinaryHeap<Reverse<(u64, u32)>>,
+    files: Vec<u32>,
 }
 
-fn extension_of(name: &str) -> String {
+/// Lower case, without the dot. Empty when the name has none.
+pub fn extension_of(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && ext.len() <= 12 => ext.to_ascii_lowercase(),
         _ => String::new(),
@@ -184,10 +187,7 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
         stat.0 += file.size;
         stat.1 += 1;
 
-        totals.largest.push(Reverse((file.size, child)));
-        if totals.largest.len() > LARGEST_FILES {
-            totals.largest.pop();
-        }
+        totals.files.push(child);
 
         nodes.push(Node {
             name: file.name,
@@ -264,27 +264,32 @@ pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
     if progress.cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let mut nodes = Vec::with_capacity(progress.files.load(Ordering::Relaxed) as usize + 1024);
+    let files = progress.files.load(Ordering::Relaxed) as usize;
+    let mut scan = assemble(root.to_path_buf(), raw, files);
+    scan.elapsed = started.elapsed();
+    scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
+    Some(scan)
+}
+
+/// Turns what a walk found into the tree the views read.
+fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
+    let mut nodes = Vec::with_capacity(files + 1024);
     let mut totals = Totals::default();
     flatten(raw, NO_PARENT, &mut nodes, &mut totals);
     nodes.shrink_to_fit();
 
-    let mut largest: Vec<(u64, u32)> = totals
-        .largest
-        .into_iter()
-        .map(|Reverse(pair)| pair)
-        .collect();
-    largest.sort_by_key(|&pair| Reverse(pair));
+    let mut largest = totals.files;
+    largest.par_sort_unstable_by_key(|&file| (Reverse(nodes[file as usize].size), file));
 
-    Some(Scan {
-        root: root.to_path_buf(),
+    Scan {
+        root,
         extensions: sorted_extensions(&totals.extensions),
-        largest: largest.into_iter().map(|(_, index)| index).collect(),
+        largest,
         nodes,
         finished: SystemTime::now(),
-        elapsed: started.elapsed(),
-        unreadable: progress.unreadable.load(Ordering::Relaxed),
-    })
+        elapsed: Duration::ZERO,
+        unreadable: 0,
+    }
 }
 
 impl Scan {
@@ -334,7 +339,8 @@ impl Scan {
         Some(current)
     }
 
-    fn is_inside(&self, mut index: u32, ancestor: u32) -> bool {
+    /// Whether `index` is `ancestor` or somewhere inside it.
+    pub fn is_inside(&self, mut index: u32, ancestor: u32) -> bool {
         loop {
             if index == ancestor {
                 return true;
@@ -344,6 +350,61 @@ impl Scan {
                 None => return false,
             }
         }
+    }
+
+    /// False for a node that [`Scan::remove`] took out, and for what was
+    /// inside it.
+    pub fn is_attached(&self, index: u32) -> bool {
+        (index as usize) < self.nodes.len() && self.is_inside(index, ROOT)
+    }
+
+    /// The same scan with only the files that pass `query`, and the folders
+    /// that still hold something. Node numbers are not the same as here.
+    pub fn filtered(&self, query: &Query, now: SystemTime) -> Scan {
+        let root = self.node(ROOT);
+        let raw = self
+            .matching(ROOT, query, now, 0)
+            .unwrap_or_else(|| RawDir {
+                name: root.name.clone(),
+                modified: root.modified,
+                files: Vec::new(),
+                dirs: Vec::new(),
+            });
+        let mut scan = assemble(self.root.clone(), raw, 0);
+        scan.finished = self.finished;
+        scan.elapsed = self.elapsed;
+        scan.unreadable = self.unreadable;
+        scan
+    }
+
+    fn matching(&self, index: u32, query: &Query, now: SystemTime, words: u32) -> Option<RawDir> {
+        let node = self.node(index);
+        // The scanned folder's own name is a whole path, and not a place to
+        // look for words.
+        let words = if index == ROOT {
+            0
+        } else {
+            words | query.words_in(&node.name)
+        };
+        let mut dir = RawDir {
+            name: node.name.clone(),
+            modified: node.modified,
+            files: Vec::new(),
+            dirs: Vec::new(),
+        };
+        for &child in &node.children {
+            let info = self.node(child);
+            if info.is_dir {
+                dir.dirs.extend(self.matching(child, query, now, words));
+            } else if query.accepts(&info.name, info.size, info.modified, now, words) {
+                dir.files.push(RawFile {
+                    name: info.name.clone(),
+                    size: info.size,
+                    modified: info.modified,
+                });
+            }
+        }
+        (index == ROOT || !dir.files.is_empty() || !dir.dirs.is_empty()).then_some(dir)
     }
 
     /// Takes a deleted file or folder out of the totals. The root stays.
@@ -360,12 +421,14 @@ impl Scan {
         }
 
         let mut extensions: HashMap<Box<str>, (u64, u64)> = HashMap::new();
+        let mut gone: HashSet<u32> = HashSet::new();
         let mut pending = vec![index];
         while let Some(current) = pending.pop() {
             let node = self.node(current);
             if node.is_dir {
                 pending.extend_from_slice(&node.children);
             } else {
+                gone.insert(current);
                 let stat = extensions
                     .entry(extension_of(&node.name).into())
                     .or_default();
@@ -386,15 +449,13 @@ impl Scan {
                 .then_with(|| a.extension.cmp(&b.extension))
         });
 
-        let largest = std::mem::take(&mut self.largest);
-        self.largest = largest
-            .into_iter()
-            .filter(|&file| !self.is_inside(file, index))
-            .collect();
+        self.largest.retain(|file| !gone.contains(file));
 
         self.nodes[parent as usize]
             .children
             .retain(|&child| child != index);
+        // Cut loose, so that nothing takes it for part of the scan any more.
+        self.nodes[index as usize].parent = NO_PARENT;
         let mut current = Some(parent);
         while let Some(ancestor) = current {
             let node = &mut self.nodes[ancestor as usize];
@@ -494,6 +555,63 @@ mod tests {
             .map(|&child| &*scan.node(child).name)
             .collect();
         assert_eq!(top, ["media", "src", "notes.txt"]);
+    }
+
+    #[test]
+    fn every_file_is_listed_largest_first() {
+        let dir = fixture("files");
+        let scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<&str> = scan
+            .largest
+            .iter()
+            .map(|&file| &*scan.node(file).name)
+            .collect();
+        assert_eq!(names, ["holiday.mp4", "cover.png", "main.rs", "notes.txt"]);
+    }
+
+    #[test]
+    fn what_was_removed_is_no_longer_attached() {
+        let dir = fixture("attached");
+        let mut scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let media = scan.find(&dir.join("media")).unwrap();
+        let clips = scan.find(&dir.join("media/clips")).unwrap();
+        let video = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
+        assert!(scan.is_attached(video));
+        scan.remove(clips);
+        assert!(!scan.is_attached(clips));
+        assert!(!scan.is_attached(video));
+        assert!(scan.is_attached(media));
+        assert!(!scan.is_attached(9999));
+    }
+
+    #[test]
+    fn a_filtered_scan_keeps_only_what_passes() {
+        let dir = fixture("filtered");
+        let whole = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+
+        let videos = whole.filtered(&Query::parse("type:video"), now);
+        assert_eq!(videos.total(), 5000);
+        assert_eq!(videos.node(ROOT).files, 1);
+        assert_eq!(videos.root, whole.root);
+        assert!(videos.find(&dir.join("media/clips/holiday.mp4")).is_some());
+        // Folders left with nothing in them are gone too.
+        assert!(videos.find(&dir.join("src")).is_none());
+        assert_eq!(videos.extensions.len(), 1);
+        assert_eq!(videos.largest.len(), 1);
+
+        // A word found in a folder's name takes everything inside it.
+        let media = whole.filtered(&Query::parse("MEDIA"), now);
+        assert_eq!(media.total(), 5700);
+        let small = whole.filtered(&Query::parse("media <1kb"), now);
+        assert_eq!(small.total(), 700);
+
+        let nothing = whole.filtered(&Query::parse("no-such-thing"), now);
+        assert_eq!(nothing.total(), 0);
+        assert!(nothing.node(ROOT).children.is_empty());
     }
 
     #[test]

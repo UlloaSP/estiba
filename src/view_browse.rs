@@ -575,7 +575,7 @@ impl Estiba {
     fn folder_children(
         &self,
         entries: &Rc<Vec<Entry>>,
-        scanned: Option<&(Rc<crate::scan::Scan>, u32)>,
+        scanned: Option<&(std::sync::Arc<crate::scan::Scan>, u32)>,
     ) -> Rc<Vec<(Entry, Option<u64>)>> {
         let mut children: Vec<(Entry, Option<u64>)> = match scanned {
             Some((scan, node)) => {
