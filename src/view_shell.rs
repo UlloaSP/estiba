@@ -1,7 +1,7 @@
 //! The window frame: title bar with tabs, toolbar, rail, status bar and the
 //! permanent-delete dialog.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontFeatures, FontWeight, InteractiveElement, IntoElement,
@@ -10,10 +10,11 @@ use gpui::{
 };
 
 use crate::{
-    app::{Estiba, InputKind, Mode},
+    app::{Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, format_size},
     theme::*,
     ui::{ButtonKind, button, clipped, hint, icon, icon_button, meter},
+    update::{self, Track},
 };
 
 impl Render for Estiba {
@@ -51,6 +52,9 @@ impl Render for Estiba {
                     .child(div().flex_1().min_w_0().h_full().flex().child(body)),
             )
             .child(self.render_status(narrow))
+            .when(self.updates.panel.is_some(), |root| {
+                root.child(self.render_about(cx))
+            })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
             })
@@ -134,12 +138,20 @@ impl Estiba {
             .bg(c(CHROME))
             .child(
                 div()
+                    .id("about")
+                    .occlude()
                     .w(px(40.))
                     .h_full()
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(TAB_HOVER)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_about();
+                        cx.notify();
+                    }))
                     .child(app_mark()),
             )
             .children(tabs)
@@ -162,6 +174,7 @@ impl Estiba {
                     .child(icon("icons/plus.svg", 14., TEXT_2)),
             )
             .child(div().flex_1().h_full())
+            .children(self.render_update_pill(cx))
             .child(
                 div()
                     .h_full()
@@ -664,11 +677,298 @@ impl Estiba {
                     format_size(drive.total)
                 )))
             })
+            .when(
+                matches!(
+                    self.updates.state,
+                    UpdateState::Ready { .. } | UpdateState::Blocked { .. }
+                ),
+                |bar| bar.child(hint("Ctrl+,", "Update")),
+            )
             .children(
                 hints
                     .iter()
                     .take(shown)
                     .map(|&(key, label)| hint(key, label)),
+            )
+    }
+
+    /// The one place an update speaks up by itself: a small control in the
+    /// title bar, there only while there is something to say.
+    fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (glyph, label, fraction) = match &self.updates.state {
+            UpdateState::Idle => return None,
+            UpdateState::Downloading { progress, .. } => {
+                let done = progress.done.load(Ordering::Relaxed) as f32;
+                let total = progress.total.load(Ordering::Relaxed) as f32;
+                let fraction = if total > 0. {
+                    (done / total).min(1.)
+                } else {
+                    0.
+                };
+                (
+                    "icons/download.svg",
+                    format!("Downloading update {:.0}%", fraction * 100.),
+                    Some(fraction),
+                )
+            }
+            UpdateState::Ready { .. } => (
+                "icons/refresh-cw.svg",
+                "Restart to update".to_string(),
+                None,
+            ),
+            UpdateState::Blocked { .. } => {
+                ("icons/download.svg", "Update available".to_string(), None)
+            }
+            UpdateState::Failed { .. } => (
+                "icons/triangle-alert.svg",
+                "Update failed".to_string(),
+                None,
+            ),
+            UpdateState::Restarting => (
+                "icons/refresh-cw.svg",
+                "Restarting\u{2026}".to_string(),
+                None,
+            ),
+        };
+        let ready = matches!(self.updates.state, UpdateState::Ready { .. });
+        Some(
+            div()
+                .h_full()
+                .px(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(
+                    div()
+                        .id("update")
+                        .occlude()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(c(LINE_2))
+                        .bg(c(RAISED))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(c(RAISED_HOVER)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if ready {
+                                this.restart_to_update(cx);
+                            } else {
+                                this.toggle_about();
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(glyph, 14., TEXT))
+                        .child(label)
+                        .when_some(fraction, |pill, fraction| {
+                            pill.child(meter(fraction, 48., 4., BONE, METER_TRACK))
+                        }),
+                ),
+        )
+    }
+
+    /// Which version this is and how it keeps itself up to date. Opened from
+    /// the app mark or with Ctrl+comma.
+    fn render_about(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions = self.update_actions();
+        let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);
+        let is_focused = |action: UpdateAction| actions.get(focused) == Some(&action);
+        let run = |action: UpdateAction| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.run_update_action(action, cx);
+                let position = this
+                    .update_actions()
+                    .iter()
+                    .position(|other| *other == action);
+                if let (Some(panel), Some(position)) = (&mut this.updates.panel, position) {
+                    *panel = position;
+                }
+                cx.notify();
+            })
+        };
+
+        let track = |track: Track, id: &'static str| {
+            let on = self.updates.track == track;
+            div()
+                .id(id)
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(c(if is_focused(UpdateAction::Track(track)) {
+                    BONE
+                } else if on {
+                    RAISED
+                } else {
+                    HOLD
+                }))
+                .text_color(c(if on { TEXT } else { TEXT_2 }))
+                .when(on, |segment| segment.bg(c(RAISED)))
+                .when(!on, |segment| segment.hover(|style| style.bg(c(HOVER))))
+                .on_click(run(UpdateAction::Track(track)))
+                .child(track.label())
+        };
+
+        let main = actions
+            .iter()
+            .copied()
+            .find(|action| matches!(action, UpdateAction::Check | UpdateAction::Restart));
+        let blocked = matches!(self.updates.state, UpdateState::Blocked { .. });
+        let fraction = match &self.updates.state {
+            UpdateState::Downloading { progress, .. } => {
+                let total = progress.total.load(Ordering::Relaxed);
+                Some(if total > 0 {
+                    progress.done.load(Ordering::Relaxed) as f32 / total as f32
+                } else {
+                    0.
+                })
+            }
+            _ => None,
+        };
+
+        div()
+            .id("about-scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.updates.panel = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("about-panel")
+                    .occlude()
+                    .absolute()
+                    .top(px(TITLE_BAR_H - 2.))
+                    .left(px(8.))
+                    .w(px(340.))
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .rounded(px(6.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(LINE_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(app_mark())
+                            .child(
+                                div()
+                                    .text_size(px(17.))
+                                    .line_height(px(22.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Estiba"),
+                            )
+                            .child(
+                                clipped(update::RUNNING)
+                                    .flex_1()
+                                    .pt(px(2.))
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.))
+                                    .text_color(c(TEXT_2)),
+                            ),
+                    )
+                    .when(self.updates.running.is_some(), |panel| {
+                        panel.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_color(c(TEXT_2)).child("Updates"))
+                                .child(
+                                    div()
+                                        .p(px(2.))
+                                        .flex()
+                                        .gap(px(2.))
+                                        .rounded(px(4.))
+                                        .bg(c(HOLD))
+                                        .border_1()
+                                        .border_color(c(LINE))
+                                        .child(track(Track::Stable, "track-stable"))
+                                        .child(track(Track::Nightly, "track-nightly")),
+                                ),
+                        )
+                    })
+                    .child(div().text_color(c(TEXT_2)).child(self.update_status()))
+                    .when_some(fraction, |panel, fraction| {
+                        panel.child(
+                            div()
+                                .h(px(4.))
+                                .w_full()
+                                .rounded(px(2.))
+                                .bg(c(METER_TRACK))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(fraction.clamp(0., 1.)))
+                                        .bg(c(BONE)),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt(px(2.))
+                            .flex()
+                            .gap(px(8.))
+                            .when_some(main, |row, action| {
+                                let restart = action == UpdateAction::Restart;
+                                row.child(
+                                    button(
+                                        "about-main",
+                                        match action {
+                                            UpdateAction::Restart => "Restart to update",
+                                            _ if self.updates.checking => "Checking\u{2026}",
+                                            _ if matches!(
+                                                self.updates.state,
+                                                UpdateState::Failed { .. }
+                                            ) =>
+                                            {
+                                                "Try again"
+                                            }
+                                            _ => "Check for updates",
+                                        },
+                                        if restart {
+                                            ButtonKind::Primary
+                                        } else {
+                                            ButtonKind::Plain
+                                        },
+                                        is_focused(action),
+                                    )
+                                    .on_click(run(action)),
+                                )
+                            })
+                            .child(
+                                button(
+                                    "about-releases",
+                                    "Release page",
+                                    if blocked {
+                                        ButtonKind::Primary
+                                    } else {
+                                        ButtonKind::Plain
+                                    },
+                                    is_focused(UpdateAction::ReleasePage),
+                                )
+                                .on_click(run(UpdateAction::ReleasePage)),
+                            ),
+                    ),
             )
     }
 

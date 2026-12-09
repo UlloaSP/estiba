@@ -68,6 +68,26 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// One file or folder, described the way [`read_dir`] describes it.
+pub fn entry_at(path: &Path) -> Option<Entry> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let is_dir = meta.is_dir();
+    Some(Entry {
+        category: if is_dir {
+            Category::Other
+        } else {
+            Category::from_name(&name)
+        },
+        name: name.into(),
+        path: path.to_path_buf(),
+        is_dir,
+        size: if is_dir { 0 } else { meta.len() },
+        modified: meta.modified().ok(),
+        hidden: meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+    })
+}
+
 fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     let lower = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
     lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
@@ -246,6 +266,10 @@ pub fn format_time(time: Option<SystemTime>) -> String {
             .to_string(),
         None => String::new(),
     }
+}
+
+pub fn format_clock(time: SystemTime) -> String {
+    DateTime::<Local>::from(time).format("%H:%M").to_string()
 }
 
 /// The folder chain from the drive root down to `path`, for the breadcrumb.
