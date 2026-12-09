@@ -641,6 +641,8 @@ impl Estiba {
                 ("/", "Filter"),
                 ("Tab", "Next list"),
                 ("Enter", "Show in browse"),
+                ("A", "By age"),
+                ("Ctrl+S", "Export"),
                 ("F5", "Rescan"),
             ],
             Mode::Deletion => &[

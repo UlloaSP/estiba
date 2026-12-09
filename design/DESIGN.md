@@ -79,7 +79,7 @@ Why Atkinson: it was designed so that easily confused glyphs (I l 1, O 0, rn m) 
 | Tile | 11 / 13px | 600 name, 400 size | Treemap tile labels, group headers (11 / 16px) |
 | Keycap | 11px Mono | 500 | Key hints |
 | Preview title | 15 / 20px | 600 | File or folder name at the top of the preview |
-| Section title | 13px | 600 | "File types", "Files by size", "Largest inside" |
+| Section title | 13px | 600 | "File types" and "Last changed" (one list, two titles: the one shown is in the text colour, the other is dimmed and clickable), "Files by size", "Largest inside" |
 | Screen title | 18px (17px in dialogs) | 600 | "Choose a drive to scan", dialog titles |
 | Big number | 28 / 31px, letter-spacing −0.01em | 600 | Folder size in folder preview, total in deletion list |
 
@@ -191,7 +191,7 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 | No scan yet | — | Centered 560px block: "Choose a drive to scan", a bordered list of drives (icon, name, file system and usage, meter, Scan button; the system drive's button is primary), then "Scan a folder" and "Open a saved scan" |
 | Scanning, file table | Drive picker, "Reading the file table: N of M records", 220px progress bar (`bone` on `meter-track`), Stop | Tree and treemap update live from what has been read. Unread bytes (used space minus found) are one "Not read yet" block |
 | Scanning, not administrator | Same, with "Scanning folders: X of Y found" (progress = found bytes / used bytes from the volume) and the current folder in Mono `text-3`, ellipsized | A notice under the scan row: 1px `line-2` border, radius 6, `deck` fill, `shield-alert` icon: "Estiba is not running as administrator, so it is scanning folder by folder instead of reading the file table." then in `text-2`: "The result is the same, it just takes a few minutes instead of a few seconds." Buttons "Restart as administrator" and a dismiss ×. |
-| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Files by size |
+| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Export CSV, Save picture, Rescan, Scan something else | Tree, legend, treemap, readout, File types, Files by size |
 
 ## Previews
 

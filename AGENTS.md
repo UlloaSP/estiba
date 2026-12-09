@@ -97,7 +97,7 @@ Most changes need no new documentation. The code can be read.
 - `src/view_shell.rs`, `src/view_browse.rs`, `src/view_disk.rs`, `src/view_delete.rs`: drawing. The shell is the title bar, toolbar, rail, status bar and dialogs.
 - `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter.
 - `src/cleanup.rs`: the state of clearing out beyond the marks: the look for warnings before something is deleted. `src/caution.rs`: what makes a warning, without GPUI: the places that belong to Windows, and the files a program has open.
-- `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. None of them knows about GPUI.
+- `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
