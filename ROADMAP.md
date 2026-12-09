@@ -12,13 +12,30 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Back and forward history
 - [ ] Second pane
 - [ ] Sort by size, date or type
+- [ ] Details view with date, type and size columns; thumbnail grid for photo folders
+- [ ] Folders refresh by themselves when their contents change
+- [ ] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
 - [ ] Copy, move, rename, new folder, with undo
+- [ ] Copy and paste to and from Windows Explorer and other apps
+- [ ] A queue for long copies and moves: progress, pause, cancel, what to do on a name clash
 - [ ] Bulk rename
 - [ ] User bookmarks and recent folders
 - [ ] Jump to any folder by typing part of its name
+- [ ] Command palette: every action by name
+- [ ] Search inside a folder and its subfolders, by name and by content
+- [ ] Flat view: every file under a folder in one list
 - [ ] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
 - [ ] Archives opened as folders (zip, 7z, tar)
+- [ ] Compress to zip and extract here
+- [ ] Recycle Bin as a folder, with restore
+- [ ] Network shares, WSL and long paths
+- [ ] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
+- [ ] Properties, open with, copy path, open a terminal here
+- [ ] Folder sizes measured in the background, without a scan
+- [ ] Compare two folders and sync one to the other
+- [ ] Git status next to files in a repository
+- [ ] Tags and colour labels
 - [ ] Editable key bindings
 
 ## Preview
@@ -32,6 +49,10 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Video with scrubbing
 - [ ] PDF
 - [ ] Hex view for anything else
+- [ ] Full-window viewer: zoom, rotate, next and previous, slideshow
+- [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)
+- [ ] Archive contents, fonts, Markdown rendered, Office documents
+- [ ] Checksums (SHA-256, MD5) on request
 
 ## Disk usage
 
@@ -50,6 +71,12 @@ Everything WizTree does:
 - [ ] Live results while a scan is running
 - [ ] Export to CSV
 - [ ] Save and reopen a scan
+- [ ] Filter the scan by name, extension, size or age, and see the map follow
+- [ ] Click a file type to light up its tiles
+- [ ] Files by age: what has not been touched in years
+- [ ] Every file in one list sorted by size, not only the largest few
+- [ ] Scan several drives into one map
+- [ ] Treemap saved as an image
 
 And what it does not:
 
@@ -64,6 +91,20 @@ And what it does not:
 - [x] Recycle Bin or permanent delete, with a confirmation that names the amount
 - [x] Totals and views update after deleting, without a rescan
 - [ ] Warnings for system and in-use files
+- [ ] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
+- [ ] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
+- [ ] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
+- [ ] A log of what was deleted and how much it freed
+
+## The app itself
+
+- [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
+- [ ] Reopen the tabs from last time
+- [ ] One running copy: opening a folder from elsewhere adds a tab
+- [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
+- [ ] Ask for administrator rights only for the action that needs them
+- [ ] Light theme and high contrast
+- [ ] Spanish, and a way to add other languages
 
 ## Distribution
 
