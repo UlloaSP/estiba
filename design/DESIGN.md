@@ -104,6 +104,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
 | Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
+| Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; a new-folder icon button at the right |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
 | Disk-usage tree row | 24px, 14px indent per level |
 | Extension row | 24px. Largest-files row 36px (name + folder line) |
@@ -127,6 +128,10 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
 - **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
 - **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
+- **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
+- **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
+- **A cut item** stays in its row at 45% opacity until it is pasted.
+- **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
 - Disk usage: tree 520px (340px under 1200px wide; Files and Modified columns hidden). Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
@@ -206,6 +211,11 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Shift+↑ / ↓ | Extend selection | — | — |
 | Space | Toggle selection, move down | Toggle selection | Keep or skip item |
 | Ctrl+A | Select all | — | — |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
+| Ctrl+Shift+N | New folder | — | — |
+| Ctrl+Z | Undo the last file operation | — | — |
+| S, Shift+S | Next sort order, reverse it | — | — |
+| Shift+F10, Menu | Menu for the cursor item | — | — |
 | M | Mark or unmark for deletion | Mark or unmark | — |
 | Delete | Move to Recycle Bin (undoable) | Same | Remove item from list |
 | Shift+Delete | Delete permanently (dialog) | Same | Delete permanently (dialog) |
@@ -216,7 +226,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
 | Alt+← / Alt+→ | Back, forward | | |
-| Esc | Clear filter and selection, cancel path edit | Stop scan while scanning | Close dialog |
+| Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget a cut | Stop scan while scanning | Close dialog |
 | Ctrl+, | Version and updates | | |
 | ? | Show all keys | | |
 

@@ -26,12 +26,13 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too.
 - **Previews.** Images and text show next to the list. A folder shows what is inside it and how its size splits by file type.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and the largest files.
+- **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
-- **Tabs, a filter, and a path you can type.** Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
-Estiba is early. Video, audio and PDF previews are not there yet. Neither are copy, move and rename, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
+Estiba is early. Video, audio and PDF previews are not there yet. Neither are copy and paste with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
@@ -67,6 +68,12 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `←` `h` `Backspace`          | Go to the parent folder              |
 | `Home` `End` or `g` `G`      | First, last                          |
 | `Space`                      | Select                               |
+| `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
+| `F2`                         | Rename                               |
+| `Ctrl+Shift+N`               | New folder                           |
+| `Ctrl+Z`                     | Undo the last file operation         |
+| `S` `Shift+S`                | Next sort order, reverse it          |
+| `Shift+F10`                  | Menu for the item under the cursor   |
 | `M`                          | Mark or unmark for deletion          |
 | `Delete`                     | Move to the Recycle Bin              |
 | `Shift+Delete`               | Delete permanently, after confirming |

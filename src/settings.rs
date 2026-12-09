@@ -8,13 +8,15 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::update::Track;
+use crate::{files::SortKey, update::Track};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// `None` follows the running build: a nightly stays on nightlies.
     pub update_track: Option<Track>,
+    pub sort: SortKey,
+    pub sort_descending: bool,
 }
 
 /// The tabs and the deletion list, so that a restart loses neither.
@@ -94,11 +96,14 @@ mod tests {
             std::env::temp_dir().join(format!("estiba-settings-{}.json", std::process::id()));
         let settings = Settings {
             update_track: Some(Track::Nightly),
+            sort: SortKey::Size,
+            sort_descending: true,
         };
         write(&path, &settings).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("\"nightly\""));
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, Some(Track::Nightly));
+        assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
 
         // A file from a newer or broken Estiba falls back to the defaults.
         fs::write(&path, "{\"update_track\": \"weekly\", \"theme\": 3}").unwrap();

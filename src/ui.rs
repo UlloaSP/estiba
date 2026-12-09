@@ -142,6 +142,73 @@ pub fn clipped(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// Text that is being typed, with the caret where the next key goes, or with
+/// the part the next key replaces highlighted. When the text is longer than
+/// its field, the part before the caret keeps its end in view.
+pub fn editing(text: &str, caret: usize, selection: Option<std::ops::Range<usize>>) -> Div {
+    if let Some(selection) = selection {
+        let piece = |text: &str| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .child(text.to_string())
+        };
+        return div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .justify_end()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .child(piece(&text[..selection.start]))
+                            .child(
+                                piece(&text[selection.clone()])
+                                    .bg(c(SELECT_2))
+                                    .text_color(c(TEXT)),
+                            )
+                            .child(piece(&text[selection.end..])),
+                    ),
+            );
+    }
+    let (before, after) = text.split_at(caret.min(text.len()));
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(before.to_string()),
+                ),
+        )
+        .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(after.to_string()),
+        )
+}
+
 /// Rows of a virtual list shrink to their content unless something
 /// full-width holds them.
 pub fn list_item(row: impl gpui::IntoElement) -> Div {
