@@ -1195,8 +1195,13 @@ impl Estiba {
             self.updates.state = UpdateState::Idle;
             return None;
         };
-        if matches!(&self.updates.state, UpdateState::Ready { version, .. } if *version == release.version)
-        {
+        let settled = match &self.updates.state {
+            UpdateState::Ready { version, .. } | UpdateState::Blocked { version } => {
+                *version == release.version
+            }
+            _ => false,
+        };
+        if settled {
             return None;
         }
         let progress = Arc::new(update::Progress::default());
@@ -1366,7 +1371,16 @@ impl Estiba {
     pub fn run_update_action(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
         match action {
             UpdateAction::Track(track) => self.set_update_track(track, cx),
-            UpdateAction::Check => self.check_for_updates(cx).detach(),
+            UpdateAction::Check => {
+                // Asking by hand tries again what an earlier check gave up on.
+                if matches!(
+                    self.updates.state,
+                    UpdateState::Blocked { .. } | UpdateState::Failed { .. }
+                ) {
+                    self.updates.state = UpdateState::Idle;
+                }
+                self.check_for_updates(cx).detach();
+            }
             UpdateAction::Restart => self.restart_to_update(cx),
             UpdateAction::ReleasePage => {
                 let page = match &self.updates.state {

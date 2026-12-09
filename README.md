@@ -35,12 +35,18 @@ Estiba is early. Video, audio and PDF previews are not there yet. Neither are co
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases), unzip it, and run `estiba.exe`. There is nothing to install. Each release has a build for x64 and one for ARM64.
+Download a build from [Releases](https://github.com/UlloaSP/estiba/releases) and run it. There is nothing to install: the `.exe` is the whole app, and the `.zip` holds the same exe with this readme and the licence. Each release has a build for x64 and one for ARM64.
+
+After that, Estiba keeps itself up to date. It looks for a newer release when it starts and every two hours, downloads it in the background, and checks it against the release's checksums. Then **Restart to update** shows in the title bar. One click swaps the exe and brings back your tabs and your deletion list. Until you click, nothing changes.
+
+Click the Estiba mark at the top left, or press `Ctrl+,`, to see which version is running, to check now, or to switch channel. A nightly follows the nightlies unless you say otherwise.
 
 | Channel | What it is                                                                                  |
 | ------- | ------------------------------------------------------------------------------------------- |
 | Stable  | Tagged `vX.Y.Z` and marked as the latest release.                                           |
 | Nightly | Built from `develop` when it has changed, at most every six hours. Marked as a pre-release. |
+
+The builds are not signed yet, so Windows may ask before it runs one for the first time. If Estiba runs from a folder it cannot write to, it tells you about the new version and links to it. An exe you built yourself never replaces itself.
 
 ### Build from source
 
@@ -71,6 +77,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
 | `Alt+←` `Alt+→`              | Back, forward                        |
 | `F5`                         | Refresh, or rescan in disk usage     |
+| `Ctrl+,`                     | Version and updates                  |
 
 ## "Why another file explorer?"
 
