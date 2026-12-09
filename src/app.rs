@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::{
+    caution::Caution,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
     ops,
@@ -153,6 +154,8 @@ pub struct Mark {
     pub modified: Option<SystemTime>,
     /// Unticked items stay on the list but are not deleted.
     pub keep: bool,
+    /// Why to think twice: it belongs to Windows, or a program has it open.
+    pub cautions: Vec<Caution>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -352,11 +355,25 @@ const MENU: [Option<Action>; 15] = [
     Some(Action::Undo),
 ];
 
-/// The "delete permanently" dialog. Cancel has the focus when it opens.
+/// The dialog that asks before deleting for good, and before anything that
+/// carries a warning goes to the Recycle Bin. Cancel has the focus when it
+/// opens.
 pub struct Confirm {
     pub paths: Vec<PathBuf>,
     pub total: u64,
+    pub permanently: bool,
+    /// What deserves care among `paths`.
+    pub cautions: Vec<(PathBuf, Caution)>,
+    pub checked: Checked,
     pub on_delete_button: bool,
+}
+
+/// How far the look for warnings has got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Checked {
+    NotYet,
+    Looking,
+    Done,
 }
 
 pub struct Scanning {
@@ -912,6 +929,7 @@ impl Estiba {
     /// Marks or unmarks. A folder absorbs marks inside it, and marking
     /// something inside a marked folder does nothing.
     pub fn toggle_marks(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        let mut added = Vec::new();
         for entry in entries {
             if let Some(position) = self.marks.iter().position(|mark| mark.path == entry.path) {
                 self.marks.remove(position);
@@ -940,6 +958,7 @@ impl Estiba {
             if size.is_none() {
                 self.measure_mark(entry.path.clone(), cx);
             }
+            added.push(entry.path.clone());
             self.marks.push(Mark {
                 path: entry.path,
                 name: entry.name,
@@ -948,9 +967,11 @@ impl Estiba {
                 files,
                 modified: entry.modified,
                 keep: true,
+                cautions: Vec::new(),
             });
         }
         self.rebuild_mark_index();
+        self.inspect_marks(added, cx);
     }
 
     fn measure_mark(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -987,8 +1008,11 @@ impl Estiba {
     pub fn ask_permanent_delete(&mut self, paths: Vec<PathBuf>, total: u64) {
         if !paths.is_empty() && !self.deleting {
             self.confirm = Some(Confirm {
+                cautions: self.known_cautions(&paths),
                 paths,
                 total,
+                permanently: true,
+                checked: Checked::NotYet,
                 on_delete_button: false,
             });
         }
@@ -1002,8 +1026,18 @@ impl Estiba {
         self.delete(self.kept_marks(), false, cx);
     }
 
-    /// Deletes in the background, then brings every view up to date.
+    /// Deletes for good, or moves to the Recycle Bin after looking for
+    /// anything that carries a warning. What does is asked about first.
     pub fn delete(&mut self, paths: Vec<PathBuf>, permanently: bool, cx: &mut Context<Self>) {
+        if permanently {
+            self.delete_now(paths, true, cx);
+        } else {
+            self.recycle_with_care(paths, cx);
+        }
+    }
+
+    /// Deletes in the background, then brings every view up to date.
+    pub fn delete_now(&mut self, paths: Vec<PathBuf>, permanently: bool, cx: &mut Context<Self>) {
         if paths.is_empty() || self.deleting {
             return;
         }
@@ -2466,11 +2500,10 @@ impl Estiba {
                 }
             }
             "enter" | "space" => {
-                let Some(confirm) = self.confirm.take() else {
-                    return;
-                };
-                if confirm.on_delete_button {
-                    self.delete(confirm.paths, true, cx);
+                if self.confirm.as_ref().is_some_and(|c| c.on_delete_button) {
+                    self.confirm_delete(cx);
+                } else {
+                    self.confirm = None;
                 }
             }
             _ => {}
