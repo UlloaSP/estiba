@@ -7,6 +7,7 @@ const {
   nextVersion,
   prereleaseMeta,
   previousTag,
+  resolve,
   stableMeta,
 } = require("./release-meta.cjs");
 
@@ -97,4 +98,77 @@ test("latest nightly goes by publication time", () => {
 test("reads the package version from Cargo.toml", () => {
   const toml = '[package]\nname = "estiba"\nversion = "0.3.1"\n\n[dependencies]\nfoo = { version = "9.9.9" }\n';
   assert.equal(manifestVersionFromToml(toml), "0.3.1");
+});
+
+// Runs resolve() against a repository whose published releases are `released`
+// and whose `branch` already contains the commit being built.
+async function resolveWith({ eventName, inputs = {}, manifest, released = [], branch }) {
+  const outputs = {};
+  const compared = [];
+  const github = {
+    paginate: async () =>
+      released.map((tag_name, index) => ({
+        tag_name,
+        draft: false,
+        published_at: new Date(Date.UTC(2026, 11, 1 + index)).toISOString(),
+      })),
+    rest: {
+      repos: {
+        listReleases: () => {},
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          compared.push(basehead);
+          return { data: { status: basehead.endsWith(`...${branch}`) ? "identical" : "diverged" } };
+        },
+      },
+    },
+  };
+  await resolve({
+    github,
+    context: { eventName, sha: "a".repeat(40), runNumber: 7, repo: { owner: "o", repo: "r" } },
+    core: { setOutput: (key, value) => (outputs[key] = value), info: () => {}, notice: () => {} },
+    fs: { readFileSync: () => `[package]\nversion = "${manifest}"\n` },
+    inputs,
+  });
+  return { outputs, compared };
+}
+
+test("a push to main releases the version in Cargo.toml", async () => {
+  const { outputs } = await resolveWith({ eventName: "push", manifest: "0.2.0", released: ["v0.1.0"], branch: "main" });
+  assert.equal(outputs.channel, "stable");
+  assert.equal(outputs.tag, "v0.2.0");
+  assert.equal(outputs.should_release, "true");
+  assert.equal(outputs.previous_tag, "v0.1.0");
+});
+
+test("a push to main with a version that is already out releases nothing", async () => {
+  const { outputs } = await resolveWith({ eventName: "push", manifest: "0.1.0", released: ["v0.1.0"], branch: "main" });
+  assert.equal(outputs.should_release, "false");
+});
+
+test("a manual stable run refuses a version that is already out", async () => {
+  await assert.rejects(
+    resolveWith({
+      eventName: "workflow_dispatch",
+      inputs: { channel: "stable" },
+      manifest: "0.1.0",
+      released: ["v0.1.0"],
+      branch: "main",
+    }),
+    /already been released/,
+  );
+});
+
+test("stable is cut from main only and nightly from develop only", async () => {
+  await assert.rejects(resolveWith({ eventName: "push", manifest: "0.2.0", branch: "develop" }), /not on main/);
+  await assert.rejects(
+    resolveWith({ eventName: "workflow_dispatch", inputs: { channel: "nightly" }, manifest: "0.2.0", branch: "main" }),
+    /not on develop/,
+  );
+  const { outputs } = await resolveWith({
+    eventName: "workflow_dispatch",
+    inputs: { channel: "nightly" },
+    manifest: "0.2.0",
+    branch: "develop",
+  });
+  assert.match(outputs.tag, /^v0\.2\.0-nightly\.\d{8}\.7$/);
 });

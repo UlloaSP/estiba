@@ -1,85 +1,97 @@
-<img src="assets/logo/estiba.svg" width="88" alt="">
+<p align="center">
+  <img src="./assets/logo/estiba.svg" width="80" height="80" alt="Estiba logo" />
+</p>
 
-# Estiba
+<h1 align="center">Estiba</h1>
 
-A file explorer for Windows, written in Rust with [GPUI](https://www.gpui.rs/).
+<p align="center">A file explorer for Windows that also shows you what fills the disk.</p>
 
-*Estiba* is the Spanish word for stowage: the craft of packing a ship's hold so
-that everything fits and nothing shifts. That is the job here. Move through
-your files quickly, see what is taking up the space, and clear it out.
+<p align="center">
+  <a href="https://github.com/UlloaSP/estiba/releases"><strong>Download</strong></a> ·
+  <a href="./ROADMAP.md">Roadmap</a> ·
+  <a href="./design/DESIGN.md">Design</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a>
+</p>
 
-![Disk usage: a size-sorted tree, a treemap coloured by file type, file types and largest files](docs/disk-usage.png)
+<p align="center">
+  <img src="./docs/disk-usage.png" width="100%" alt="Estiba's disk usage view: a tree sorted by size, a treemap coloured by file type, the space each file type takes, and the largest files" />
+</p>
 
-## What it does today
+Estiba lets you move through your folders from the keyboard, see a file without opening it, and find out where the space went. When you know what you no longer need, you delete it from the same window.
 
-**Browse like ranger.** Three columns: the folder you came from, the folder you
-are in, and a preview of whatever is under the cursor. Arrows or `h j k l`
-move, the mouse works everywhere, and there are tabs.
+It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish word for stowage: packing a ship's hold so that everything fits and nothing shifts.
 
-**Preview without opening.** Images and text or code show in the third column.
-Folders show what is inside. Other files show their details and open in their
-usual app.
+## What you get
 
-**Find what fills the disk.** Scan a drive or a folder and get a treemap
-coloured by file type, a tree sorted by size, a breakdown by extension and the
-largest files. After a scan, folder sizes also show while you browse.
+- **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too.
+- **Previews.** Images and text show next to the list. A folder shows what is inside it and how its size splits by file type.
+- **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and the largest files.
+- **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
+- **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
+- **Tabs, a filter, and a path you can type.** Folder sizes also show while you browse, once a scan has measured them.
+- **Open.** The source code is MIT licensed.
 
-**Clear it out safely.** Press `M` on anything, in any view, to put it on the
-deletion list. The list shows how much space you get back before you commit.
-Then move it all to the Recycle Bin, or delete it for good after a
-confirmation that names the amount.
-
-It is early. Video, audio and PDF previews, reading the NTFS file table for
-scans that take seconds, and copy, move and rename are not there yet.
-[ROADMAP.md](ROADMAP.md) has the full list.
-
-## Keys
-
-| Keys | What they do |
-|---|---|
-| `↓` `↑` or `j` `k` | Move the cursor |
-| `→` `l` `Enter` | Open the folder or file |
-| `←` `h` `Backspace` | Go to the parent folder |
-| `Home` `End` or `g` `G` | First, last |
-| `Space` | Select |
-| `M` | Mark or unmark for deletion |
-| `Delete` | Move to the Recycle Bin |
-| `Shift+Delete` | Delete permanently, after confirming |
-| `/` | Filter the folder as you type |
-| `Ctrl+L` | Type a path |
-| `Ctrl+H` | Show or hide hidden files |
-| `Ctrl+1` `Ctrl+2` `Ctrl+3` | Browse, disk usage, deletion list |
-| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab |
-| `Alt+←` `Alt+→` | Back, forward |
-| `F5` | Refresh, or rescan in disk usage |
+Estiba is early. Video, audio and PDF previews are not there yet. Neither are copy, move and rename, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases),
-unzip it and run `estiba.exe`. There are two kinds:
+Download a build from [Releases](https://github.com/UlloaSP/estiba/releases), unzip it, and run `estiba.exe`. There is nothing to install. Each release has a build for x64 and one for ARM64.
 
-- **Stable** releases are tagged `vX.Y.Z`.
-- **Nightly** builds are cut from `main` whenever it has changed, at most every
-  six hours. They are marked as pre-releases.
+| Channel | What it is                                                                                  |
+| ------- | ------------------------------------------------------------------------------------------- |
+| Stable  | Tagged `vX.Y.Z` and marked as the latest release.                                           |
+| Nightly | Built from `develop` when it has changed, at most every six hours. Marked as a pre-release. |
 
-## Build
+### Build from source
 
-Requires the MSVC build tools. The Rust toolchain is pinned in
-`rust-toolchain.toml` and rustup installs it on first build.
+You need the MSVC build tools. The Rust toolchain is pinned in `rust-toolchain.toml`, and rustup installs it on the first build.
 
 ```
 cargo run --release
 ```
 
-`cargo run --release -- D:\Photos` opens that folder.
+To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 
-## Design
+## Keys
 
-The interface follows [design/DESIGN.md](design/DESIGN.md), with a mockup next
-to it. Colour belongs to the files: each file type has one colour, used for its
-icon, its size bar and its treemap tile. Everything else stays neutral.
+| Keys                         | What they do                         |
+| ---------------------------- | ------------------------------------ |
+| `↓` `↑` or `j` `k`           | Move the cursor                      |
+| `→` `l` `Enter`              | Open the folder or file              |
+| `←` `h` `Backspace`          | Go to the parent folder              |
+| `Home` `End` or `g` `G`      | First, last                          |
+| `Space`                      | Select                               |
+| `M`                          | Mark or unmark for deletion          |
+| `Delete`                     | Move to the Recycle Bin              |
+| `Shift+Delete`               | Delete permanently, after confirming |
+| `/`                          | Filter the folder as you type        |
+| `Ctrl+L`                     | Type a path                          |
+| `Ctrl+H`                     | Show or hide hidden files            |
+| `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
+| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
+| `Alt+←` `Alt+→`              | Back, forward                        |
+| `F5`                         | Refresh, or rescan in disk usage     |
 
-## Licence
+## "Why another file explorer?"
 
-MIT. Bundled fonts (Atkinson Hyperlegible Next and Mono) are under the SIL Open
-Font License; icons are from Lucide under the ISC licence.
+Windows Explorer makes you open a file to see it, and it cannot tell you where the space went. WizTree can, but in its own window, away from where you manage your files. ranger gets moving around right, in a terminal.
+
+Estiba puts the three in one window. The folder you are cleaning up is the folder you are standing in.
+
+## Documentation
+
+- [Roadmap](./ROADMAP.md): what works and what is missing
+- [Design](./design/DESIGN.md): colours, type, layout and the rules behind them
+- [Contributing](./CONTRIBUTING.md): branches, pull requests and releases
+- [AGENTS.md](./AGENTS.md): how to work in this repository, for coding agents and for people
+
+## Contributing
+
+One person maintains Estiba, so small and focused changes are the ones that get merged. For anything larger, open an issue first.
+
+- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you open a pull request. Pull requests go to `develop`.
+- Report bugs and ask for features in [Issues](https://github.com/UlloaSP/estiba/issues).
+
+## License
+
+The source code is licensed under the [MIT License](./LICENSE). The bundled fonts, Atkinson Hyperlegible Next and Mono, are under the [SIL Open Font License](./assets/fonts/OFL.txt). The icons are from Lucide, under the [ISC license](./assets/icons/LICENSE).

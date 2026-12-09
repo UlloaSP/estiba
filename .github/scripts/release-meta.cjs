@@ -1,15 +1,18 @@
 // Decides what a run of the Release workflow builds and what it is called.
 //
 // Three channels:
-//   stable   A tag push (vX.Y.Z), or a manual run. A manual run builds the
-//            commit of the latest published nightly, so stable only ever ships
-//            a build that nightly users have already run.
-//   nightly  Scheduled. Skipped unless main has new commits since the last
-//            nightly and the last nightly is old enough.
+//   stable   A push to main. Releases the version in Cargo.toml, and does
+//            nothing when that version is already out. A manual run on main
+//            does the same and can override the version.
+//   nightly  Scheduled, from develop. Skipped unless develop has new commits
+//            since the last nightly and the last nightly is old enough.
 //   preview  Manual only. Exercises the whole pipeline and stops at a draft
 //            release that nobody is offered.
 
 const MINIMUM_NIGHTLY_GAP_MS = 6 * 60 * 60 * 1000;
+
+const STABLE_BRANCH = "main";
+const NIGHTLY_BRANCH = "develop";
 
 const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 const NIGHTLY_TAG = /^v(\d+\.\d+\.\d+)-nightly\.\d{8}\.\d+$/;
@@ -135,8 +138,7 @@ async function shouldReleaseNightly({ github, context, core, releases, now = Dat
   return true;
 }
 
-async function assertOnDefaultBranch({ github, context, sha }) {
-  const branch = context.payload.repository?.default_branch ?? "main";
+async function assertOnBranch({ github, context, sha, branch }) {
   const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
     ...context.repo,
     basehead: `${sha}...${branch}`,
@@ -162,40 +164,30 @@ async function resolve({ github, context, core, fs, inputs }) {
     .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))
     .map((release) => release.tag_name);
 
-  let ref = context.sha;
+  const ref = context.sha;
+  const manifestVersion = manifestVersionFromToml(fs.readFileSync("Cargo.toml", "utf8"));
   let shouldRelease = true;
   let meta;
 
   if (channel === "stable") {
-    let rawVersion;
-    if (context.eventName === "workflow_dispatch") {
-      const nightly = latestNightly(releases);
-      if (!nightly) {
-        throw new Error("No published nightly found. Stable releases build the latest nightly.");
-      }
-      const { data: commit } = await github.rest.repos.getCommit({
-        ...context.repo,
-        ref: nightly.tag_name,
-      });
-      ref = commit.sha;
-      rawVersion = inputs.version || NIGHTLY_TAG.exec(nightly.tag_name)[1];
-      core.notice(`Stable release builds ${ref}, the commit shipped by ${nightly.tag_name}.`);
-    } else {
-      rawVersion = context.ref.replace(/^refs\/tags\//, "");
+    await assertOnBranch({ github, context, sha: ref, branch: STABLE_BRANCH });
+    meta = stableMeta({ rawVersion: inputs.version || manifestVersion });
+    if (tags.includes(meta.tag)) {
+      // A merge into main that does not raise the version releases nothing.
+      if (context.eventName !== "push") throw new Error(`${meta.tag} has already been released.`);
+      core.notice(`${meta.tag} is already released and Cargo.toml still says so. Nothing to do.`);
+      shouldRelease = false;
     }
-    await assertOnDefaultBranch({ github, context, sha: ref });
-    meta = stableMeta({ rawVersion });
-    if (tags.includes(meta.tag)) throw new Error(`${meta.tag} has already been released.`);
   } else {
     if (channel === "nightly") {
-      await assertOnDefaultBranch({ github, context, sha: ref });
+      await assertOnBranch({ github, context, sha: ref, branch: NIGHTLY_BRANCH });
       if (context.eventName === "schedule") {
         shouldRelease = await shouldReleaseNightly({ github, context, core, releases });
       }
     }
     meta = prereleaseMeta({
       channel,
-      manifestVersion: manifestVersionFromToml(fs.readFileSync("Cargo.toml", "utf8")),
+      manifestVersion,
       tags,
       date: new Date(),
       runNumber: context.runNumber,
