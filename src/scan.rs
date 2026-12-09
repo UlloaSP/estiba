@@ -75,17 +75,18 @@ pub struct Progress {
     unreadable: AtomicU64,
 }
 
-struct RawFile {
-    name: Box<str>,
-    size: u64,
-    modified: Option<SystemTime>,
+/// A file as a walk found it, before it has a place in the tree.
+pub(crate) struct RawFile {
+    pub(crate) name: Box<str>,
+    pub(crate) size: u64,
+    pub(crate) modified: Option<SystemTime>,
 }
 
-struct RawDir {
-    name: Box<str>,
-    modified: Option<SystemTime>,
-    files: Vec<RawFile>,
-    dirs: Vec<RawDir>,
+pub(crate) struct RawDir {
+    pub(crate) name: Box<str>,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) files: Vec<RawFile>,
+    pub(crate) dirs: Vec<RawDir>,
 }
 
 fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
@@ -272,7 +273,7 @@ pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
 }
 
 /// Turns what a walk found into the tree the views read.
-fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
+pub(crate) fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
     let mut nodes = Vec::with_capacity(files + 1024);
     let mut totals = Totals::default();
     flatten(raw, NO_PARENT, &mut nodes, &mut totals);

@@ -91,10 +91,17 @@ impl Estiba {
         if self.scan_free > 0 && !narrowed {
             summary.push_str(&format!(", {} free", format_size(self.scan_free)));
         }
-        summary.push_str(&format!(
-            ". Scanned at {finished} in {:.1} s.",
-            scan.elapsed.as_secs_f32()
-        ));
+        match &self.disk.opened_from {
+            Some(file) => summary.push_str(&format!(
+                ". Opened from {}, scanned on {}.",
+                file.file_name().unwrap_or_default().to_string_lossy(),
+                DateTime::<Local>::from(scan.finished).format("%Y-%m-%d at %H:%M")
+            )),
+            None => summary.push_str(&format!(
+                ". Scanned at {finished} in {:.1} s.",
+                scan.elapsed.as_secs_f32()
+            )),
+        }
         if scan.unreadable > 0 {
             summary.push_str(&format!(
                 " {} could not be opened.",
@@ -113,6 +120,22 @@ impl Estiba {
             .border_color(c(LINE))
             .child(clipped(summary).flex_1().text_color(c(TEXT_2)))
             .child(
+                button("export-scan", "Export CSV", ButtonKind::Plain, false)
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.export_scan(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("save-map", "Save picture", ButtonKind::Plain, false)
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.save_map_picture(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
                 button("rescan", "Rescan", ButtonKind::Plain, false)
                     .h(px(26.))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -123,7 +146,11 @@ impl Estiba {
             .child(
                 button(
                     "scan-other",
-                    "Scan something else",
+                    if narrow {
+                        "New scan"
+                    } else {
+                        "Scan something else"
+                    },
                     ButtonKind::Plain,
                     false,
                 )
@@ -404,12 +431,7 @@ impl Estiba {
         let cache = self.tiles.clone();
         let generation = self.scan_generation.wrapping_add(self.disk.revision);
         let zoom = self.zoom_node(&scan);
-        let whole = zoom == scan::ROOT && self.disk.filtered.is_none();
-        let free = if self.show_free && whole {
-            self.scan_free
-        } else {
-            0
-        };
+        let free = self.map_free(&scan);
         let cursor = self.focus_node();
         let hover = self.hover_node;
         let marked = self.marked_nodes.clone();
@@ -723,7 +745,43 @@ impl Estiba {
     fn render_file_types(&self, scan: &Arc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
         let total = scan.total().max(1);
         let scan = scan.clone();
-        let count = scan.extensions.len();
+        let by_age = self.disk.by_age;
+        let ages = self.disk.ages.clone();
+        let count = if by_age {
+            ages.len()
+        } else {
+            scan.extensions.len()
+        };
+        let choice = |id: &'static str, label: &'static str, ages: bool| {
+            let on = by_age == ages;
+            div()
+                .id(id)
+                .h(px(22.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(if on { TEXT } else { TEXT_3 }))
+                .when(!on, |choice| {
+                    choice.hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.show_ages(ages);
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let title = div()
+            .px(px(6.))
+            .h(px(32.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(choice("show-types", "File types", false))
+            .child(choice("show-ages", "Last changed", true));
         div()
             .w(gpui::relative(0.5))
             .h_full()
@@ -731,7 +789,7 @@ impl Estiba {
             .flex_col()
             .border_r_1()
             .border_color(c(LINE))
-            .child(panel_title("File types"))
+            .child(title)
             .child(
                 uniform_list(
                     "file-types",
@@ -739,10 +797,31 @@ impl Estiba {
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
                             .map(|index| {
-                                let stat = &scan.extensions[index];
                                 let on_bone = this.disk.pane == Pane::Types
                                     && index == this.disk.types_cursor;
-                                let only = Query::for_extension(&stat.extension);
+                                let (label, bytes, files, color, only) = if by_age {
+                                    let band = &ages[index];
+                                    (
+                                        band.label.to_string(),
+                                        band.bytes,
+                                        band.files,
+                                        None,
+                                        band.filter.to_string(),
+                                    )
+                                } else {
+                                    let stat = &scan.extensions[index];
+                                    (
+                                        if stat.extension.is_empty() {
+                                            "No extension".to_string()
+                                        } else {
+                                            format!(".{}", stat.extension)
+                                        },
+                                        stat.bytes,
+                                        stat.files,
+                                        Some(stat.category.color()),
+                                        Query::for_extension(&stat.extension),
+                                    )
+                                };
                                 list_item(
                                     div()
                                         .id(("file-type", index))
@@ -763,29 +842,22 @@ impl Estiba {
                                                 cx.notify();
                                             },
                                         ))
-                                        .child(
+                                        .children(color.map(|color| {
                                             div()
                                                 .size(px(8.))
                                                 .flex_none()
                                                 .rounded(px(2.))
-                                                .bg(c(stat.category.color())),
-                                        )
-                                        .child(
-                                            clipped(if stat.extension.is_empty() {
-                                                "No extension".to_string()
-                                            } else {
-                                                format!(".{}", stat.extension)
-                                            })
-                                            .flex_1(),
-                                        )
+                                                .bg(c(color))
+                                        }))
+                                        .child(clipped(label).flex_1())
                                         .child(meter(
-                                            stat.bytes as f32 / total as f32,
+                                            bytes as f32 / total as f32,
                                             56.,
                                             4.,
                                             if on_bone {
                                                 ON_BONE_2
                                             } else {
-                                                stat.category.color()
+                                                color.unwrap_or(FOLDER_METER)
                                             },
                                             if on_bone {
                                                 METER_TRACK_ON_BONE
@@ -794,12 +866,12 @@ impl Estiba {
                                             },
                                         ))
                                         .child(small_cell(
-                                            format_size(stat.bytes),
+                                            format_size(bytes),
                                             64.,
                                             if on_bone { ON_BONE_2 } else { TEXT_2 },
                                         ))
                                         .child(small_cell(
-                                            format_count(stat.files),
+                                            format_count(files),
                                             64.,
                                             if on_bone { ON_BONE_2 } else { TEXT_3 },
                                         )),
@@ -1125,6 +1197,13 @@ impl Estiba {
                                     .text_size(px(12.))
                                     .text_color(c(TEXT_3))
                                     .child(folder_text),
+                            )
+                            .child(
+                                button("open-scan", "Open a saved scan", ButtonKind::Plain, false)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_saved_scan(cx);
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )

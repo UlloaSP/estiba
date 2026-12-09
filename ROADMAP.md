@@ -70,14 +70,14 @@ Everything WizTree does:
 - [ ] Size on disk next to logical size; hard links counted once
 - [x] Zoom the treemap into a folder
 - [ ] Live results while a scan is running
-- [ ] Export to CSV
-- [ ] Save and reopen a scan
+- [x] Export to CSV, in the columns WizTree uses
+- [x] Save and reopen a scan
 - [x] Filter the scan by name, extension, size or age, and see the map follow
 - [x] Click a file type to see only its files
-- [ ] Files by age: what has not been touched in years
+- [x] Files by age: what has not been touched in years
 - [x] Every file in one list sorted by size, not only the largest few
 - [ ] Scan several drives into one map
-- [ ] Treemap saved as an image
+- [x] Treemap saved as an image
 
 And what it does not:
 

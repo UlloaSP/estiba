@@ -4,8 +4,10 @@
 mod app;
 mod assets;
 mod disk;
+mod export;
 mod files;
 mod ops;
+mod picture;
 mod query;
 mod scan;
 mod settings;

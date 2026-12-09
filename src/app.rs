@@ -1674,24 +1674,32 @@ impl Estiba {
                 }
                 this.scanning = None;
                 if let Some(scan) = result {
-                    this.scan_free = if is_drive_root {
+                    let free = if is_drive_root {
                         files::disk_space(&root).map_or(0, |(free, _)| free)
                     } else {
                         0
                     };
-                    this.scan = Some(Arc::new(scan));
-                    this.scan_generation += 1;
-                    this.expanded = HashSet::from([scan::ROOT]);
-                    this.disk_cursor = 0;
-                    this.hover_node = None;
-                    this.rebuild_rows();
-                    this.rebuild_mark_index();
-                    this.refresh_sizes();
+                    this.adopt_scan(scan, free, None);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Makes `scan` the one every view shows. `opened_from` is the file it
+    /// was read from, when it was not measured just now.
+    pub fn adopt_scan(&mut self, scan: Scan, free: u64, opened_from: Option<PathBuf>) {
+        self.scan_free = free;
+        self.scan = Some(Arc::new(scan));
+        self.disk.opened_from = opened_from;
+        self.scan_generation += 1;
+        self.expanded = HashSet::from([scan::ROOT]);
+        self.disk_cursor = 0;
+        self.hover_node = None;
+        self.rebuild_rows();
+        self.rebuild_mark_index();
+        self.refresh_sizes();
     }
 
     pub fn stop_scan(&mut self) {
@@ -2241,6 +2249,9 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
+                "s" if self.mode == Mode::Disk => self.export_scan(cx),
+                "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
                 "h" => {
                     self.show_hidden = !self.show_hidden;
                     self.reload_tab(None);
