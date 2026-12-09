@@ -3,18 +3,24 @@
 
 use std::{
     collections::HashSet,
-    path::PathBuf,
+    fs::File,
+    io::{self, BufReader, BufWriter, Write},
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
-use gpui::{AppContext as _, Context, ScrollStrategy, UniformListScrollHandle};
+use chrono::{DateTime, Local};
+use gpui::{AppContext as _, Context, PathPromptOptions, ScrollStrategy, UniformListScrollHandle};
 
 use crate::{
-    app::Estiba,
+    app::{Estiba, Mode},
+    export,
+    files::{self, format_size},
+    picture,
     query::Query,
     scan::{self, Scan},
-    treemap::FREE_SPACE,
+    treemap::{self, FREE_SPACE, Rect},
 };
 
 /// The file list stops here. It is sorted by size, so what is left out is the
@@ -22,6 +28,59 @@ use crate::{
 pub const FILES_SHOWN: usize = 100_000;
 
 const WHEEL_ZOOM_EVERY: Duration = Duration::from_millis(220);
+
+/// How many pixels of the saved picture one unit of the map on screen takes.
+const PICTURE_SCALE: f32 = 2.;
+
+/// The files of a scan that were last changed within one span of time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgeBand {
+    pub label: &'static str,
+    /// The filter that narrows a scan to this band.
+    pub filter: &'static str,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// Label, filter, and the age in days at which the band ends.
+const AGE_BANDS: [(&str, &str, u64); 6] = [
+    ("Last 30 days", "newer:30d", 30),
+    ("1 to 6 months", "older:30d newer:6m", 180),
+    ("6 to 12 months", "older:6m newer:1y", 365),
+    ("1 to 2 years", "older:1y newer:2y", 730),
+    ("2 to 5 years", "older:2y newer:5y", 1825),
+    ("Over 5 years", "older:5y", u64::MAX),
+];
+
+/// How much of `scan` falls in each band, newest first. Files without a date
+/// are in none.
+pub fn age_bands(scan: &Scan, now: SystemTime) -> Vec<AgeBand> {
+    let mut bands: Vec<AgeBand> = AGE_BANDS
+        .iter()
+        .map(|&(label, filter, _)| AgeBand {
+            label,
+            filter,
+            bytes: 0,
+            files: 0,
+        })
+        .collect();
+    for &file in &scan.largest {
+        let node = scan.node(file);
+        let Some(modified) = node.modified else {
+            continue;
+        };
+        let days = now
+            .duration_since(modified)
+            .map_or(0, |age| age.as_secs() / 86_400);
+        let band = AGE_BANDS
+            .iter()
+            .position(|&(_, _, end)| days < end)
+            .unwrap_or(AGE_BANDS.len() - 1);
+        bands[band].bytes += node.size;
+        bands[band].files += 1;
+    }
+    bands
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pane {
@@ -43,6 +102,13 @@ pub struct DiskView {
     pub filtered: Option<Arc<Scan>>,
     /// True from the moment the filter changes until its scan is ready.
     pub filtering: bool,
+    /// Whether the list of file types shows ages instead.
+    pub by_age: bool,
+    pub ages: Vec<AgeBand>,
+    /// The scan and generation `ages` was counted from.
+    ages_of: (usize, u64),
+    /// The file this scan was read from, when it was not measured just now.
+    pub opened_from: Option<PathBuf>,
     pub types_cursor: usize,
     pub files_cursor: usize,
     pub types_scroll: UniformListScrollHandle,
@@ -66,6 +132,10 @@ impl Default for DiskView {
             filter: String::new(),
             filtered: None,
             filtering: false,
+            by_age: false,
+            ages: Vec::new(),
+            ages_of: (0, 0),
+            opened_from: None,
             types_cursor: 0,
             files_cursor: 0,
             types_scroll: UniformListScrollHandle::new(),
@@ -122,11 +192,25 @@ impl Estiba {
             if self.disk.scan_stamp.is_some() {
                 self.disk = DiskView {
                     revision: self.disk.revision + 1,
+                    by_age: self.disk.by_age,
                     ..DiskView::default()
                 };
             }
             return;
         };
+        self.sync_filter(&scan, cx);
+        if self.disk.by_age
+            && let Some(shown) = self.shown_scan()
+        {
+            let of = (Arc::as_ptr(&shown) as usize, self.scan_generation);
+            if self.disk.ages_of != of {
+                self.disk.ages_of = of;
+                self.disk.ages = age_bands(&shown, SystemTime::now());
+            }
+        }
+    }
+
+    fn sync_filter(&mut self, scan: &Arc<Scan>, cx: &mut Context<Self>) {
         if self.disk.scan_stamp != Some(scan.finished) {
             self.disk.scan_stamp = Some(scan.finished);
             self.disk.seen_generation = self.scan_generation;
@@ -318,6 +402,7 @@ impl Estiba {
         };
         match pane {
             Pane::Tree => self.rows.len(),
+            Pane::Types if self.disk.by_age => self.disk.ages.len(),
             Pane::Types => scan.extensions.len(),
             Pane::Files => scan.largest.len().min(FILES_SHOWN),
         }
@@ -376,6 +461,10 @@ impl Estiba {
                 }
                 return true;
             }
+            "a" => {
+                self.show_ages(!self.disk.by_age);
+                return true;
+            }
             "escape" => {
                 if !self.disk.filter.is_empty() {
                     self.set_scan_filter(String::new(), cx);
@@ -407,6 +496,11 @@ impl Estiba {
             "g" if shift => self.set_pane_cursor(pane, usize::MAX),
             "end" => self.set_pane_cursor(pane, usize::MAX),
             "home" | "g" => self.set_pane_cursor(pane, 0),
+            "enter" | "space" if pane == Pane::Types && self.disk.by_age => {
+                if let Some(band) = self.disk.ages.get(cursor) {
+                    self.toggle_scan_filter(band.filter.to_string(), cx);
+                }
+            }
             "enter" | "space" if pane == Pane::Types => {
                 if let Some(scan) = self.shown_scan()
                     && let Some(stat) = scan.extensions.get(cursor)
@@ -445,5 +539,235 @@ impl Estiba {
             _ => {}
         }
         true
+    }
+
+    /// Switches the list of file types to ages, or back.
+    pub fn show_ages(&mut self, by_age: bool) {
+        if self.disk.by_age != by_age {
+            self.disk.by_age = by_age;
+            self.disk.types_cursor = 0;
+            self.disk
+                .types_scroll
+                .scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
+    /// The free space the treemap draws next to the scan, if any.
+    pub fn map_free(&self, scan: &Scan) -> u64 {
+        let whole = self.zoom_node(scan) == scan::ROOT && self.disk.filtered.is_none();
+        if self.show_free && whole {
+            self.scan_free
+        } else {
+            0
+        }
+    }
+
+    /// Asks where, then writes what disk usage shows as a table.
+    pub fn export_scan(&mut self, cx: &mut Context<Self>) {
+        let Some(scan) = self.shown_scan() else {
+            return;
+        };
+        let suggested = format!("{}.csv", suggested_name(&scan));
+        let chosen = cx.prompt_for_new_path(&files::home_dir(), Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let path = with_extension(path, "csv");
+            let target = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    let mut out = BufWriter::new(File::create(&target)?);
+                    export::write_csv(&scan, &mut out)?;
+                    out.flush()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(saved_notice(&path, written).into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks where, then writes the treemap as it is on screen as a picture.
+    pub fn save_map_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(scan) = self.shown_scan() else {
+            return;
+        };
+        let (width, height, _) = self.tiles.borrow().key;
+        if width < 8 || height < 8 || scan.total() == 0 {
+            return;
+        }
+        let zoom = self.zoom_node(&scan);
+        let free = self.map_free(&scan);
+        let place = scan.path_of(zoom).display().to_string();
+        let mut facts = format!(
+            "{}   {}",
+            format_size(scan.node(zoom).size),
+            DateTime::<Local>::from(scan.finished).format("%Y-%m-%d %H:%M")
+        );
+        if !self.disk.filter.is_empty() {
+            facts = format!("{}   {facts}", self.disk.filter);
+        }
+        let suggested = format!("{}.png", suggested_name(&scan));
+        let chosen = cx.prompt_for_new_path(&files::home_dir(), Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let path = with_extension(path, "png");
+            let target = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    let area = Rect {
+                        x: 0.,
+                        y: 0.,
+                        w: width as f32,
+                        h: height as f32,
+                    };
+                    let tiles = treemap::layout(&scan, zoom, area, free);
+                    let picture = picture::draw(
+                        &scan,
+                        &tiles,
+                        area.w,
+                        area.h,
+                        PICTURE_SCALE,
+                        free,
+                        &place,
+                        &facts,
+                    )
+                    .ok_or_else(|| io::Error::other("Windows gave no surface to draw on"))?;
+                    picture::write_png(&picture, &target)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(saved_notice(&path, written).into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for a table written by `export_scan` or by WizTree, and shows it
+    /// as if it had just been scanned.
+    pub fn open_saved_scan(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open scan".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = file_name(&path);
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(format!("Opening {name}.").into());
+                cx.notify();
+            });
+            let source = path.clone();
+            let read = cx
+                .background_spawn(async move {
+                    let file = File::open(&source).map_err(|error| {
+                        format!("{} could not be opened: {error}.", file_name(&source))
+                    })?;
+                    let written = file
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .unwrap_or_else(|_| SystemTime::now());
+                    export::read_csv(BufReader::new(file), written)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match read {
+                    Ok(scan) => {
+                        this.stop_scan();
+                        this.notice = None;
+                        this.mode = Mode::Disk;
+                        this.adopt_scan(scan, 0, Some(path));
+                    }
+                    Err(problem) => this.notice = Some(problem.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The scanned folder and the day of the scan, as a file name without its
+/// extension.
+fn suggested_name(scan: &Scan) -> String {
+    let place: String = match scan.root.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => scan
+            .root
+            .to_string_lossy()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect(),
+    };
+    format!(
+        "{place}-{}",
+        DateTime::<Local>::from(scan.finished).format("%Y-%m-%d")
+    )
+}
+
+/// The save dialog does not add an extension to a name typed without one.
+fn with_extension(mut path: PathBuf, extension: &str) -> PathBuf {
+    if path.extension().is_none() {
+        path.set_extension(extension);
+    }
+    path
+}
+
+fn saved_notice(path: &Path, written: io::Result<()>) -> String {
+    match written {
+        Ok(()) => format!("Saved {}.", file_name(path)),
+        Err(error) => format!("{} could not be saved: {error}.", file_name(path)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn files_fall_in_the_band_of_their_age() {
+        let dir = std::env::temp_dir().join(format!("estiba-ages-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("new.txt"), vec![0u8; 10]).unwrap();
+        fs::write(dir.join("old.txt"), vec![0u8; 300]).unwrap();
+        let mut scan = scan::scan(&dir, &scan::Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let now = SystemTime::now();
+        let old = scan.find(&dir.join("old.txt")).unwrap();
+        scan.nodes[old as usize].modified = Some(now - Duration::from_secs(400 * 86_400));
+
+        let bands = age_bands(&scan, now);
+        assert_eq!(bands.len(), AGE_BANDS.len());
+        assert_eq!((bands[0].bytes, bands[0].files), (10, 1));
+        assert_eq!((bands[3].bytes, bands[3].files), (300, 1));
+        assert_eq!(bands[3].label, "1 to 2 years");
+        // Each band's filter finds the same files.
+        for band in &bands {
+            let narrowed = scan.filtered(&Query::parse(band.filter), now);
+            assert_eq!(narrowed.total(), band.bytes, "{}", band.filter);
+        }
     }
 }
