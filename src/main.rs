@@ -6,6 +6,7 @@ mod assets;
 mod disk;
 mod export;
 mod files;
+mod listing;
 mod ops;
 mod picture;
 mod query;
