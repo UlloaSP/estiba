@@ -796,7 +796,7 @@ impl Estiba {
     }
 }
 
-/// Three blocks of a treemap.
+/// Three blocks of a treemap, as in the app icon.
 fn app_mark() -> impl IntoElement {
     let block = |x: f32, y: f32, w: f32, h: f32, color: u32| {
         div()
@@ -812,8 +812,8 @@ fn app_mark() -> impl IntoElement {
         .relative()
         .size(px(16.))
         .child(block(1., 1., 8., 14., BONE))
-        .child(block(10., 1., 5., 8., TEXT_2))
-        .child(block(10., 10., 5., 5., TEXT_3))
+        .child(block(10., 1., 5., 8., Category::Audio.color()))
+        .child(block(10., 10., 5., 5., Category::Images.color()))
 }
 
 fn caret() -> impl IntoElement {

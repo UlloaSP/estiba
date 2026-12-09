@@ -136,7 +136,7 @@ impl Estiba {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .child(legend())
+                            .child(self.render_legend(cx))
                             .child(self.render_treemap(&scan, cx))
                             .child(self.render_readout(&scan))
                             .child(
@@ -365,7 +365,7 @@ impl Estiba {
         let scan = scan.clone();
         let cache = self.tiles.clone();
         let generation = self.scan_generation;
-        let free = self.scan_free;
+        let free = if self.show_free { self.scan_free } else { 0 };
         let cursor = self.disk_node();
         let hover = self.hover_node;
         let marked = self.marked_nodes.clone();
@@ -448,6 +448,62 @@ impl Estiba {
                 )
                 .size_full(),
             )
+    }
+
+    fn render_legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let categories = Category::ALL.into_iter().map(|category| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(8.)).rounded(px(2.)).bg(c(category.color())))
+                .child(category.short_label())
+        });
+        div()
+            .h(px(34.))
+            .px(px(12.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(c(TEXT_2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .overflow_hidden()
+                    .children(categories),
+            )
+            .when(self.scan_free > 0, |legend| {
+                legend.child(
+                    div()
+                        .id("toggle-free-space")
+                        .px(px(8.))
+                        .h(px(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.show_free = !this.show_free;
+                            this.scan_generation += 1;
+                            cx.notify();
+                        }))
+                        .child(if self.show_free {
+                            "Hide free space"
+                        } else {
+                            "Show free space"
+                        }),
+                )
+            })
     }
 
     fn render_readout(&self, scan: &Rc<Scan>) -> impl IntoElement {
@@ -848,29 +904,6 @@ fn relative_label(scan: &Scan, node: u32) -> String {
     }
 }
 
-fn legend() -> impl IntoElement {
-    div()
-        .h(px(34.))
-        .px(px(12.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(14.))
-        .overflow_hidden()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(c(TEXT_2))
-        .children(Category::ALL.into_iter().map(|category| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .child(div().size(px(8.)).rounded(px(2.)).bg(c(category.color())))
-                .child(category.short_label())
-        }))
-}
-
 struct Highlights<'a> {
     cursor: Option<u32>,
     hover: Option<u32>,
@@ -1035,6 +1068,15 @@ fn paint_treemap(
                             cx,
                         );
                     }
+                }
+                TileKind::Rest => {
+                    let face = Bounds::new(
+                        rect.origin,
+                        size(rect.size.width - px(1.), rect.size.height - px(1.)),
+                    );
+                    let mut color = c(scan.node(tile.node).category.color());
+                    color.a = 0.55;
+                    window.paint_quad(fill(face, color));
                 }
                 TileKind::Leaf => {
                     if width < 2. || height < 2. {

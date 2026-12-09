@@ -187,6 +187,8 @@ pub struct Estiba {
     /// Changes whenever the scan does, so cached layouts know to rebuild.
     pub scan_generation: u64,
     pub scan_free: u64,
+    /// Whether the treemap gives free space a block of its own.
+    pub show_free: bool,
     pub scanning: Option<Scanning>,
     pub expanded: HashSet<u32>,
     /// Visible tree rows: node and depth.
@@ -222,6 +224,7 @@ impl Estiba {
             scan: None,
             scan_generation: 0,
             scan_free: 0,
+            show_free: false,
             scanning: None,
             expanded: HashSet::new(),
             rows: Vec::new(),

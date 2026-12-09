@@ -1,3 +1,5 @@
+<img src="assets/logo/estiba.svg" width="88" alt="">
+
 # Estiba
 
 A file explorer for Windows, written in Rust with [GPUI](https://www.gpui.rs/).

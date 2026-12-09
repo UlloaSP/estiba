@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Estiba">
+  <rect width="256" height="256" rx="56" fill="#1A201F"/>
+  <rect x="65" y="65" width="72" height="126" rx="8" fill="#E3E8E5"/>
+  <rect x="146" y="65" width="45" height="72" rx="8" fill="#E9A23B"/>
+  <rect x="146" y="146" width="45" height="45" rx="8" fill="#4FBFA5"/>
+</svg>

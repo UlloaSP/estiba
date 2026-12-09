@@ -29,6 +29,9 @@ pub enum TileKind {
     Group { depth: u8, header: bool },
     /// A file, or a folder too small to open up.
     Leaf,
+    /// What is left of a folder once every file large enough to draw has
+    /// been drawn: its many small files, as one block.
+    Rest,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -41,10 +44,11 @@ pub struct Tile {
 /// Lays out `sizes` (largest first) inside `rect`, calling `emit` with the
 /// index and rectangle of each item. Items that would cover less than a few
 /// pixels are left out; since the input is sorted they are all at the end.
-pub fn squarify(sizes: &[f64], rect: Rect, mut emit: impl FnMut(usize, Rect)) {
+/// Returns the part of `rect` they would have covered, if any.
+pub fn squarify(sizes: &[f64], rect: Rect, mut emit: impl FnMut(usize, Rect)) -> Option<Rect> {
     let total: f64 = sizes.iter().sum();
     if total <= 0. || rect.w <= 0. || rect.h <= 0. {
-        return;
+        return None;
     }
     let scale = rect.w as f64 * rect.h as f64 / total;
     let (mut x, mut y, mut w, mut h) = (rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64);
@@ -107,6 +111,13 @@ pub fn squarify(sizes: &[f64], rect: Rect, mut emit: impl FnMut(usize, Rect)) {
         }
         start = end;
     }
+
+    (start < sizes.len() && w >= 1. && h >= 1.).then_some(Rect {
+        x: x as f32,
+        y: y as f32,
+        w: w as f32,
+        h: h as f32,
+    })
 }
 
 /// Tiles in paint order: every group comes before what is inside it.
@@ -124,9 +135,16 @@ pub fn layout(scan: &Scan, root: u32, bounds: Rect, free_bytes: u64) -> Vec<Tile
     }
     let sizes: Vec<f64> = items.iter().map(|&(_, size)| size).collect();
     let mut placed = Vec::new();
-    squarify(&sizes, bounds, |index, rect| {
+    let rest = squarify(&sizes, bounds, |index, rect| {
         placed.push((items[index].0, rect))
     });
+    if let Some(rect) = rest {
+        tiles.push(Tile {
+            node: root,
+            rect,
+            kind: TileKind::Rest,
+        });
+    }
     for (node, rect) in placed {
         place(scan, node, rect, 1, &mut tiles);
     }
@@ -173,9 +191,16 @@ fn place(scan: &Scan, node: u32, rect: Rect, depth: u8, tiles: &mut Vec<Tile>) {
         .take_while(|&size| size > 0.)
         .collect();
     let mut placed = Vec::new();
-    squarify(&sizes, inner, |index, rect| {
+    let rest = squarify(&sizes, inner, |index, rect| {
         placed.push((children[index], rect))
     });
+    if let Some(rect) = rest {
+        tiles.push(Tile {
+            node,
+            rect,
+            kind: TileKind::Rest,
+        });
+    }
     for (child, rect) in placed {
         place(scan, child, rect, depth + 1, tiles);
     }
@@ -238,6 +263,22 @@ mod tests {
     fn specks_are_dropped() {
         let tiles = collect(&[1_000_000., 1.]);
         assert_eq!(tiles.len(), 1);
+    }
+
+    #[test]
+    fn many_specks_leave_one_rest_block() {
+        let mut sizes = vec![500_000.];
+        sizes.extend(std::iter::repeat_n(1., 500_000));
+        let mut drawn = 0;
+        let rest = squarify(&sizes, BOUNDS, |_, _| drawn += 1).unwrap();
+        assert_eq!(drawn, 1);
+        let share = rest.w * rest.h / (BOUNDS.w * BOUNDS.h);
+        assert!((share - 0.5).abs() < 0.01, "share {share}");
+    }
+
+    #[test]
+    fn nothing_is_left_when_everything_fits() {
+        assert!(squarify(&[3., 2., 1.], BOUNDS, |_, _| {}).is_none());
     }
 
     #[test]
