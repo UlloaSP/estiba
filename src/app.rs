@@ -12,15 +12,17 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString,
+    AppContext as _, Context, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString, Task,
     UniformListScrollHandle, Window,
 };
 
 use crate::{
     files::{self, Bookmark, Drive, Entry},
     scan::{self, Progress, Scan},
+    settings::{self, Session, Settings},
     theme::Category,
     treemap::{self, Tile},
+    update::{self, Release, Track, Version},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -158,6 +160,63 @@ pub struct Scanning {
     pub expected: Option<u64>,
 }
 
+pub enum UpdateState {
+    /// Nothing to say.
+    Idle,
+    Downloading {
+        version: Version,
+        progress: Arc<update::Progress>,
+    },
+    /// Downloaded and checked against the release's checksums.
+    Ready {
+        version: Version,
+        file: PathBuf,
+    },
+    /// A newer version is out, but the folder of the exe cannot be written to.
+    Blocked {
+        version: Version,
+    },
+    Failed {
+        message: SharedString,
+    },
+    Restarting,
+}
+
+/// A control of the About panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UpdateAction {
+    Track(Track),
+    Check,
+    Restart,
+    ReleasePage,
+}
+
+pub struct Updates {
+    /// The version of this exe, when it came from a release and so updates
+    /// itself.
+    pub running: Option<Version>,
+    pub track: Track,
+    pub state: UpdateState,
+    pub checking: bool,
+    pub checked: Option<SystemTime>,
+    /// Why the last check got no answer. Shown in the About panel only: being
+    /// offline is not worth interrupting anyone for.
+    pub check_error: Option<SharedString>,
+    /// The About panel, when open: which of its controls has the focus.
+    pub panel: Option<usize>,
+    failures: u32,
+    /// The track changed while a check or a download was under way.
+    recheck: bool,
+    /// The last answer from GitHub and its ETag, so the next check can ask
+    /// whether anything changed.
+    feed: Option<(Track, Option<String>, Rc<Vec<Release>>)>,
+}
+
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
+const UPDATE_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Tells a restarted Estiba to pick up the session its predecessor saved.
+const RESTORE_FLAG: &str = "--restore-session";
+
 #[derive(Default)]
 pub struct TileCache {
     pub key: (u32, u32, u64),
@@ -198,6 +257,8 @@ pub struct Estiba {
     pub tiles: Rc<RefCell<TileCache>>,
     pub hover_node: Option<u32>,
     pub marked_nodes: Rc<HashSet<u32>>,
+
+    pub updates: Updates,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -205,11 +266,32 @@ const TEXT_PREVIEW_LINES: usize = 400;
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let session = std::env::args_os()
+            .nth(1)
+            .filter(|argument| argument == RESTORE_FLAG)
+            .and_then(|_| Session::take())
+            .unwrap_or_default();
+        let mut tabs: Vec<Tab> = session
+            .tabs
+            .into_iter()
+            .filter(|dir| dir.is_dir())
+            .map(Tab::new)
+            .collect();
+        if tabs.is_empty() {
+            tabs.push(Tab::new(start_dir()));
+        }
+        let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
+        let track = Settings::load().update_track.unwrap_or_else(|| {
+            running
+                .as_ref()
+                .map_or(Track::Stable, |version| version.track())
+        });
+
         let mut app = Estiba {
             focus: cx.focus_handle(),
             mode: Mode::Browse,
-            tabs: vec![Tab::new(start_dir())],
-            active: 0,
+            active: session.active.min(tabs.len() - 1),
+            tabs,
             drives: files::drives(),
             bookmarks: files::bookmarks(),
             show_hidden: false,
@@ -233,8 +315,27 @@ impl Estiba {
             tiles: Rc::new(RefCell::new(TileCache::default())),
             hover_node: None,
             marked_nodes: Rc::new(HashSet::new()),
+            updates: Updates {
+                running,
+                track,
+                state: UpdateState::Idle,
+                checking: false,
+                checked: None,
+                check_error: None,
+                panel: None,
+                failures: 0,
+                recheck: false,
+                feed: None,
+            },
         };
         app.reload_tab(None);
+        let marks: Vec<Entry> = session
+            .marks
+            .iter()
+            .filter_map(|path| files::entry_at(path))
+            .collect();
+        app.toggle_marks(marks, cx);
+        app.keep_up_to_date(cx);
         app
     }
 
@@ -944,6 +1045,381 @@ impl Estiba {
         }
     }
 
+    // ---- Updates ------------------------------------------------------------
+
+    /// Checks when Estiba starts and every two hours after that, and sooner
+    /// after a failure. Does nothing in a build that did not come from a
+    /// release.
+    fn keep_up_to_date(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = self.updates.running.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move {
+                if let Ok(exe) = std::env::current_exe() {
+                    update::remove_previous(&exe);
+                }
+                if let Some(folder) = settings::downloads_folder() {
+                    update::tidy_downloads(&folder, &running, update::ARCH);
+                }
+            })
+            .await;
+            loop {
+                let Ok(check) = this.update(cx, |this, cx| this.check_for_updates(cx)) else {
+                    break;
+                };
+                check.await;
+                let Ok(failures) = this.update(cx, |this, _| this.updates.failures) else {
+                    break;
+                };
+                let wait = match failures {
+                    0 => UPDATE_CHECK_EVERY,
+                    failures => {
+                        (UPDATE_RETRY_AFTER * (1 << (failures - 1).min(4))).min(UPDATE_CHECK_EVERY)
+                    }
+                };
+                cx.background_executor().timer(wait).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Asks GitHub once, and downloads what it finds. The task ends when
+    /// there is nothing left to do for this check.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let busy = self.updates.checking
+            || matches!(
+                self.updates.state,
+                UpdateState::Downloading { .. } | UpdateState::Restarting
+            );
+        let Some(running) = self.updates.running.clone().filter(|_| !busy) else {
+            return Task::ready(());
+        };
+        self.updates.checking = true;
+        self.updates.recheck = false;
+        let track = self.updates.track;
+        let etag = self
+            .updates
+            .feed
+            .as_ref()
+            .filter(|(feed_track, _, _)| *feed_track == track)
+            .and_then(|(_, etag, _)| etag.clone());
+
+        cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(async move { update::fetch_releases(track, etag.as_deref()) })
+                .await;
+            let Ok(Some((release, progress))) = this.update(cx, |this, cx| {
+                cx.notify();
+                this.finish_check(track, &running, fetched, cx)
+            }) else {
+                return;
+            };
+
+            let version = release.version.clone();
+            let worker = progress.clone();
+            let downloaded = cx
+                .background_spawn(async move {
+                    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+                    if !update::can_replace(&exe) {
+                        return Ok(None);
+                    }
+                    let folder = settings::downloads_folder()
+                        .ok_or("Windows did not say where app data is kept.")?;
+                    update::download(&release, update::ARCH, &folder, &worker)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current = matches!(
+                    &this.updates.state,
+                    UpdateState::Downloading { progress: shown, .. } if Arc::ptr_eq(shown, &progress)
+                );
+                if !current {
+                    return;
+                }
+                this.updates.state = match downloaded {
+                    Ok(Some(file)) => UpdateState::Ready { version, file },
+                    Ok(None) => UpdateState::Blocked { version },
+                    Err(message) => {
+                        this.updates.failures += 1;
+                        UpdateState::Failed {
+                            message: message.into(),
+                        }
+                    }
+                };
+                if this.updates.recheck {
+                    this.check_for_updates(cx).detach();
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    /// Takes in the answer to a check. Returns the release to download, if
+    /// there is one that is not here yet.
+    fn finish_check(
+        &mut self,
+        track: Track,
+        running: &Version,
+        fetched: anyhow::Result<update::Feed>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Release, Arc<update::Progress>)> {
+        self.updates.checking = false;
+        if self.updates.recheck || track != self.updates.track {
+            self.check_for_updates(cx).detach();
+            return None;
+        }
+        let releases = match fetched {
+            Ok(update::Feed::Fresh { etag, releases }) => {
+                let releases = Rc::new(releases);
+                self.updates.feed = Some((track, etag, releases.clone()));
+                releases
+            }
+            Ok(update::Feed::NotModified) => match &self.updates.feed {
+                Some((_, _, releases)) => releases.clone(),
+                None => Rc::new(Vec::new()),
+            },
+            Err(error) => {
+                self.updates.failures += 1;
+                self.updates.check_error = Some(format!("{error:#}").into());
+                return None;
+            }
+        };
+        self.updates.failures = 0;
+        self.updates.check_error = None;
+        self.updates.checked = Some(SystemTime::now());
+
+        let Some(release) = update::pick(&releases, running, track, update::ARCH) else {
+            self.updates.state = UpdateState::Idle;
+            return None;
+        };
+        let settled = match &self.updates.state {
+            UpdateState::Ready { version, .. } | UpdateState::Blocked { version } => {
+                *version == release.version
+            }
+            _ => false,
+        };
+        if settled {
+            return None;
+        }
+        let progress = Arc::new(update::Progress::default());
+        self.updates.state = UpdateState::Downloading {
+            version: release.version.clone(),
+            progress: progress.clone(),
+        };
+
+        let ticker = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let downloading = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        matches!(
+                            &this.updates.state,
+                            UpdateState::Downloading { progress, .. } if Arc::ptr_eq(progress, &ticker)
+                        )
+                    })
+                    .unwrap_or(false);
+                if !downloading {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Some((release.clone(), progress))
+    }
+
+    pub fn set_update_track(&mut self, track: Track, cx: &mut Context<Self>) {
+        if track == self.updates.track {
+            return;
+        }
+        self.updates.track = track;
+        self.updates.recheck = true;
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            settings.update_track = Some(track);
+            settings.save();
+        })
+        .detach();
+        self.check_for_updates(cx).detach();
+    }
+
+    /// Swaps the exe for the downloaded one and starts it with the same tabs
+    /// and the same deletion list.
+    pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Ready { version, file } = &self.updates.state else {
+            return;
+        };
+        if self.deleting {
+            self.notice = Some("Wait for the deletion to finish before restarting.".into());
+            return;
+        }
+        let (version, file) = (version.clone(), file.clone());
+        let session = Session {
+            tabs: self.tabs.iter().map(|tab| tab.dir.clone()).collect(),
+            active: self.active,
+            marks: self.marks.iter().map(|mark| mark.path.clone()).collect(),
+        };
+        self.updates.state = UpdateState::Restarting;
+        cx.spawn(async move |this, cx| {
+            let swapped = cx
+                .background_spawn(async move {
+                    let exe = std::env::current_exe()?;
+                    update::install(&file, &exe)?;
+                    let mut next = std::process::Command::new(&exe);
+                    if session.save().is_ok() {
+                        next.arg(RESTORE_FLAG);
+                    }
+                    if let Err(error) = next.spawn() {
+                        let _ = update::roll_back(&exe);
+                        return Err(error);
+                    }
+                    Ok(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match swapped {
+                    Ok(()) => cx.quit(),
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        this.updates.state = UpdateState::Blocked { version };
+                    }
+                    Err(error) => {
+                        this.updates.state = UpdateState::Failed {
+                            message: format!("The update could not be installed: {error}").into(),
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The sentence the About panel shows about updates.
+    pub fn update_status(&self) -> String {
+        let updates = &self.updates;
+        if updates.running.is_none() {
+            return "This build did not come from a release, so it does not update itself."
+                .to_string();
+        }
+        match &updates.state {
+            UpdateState::Restarting => "Restarting\u{2026}".to_string(),
+            UpdateState::Downloading { version, progress } => {
+                let done = progress.done.load(Ordering::Relaxed);
+                let total = progress.total.load(Ordering::Relaxed);
+                format!(
+                    "Downloading {version}: {} of {}",
+                    files::format_size(done),
+                    files::format_size(total)
+                )
+            }
+            UpdateState::Ready { version, .. } => {
+                format!("{version} is downloaded and checked. Restart to use it.")
+            }
+            UpdateState::Blocked { version } => format!(
+                "{version} is out, but Windows does not let Estiba write to the folder it runs from, so it cannot replace itself. Download it from the release page."
+            ),
+            UpdateState::Failed { message } => message.to_string(),
+            UpdateState::Idle if updates.checking => "Checking\u{2026}".to_string(),
+            UpdateState::Idle => match (&updates.check_error, updates.checked) {
+                (Some(error), _) => format!("Could not check. {error}"),
+                (None, Some(checked)) => {
+                    format!("Up to date. Checked at {}.", files::format_clock(checked))
+                }
+                (None, None) => "Not checked yet.".to_string(),
+            },
+        }
+    }
+
+    /// The controls of the About panel, in the order the keyboard walks them.
+    pub fn update_actions(&self) -> Vec<UpdateAction> {
+        let mut actions = Vec::new();
+        if self.updates.running.is_some() {
+            actions.push(UpdateAction::Track(Track::Stable));
+            actions.push(UpdateAction::Track(Track::Nightly));
+            match self.updates.state {
+                UpdateState::Ready { .. } => actions.push(UpdateAction::Restart),
+                UpdateState::Downloading { .. } | UpdateState::Restarting => {}
+                _ => actions.push(UpdateAction::Check),
+            }
+        }
+        actions.push(UpdateAction::ReleasePage);
+        actions
+    }
+
+    pub fn toggle_about(&mut self) {
+        self.updates.panel = match self.updates.panel {
+            Some(_) => None,
+            None => {
+                let actions = self.update_actions();
+                let main = actions
+                    .iter()
+                    .position(|action| !matches!(action, UpdateAction::Track(_)))
+                    .unwrap_or(0);
+                let blocked = matches!(self.updates.state, UpdateState::Blocked { .. });
+                Some(if blocked { actions.len() - 1 } else { main })
+            }
+        };
+        self.input = None;
+    }
+
+    pub fn run_update_action(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
+        match action {
+            UpdateAction::Track(track) => self.set_update_track(track, cx),
+            UpdateAction::Check => {
+                // Asking by hand tries again what an earlier check gave up on.
+                if matches!(
+                    self.updates.state,
+                    UpdateState::Blocked { .. } | UpdateState::Failed { .. }
+                ) {
+                    self.updates.state = UpdateState::Idle;
+                }
+                self.check_for_updates(cx).detach();
+            }
+            UpdateAction::Restart => self.restart_to_update(cx),
+            UpdateAction::ReleasePage => {
+                let page = match &self.updates.state {
+                    UpdateState::Ready { version, .. }
+                    | UpdateState::Blocked { version }
+                    | UpdateState::Downloading { version, .. } => version.release_page(),
+                    _ => update::releases_page(),
+                };
+                cx.open_url(&page);
+            }
+        }
+    }
+
+    fn about_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+        let actions = self.update_actions();
+        let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);
+        match key {
+            "escape" => self.updates.panel = None,
+            "," if control => self.updates.panel = None,
+            "tab" | "right" | "down" | "l" | "j" => {
+                self.updates.panel = Some((focused + 1) % actions.len());
+            }
+            "left" | "up" | "h" | "k" => {
+                self.updates.panel = Some((focused + actions.len() - 1) % actions.len());
+            }
+            "enter" | "space" => {
+                self.run_update_action(actions[focused], cx);
+                let after = self.update_actions();
+                self.updates.panel = Some(
+                    after
+                        .iter()
+                        .position(|action| *action == actions[focused])
+                        .unwrap_or(after.len() - 1),
+                );
+            }
+            _ => {}
+        }
+    }
+
     // ---- Keyboard ----------------------------------------------------------
 
     pub fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -956,6 +1432,10 @@ impl Estiba {
 
         if self.confirm.is_some() {
             self.confirm_key(key, cx);
+            return;
+        }
+        if self.updates.panel.is_some() {
+            self.about_key(key, modifiers.control, cx);
             return;
         }
         if self.input.is_some() {
@@ -1000,6 +1480,7 @@ impl Estiba {
                         .collect();
                 }
                 "q" => cx.quit(),
+                "," => self.toggle_about(),
                 _ => {}
             }
             return;

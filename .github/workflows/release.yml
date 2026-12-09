@@ -155,7 +155,11 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.cjs "${{ needs.resolve.outputs.version }}"
 
+      # ESTIBA_RELEASE_BUILD turns on the in-app updater. Without it, as in a
+      # local build, the exe never replaces itself.
       - name: Build
+        env:
+          ESTIBA_RELEASE_BUILD: "1"
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package

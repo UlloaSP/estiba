@@ -110,5 +110,5 @@ And what it does not:
 
 - [x] Nightly and stable releases from CI, x64 and arm64
 - [ ] Installer and winget package
-- [ ] Update check inside the app
+- [x] Updates inside the app: found, downloaded and checked in the background, installed with one restart; stable or nightly
 - [ ] Signed binaries
