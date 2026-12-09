@@ -1,19 +1,24 @@
 //! Disk usage mode: size-sorted tree, treemap, file types, largest files.
 
-use std::{rc::Rc, sync::atomic::Ordering};
+use std::{
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
+};
 
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ContentMask, Context, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    PathBuilder, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, TextAlign,
-    TextRun, Window, canvas, div, fill, font, point, prelude::FluentBuilder, px, quad, rgba, size,
-    uniform_list,
+    PathBuilder, Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    TextAlign, TextRun, Window, canvas, div, fill, font, point, prelude::FluentBuilder, px, quad,
+    rgba, size, uniform_list,
 };
 
 use crate::{
     app::{Estiba, TileCache},
+    disk::{FILES_SHOWN, Pane},
     files::{self, format_count, format_size},
+    query::Query,
     scan::{self, Scan},
     theme::*,
     treemap::{self, FREE_SPACE, Rect, Tile, TileKind},
@@ -57,23 +62,46 @@ impl Estiba {
         if let Some(scanning) = &self.scanning {
             return self.render_scanning(scanning, cx).into_any_element();
         }
-        let Some(scan) = self.scan.clone() else {
+        let (Some(whole), Some(scan)) = (self.scan.clone(), self.shown_scan()) else {
             return self.render_scan_chooser(cx).into_any_element();
         };
+        let narrowed = self.disk.filtered.is_some();
 
         let finished = DateTime::<Local>::from(scan.finished).format("%H:%M");
         let place = match scan.root.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => scan.root.display().to_string(),
         };
-        let mut summary = format!("{} in {place}", format_size(scan.total()));
-        if self.scan_free > 0 {
+        let nothing = narrowed && scan.node(scan::ROOT).files == 0;
+        let mut summary = if nothing {
+            format!(
+                "Nothing matches, out of {} in {place}",
+                format_size(whole.total())
+            )
+        } else if narrowed {
+            format!(
+                "{} in {} match, out of {} in {place}",
+                format_size(scan.total()),
+                files::plural(scan.node(scan::ROOT).files, "file", "files"),
+                format_size(whole.total())
+            )
+        } else {
+            format!("{} in {place}", format_size(scan.total()))
+        };
+        if self.scan_free > 0 && !narrowed {
             summary.push_str(&format!(", {} free", format_size(self.scan_free)));
         }
-        summary.push_str(&format!(
-            ". Scanned at {finished} in {:.1} s.",
-            scan.elapsed.as_secs_f32()
-        ));
+        match &self.disk.opened_from {
+            Some(file) => summary.push_str(&format!(
+                ". Opened from {}, scanned on {}.",
+                file.file_name().unwrap_or_default().to_string_lossy(),
+                DateTime::<Local>::from(scan.finished).format("%Y-%m-%d at %H:%M")
+            )),
+            None => summary.push_str(&format!(
+                ". Scanned at {finished} in {:.1} s.",
+                scan.elapsed.as_secs_f32()
+            )),
+        }
         if scan.unreadable > 0 {
             summary.push_str(&format!(
                 " {} could not be opened.",
@@ -92,6 +120,22 @@ impl Estiba {
             .border_color(c(LINE))
             .child(clipped(summary).flex_1().text_color(c(TEXT_2)))
             .child(
+                button("export-scan", "Export CSV", ButtonKind::Plain, false)
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.export_scan(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("save-map", "Save picture", ButtonKind::Plain, false)
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.save_map_picture(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
                 button("rescan", "Rescan", ButtonKind::Plain, false)
                     .h(px(26.))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -102,13 +146,18 @@ impl Estiba {
             .child(
                 button(
                     "scan-other",
-                    "Scan something else",
+                    if narrow {
+                        "New scan"
+                    } else {
+                        "Scan something else"
+                    },
                     ButtonKind::Plain,
                     false,
                 )
                 .h(px(26.))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.scan = None;
+                    this.disk.filtered = None;
                     this.rows.clear();
                     this.scan_generation += 1;
                     this.rebuild_mark_index();
@@ -137,7 +186,20 @@ impl Estiba {
                             .flex()
                             .flex_col()
                             .child(self.render_legend(cx))
-                            .child(self.render_treemap(&scan, cx))
+                            .children(self.render_zoom_path(&scan, cx))
+                            .child(if nothing {
+                                div()
+                                    .flex_1()
+                                    .min_h(px(100.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(c(TEXT_3))
+                                    .child("No file in this scan passes the filter.")
+                                    .into_any_element()
+                            } else {
+                                self.render_treemap(&scan, cx).into_any_element()
+                            })
                             .child(self.render_readout(&scan))
                             .child(
                                 div()
@@ -146,8 +208,8 @@ impl Estiba {
                                     .flex_none()
                                     .border_t_1()
                                     .border_color(c(LINE))
-                                    .child(self.render_file_types(&scan))
-                                    .child(self.render_largest(&scan, cx)),
+                                    .child(self.render_file_types(&scan, cx))
+                                    .child(self.render_files(&scan, cx)),
                             ),
                     ),
             )
@@ -156,7 +218,7 @@ impl Estiba {
 
     fn render_tree(
         &self,
-        scan: &Rc<Scan>,
+        scan: &Arc<Scan>,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -187,7 +249,8 @@ impl Estiba {
                     .map(|position| {
                         let (node, depth) = this.rows[position];
                         let info = scan.node(node);
-                        let on_bone = position == this.disk_cursor;
+                        let at_cursor = position == this.disk_cursor;
+                        let on_bone = at_cursor && this.disk.pane == Pane::Tree;
                         let marked = this.marked_nodes.contains(&node);
                         let expanded = this.expanded.contains(&node);
                         let parent_size = scan
@@ -220,8 +283,10 @@ impl Estiba {
                                 .gap(px(6.))
                                 .rounded(px(3.))
                                 .when(on_bone, |row| row.bg(c(BONE)))
-                                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                                .when(at_cursor && !on_bone, |row| row.bg(c(RAISED)))
+                                .when(!at_cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    this.disk.pane = Pane::Tree;
                                     this.set_disk_cursor(position);
                                     if event.click_count() >= 2 {
                                         if has_children {
@@ -361,12 +426,13 @@ impl Estiba {
         treemap::hit(&cache.tiles, x, y).map(|tile| tile.node)
     }
 
-    fn render_treemap(&self, scan: &Rc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_treemap(&self, scan: &Arc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
         let scan = scan.clone();
         let cache = self.tiles.clone();
-        let generation = self.scan_generation;
-        let free = if self.show_free { self.scan_free } else { 0 };
-        let cursor = self.disk_node();
+        let generation = self.scan_generation.wrapping_add(self.disk.revision);
+        let zoom = self.zoom_node(&scan);
+        let free = self.map_free(&scan);
+        let cursor = self.focus_node();
         let hover = self.hover_node;
         let marked = self.marked_nodes.clone();
 
@@ -397,6 +463,7 @@ impl Estiba {
                     if node == FREE_SPACE {
                         return;
                     }
+                    this.disk.pane = Pane::Tree;
                     this.reveal_node(node);
                     if event.click_count >= 2 {
                         this.show_node_in_browse(node);
@@ -404,6 +471,13 @@ impl Estiba {
                     cx.notify();
                 }),
             )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                let turned = f32::from(event.delta.pixel_delta(px(20.)).y);
+                if turned != 0. {
+                    this.wheel_zoom(turned > 0., this.tile_at(event.position));
+                    cx.notify();
+                }
+            }))
             .child(
                 canvas(
                     {
@@ -422,7 +496,7 @@ impl Estiba {
                                 };
                                 *cache = TileCache {
                                     key,
-                                    tiles: Rc::new(treemap::layout(&scan, scan::ROOT, area, free)),
+                                    tiles: Rc::new(treemap::layout(&scan, zoom, area, free)),
                                     origin: cache.origin,
                                 };
                             }
@@ -451,22 +525,40 @@ impl Estiba {
     }
 
     fn render_legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let categories = Category::ALL.into_iter().map(|category| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .child(div().size(px(8.)).rounded(px(2.)).bg(c(category.color())))
-                .child(category.short_label())
-        });
+        let filter = self.disk.filter.clone();
+        let categories = Category::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, category)| {
+                let only = Query::for_category(category);
+                let on = filter == only;
+                div()
+                    .id(("legend", index))
+                    .h(px(22.))
+                    .px(px(6.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .when(on, |entry| entry.bg(c(RAISED)).text_color(c(TEXT)))
+                    .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_scan_filter(only.clone(), cx);
+                        cx.notify();
+                    }))
+                    .child(div().size(px(8.)).rounded(px(2.)).bg(c(category.color())))
+                    .child(category.short_label())
+            })
+            .collect::<Vec<_>>();
         div()
             .h(px(34.))
-            .px(px(12.))
+            .px(px(6.))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(14.))
+            .gap(px(8.))
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(c(TEXT_2))
@@ -476,43 +568,144 @@ impl Estiba {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(px(2.))
                     .overflow_hidden()
                     .children(categories),
             )
-            .when(self.scan_free > 0, |legend| {
+            .when(!filter.is_empty(), |legend| {
                 legend.child(
                     div()
-                        .id("toggle-free-space")
-                        .px(px(8.))
+                        .id("clear-scan-filter")
+                        .max_w(px(220.))
                         .h(px(22.))
+                        .pl(px(8.))
+                        .pr(px(5.))
                         .flex()
                         .flex_none()
                         .items_center()
+                        .gap(px(5.))
                         .rounded(px(3.))
+                        .bg(c(RAISED))
+                        .text_color(c(TEXT))
                         .cursor_pointer()
-                        .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                        .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.show_free = !this.show_free;
-                            this.scan_generation += 1;
+                            this.set_scan_filter(String::new(), cx);
                             cx.notify();
                         }))
-                        .child(if self.show_free {
-                            "Hide free space"
-                        } else {
-                            "Show free space"
-                        }),
+                        .child(clipped(filter.clone()))
+                        .child(icon("icons/x.svg", 12., TEXT_2)),
                 )
             })
+            .when(
+                self.scan_free > 0 && self.disk.filtered.is_none(),
+                |legend| {
+                    legend.child(
+                        div()
+                            .id("toggle-free-space")
+                            .px(px(8.))
+                            .h(px(22.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_free = !this.show_free;
+                                this.disk.revision += 1;
+                                cx.notify();
+                            }))
+                            .child(if self.show_free {
+                                "Hide free space"
+                            } else {
+                                "Show free space"
+                            }),
+                    )
+                },
+            )
     }
 
-    fn render_readout(&self, scan: &Rc<Scan>) -> impl IntoElement {
-        let node = self.hover_node.or(self.disk_node());
+    /// The way from the scanned folder down to the one the treemap is zoomed
+    /// into. There only while it is zoomed.
+    fn render_zoom_path(
+        &self,
+        scan: &Arc<Scan>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let zoom = self.zoom_node(scan);
+        if zoom == scan::ROOT {
+            return None;
+        }
+        let mut crumbs: Vec<(String, u32)> = scan
+            .lineage(zoom)
+            .into_iter()
+            .map(|node| {
+                let label = if node == scan::ROOT {
+                    root_label(scan)
+                } else {
+                    scan.node(node).name.to_string()
+                };
+                (label, node)
+            })
+            .collect();
+        if crumbs.len() > 5 {
+            let tail = crumbs.split_off(crumbs.len() - 3);
+            let hidden = crumbs.last().map_or(scan::ROOT, |&(_, node)| node);
+            crumbs.truncate(1);
+            crumbs.push(("\u{2026}".to_string(), hidden));
+            crumbs.extend(tail);
+        }
+        let last = crumbs.len() - 1;
+        let crumbs = crumbs
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, (label, node))| {
+                let crumb = div()
+                    .id(("zoom-crumb", index))
+                    .max_w(px(180.))
+                    .px(px(6.))
+                    .h(px(22.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .text_color(c(if index == last { TEXT } else { TEXT_2 }))
+                    .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_zoom(node);
+                        cx.notify();
+                    }))
+                    .child(clipped(label))
+                    .into_any_element();
+                let separator = (index != last)
+                    .then(|| icon("icons/chevron-right.svg", 12., TEXT_3).into_any_element());
+                std::iter::once(crumb).chain(separator)
+            })
+            .collect::<Vec<_>>();
+        Some(
+            div()
+                .h(px(26.))
+                .px(px(6.))
+                .pb(px(4.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .overflow_hidden()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .children(crumbs),
+        )
+    }
+
+    fn render_readout(&self, scan: &Arc<Scan>) -> impl IntoElement {
+        let node = self.hover_node.or(self.focus_node());
         let (path, facts) = match node {
             Some(FREE_SPACE) => ("Free space".to_string(), vec![format_size(self.scan_free)]),
             Some(node) => {
                 let info = scan.node(node);
-                let whole = scan.total() + self.scan_free;
+                let whole = self.scan.as_ref().map_or(0, |whole| whole.total()) + self.scan_free;
                 let share = if whole > 0 {
                     info.size as f64 / whole as f64 * 100.
                 } else {
@@ -549,10 +742,46 @@ impl Estiba {
             .children(facts.into_iter().map(|fact| div().flex_none().child(fact)))
     }
 
-    fn render_file_types(&self, scan: &Rc<Scan>) -> impl IntoElement {
+    fn render_file_types(&self, scan: &Arc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
         let total = scan.total().max(1);
         let scan = scan.clone();
-        let count = scan.extensions.len().min(500);
+        let by_age = self.disk.by_age;
+        let ages = self.disk.ages.clone();
+        let count = if by_age {
+            ages.len()
+        } else {
+            scan.extensions.len()
+        };
+        let choice = |id: &'static str, label: &'static str, ages: bool| {
+            let on = by_age == ages;
+            div()
+                .id(id)
+                .h(px(22.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(if on { TEXT } else { TEXT_3 }))
+                .when(!on, |choice| {
+                    choice.hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.show_ages(ages);
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let title = div()
+            .px(px(6.))
+            .h(px(32.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(choice("show-types", "File types", false))
+            .child(choice("show-ages", "Last changed", true));
         div()
             .w(gpui::relative(0.5))
             .h_full()
@@ -560,64 +789,131 @@ impl Estiba {
             .flex_col()
             .border_r_1()
             .border_color(c(LINE))
-            .child(panel_title("File types"))
+            .child(title)
             .child(
-                uniform_list("file-types", count, move |range, _, _| {
-                    range
-                        .map(|index| {
-                            let stat = &scan.extensions[index];
-                            list_item(
-                                div()
-                                    .h(px(24.))
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .size(px(8.))
-                                            .flex_none()
-                                            .rounded(px(2.))
-                                            .bg(c(stat.category.color())),
+                uniform_list(
+                    "file-types",
+                    count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|index| {
+                                let on_bone = this.disk.pane == Pane::Types
+                                    && index == this.disk.types_cursor;
+                                let (label, bytes, files, color, only) = if by_age {
+                                    let band = &ages[index];
+                                    (
+                                        band.label.to_string(),
+                                        band.bytes,
+                                        band.files,
+                                        None,
+                                        band.filter.to_string(),
                                     )
-                                    .child(
-                                        clipped(if stat.extension.is_empty() {
+                                } else {
+                                    let stat = &scan.extensions[index];
+                                    (
+                                        if stat.extension.is_empty() {
                                             "No extension".to_string()
                                         } else {
                                             format!(".{}", stat.extension)
-                                        })
-                                        .flex_1(),
+                                        },
+                                        stat.bytes,
+                                        stat.files,
+                                        Some(stat.category.color()),
+                                        Query::for_extension(&stat.extension),
                                     )
-                                    .child(meter(
-                                        stat.bytes as f32 / total as f32,
-                                        56.,
-                                        4.,
-                                        stat.category.color(),
-                                        METER_TRACK,
-                                    ))
-                                    .child(small_cell(format_size(stat.bytes), 64., TEXT_2))
-                                    .child(small_cell(format_count(stat.files), 64., TEXT_3)),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
+                                };
+                                list_item(
+                                    div()
+                                        .id(("file-type", index))
+                                        .h(px(24.))
+                                        .mx(px(4.))
+                                        .px(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .rounded(px(3.))
+                                        .cursor_pointer()
+                                        .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                                        .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.set_pane_cursor(Pane::Types, index);
+                                                this.toggle_scan_filter(only.clone(), cx);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .children(color.map(|color| {
+                                            div()
+                                                .size(px(8.))
+                                                .flex_none()
+                                                .rounded(px(2.))
+                                                .bg(c(color))
+                                        }))
+                                        .child(clipped(label).flex_1())
+                                        .child(meter(
+                                            bytes as f32 / total as f32,
+                                            56.,
+                                            4.,
+                                            if on_bone {
+                                                ON_BONE_2
+                                            } else {
+                                                color.unwrap_or(FOLDER_METER)
+                                            },
+                                            if on_bone {
+                                                METER_TRACK_ON_BONE
+                                            } else {
+                                                METER_TRACK
+                                            },
+                                        ))
+                                        .child(small_cell(
+                                            format_size(bytes),
+                                            64.,
+                                            if on_bone { ON_BONE_2 } else { TEXT_2 },
+                                        ))
+                                        .child(small_cell(
+                                            format_count(files),
+                                            64.,
+                                            if on_bone { ON_BONE_2 } else { TEXT_3 },
+                                        )),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.disk.types_scroll)
                 .flex_1()
                 .min_h_0(),
             )
     }
 
-    fn render_largest(&self, scan: &Rc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_files(&self, scan: &Arc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
         let scan = scan.clone();
-        let count = scan.largest.len();
+        let all = scan.largest.len();
+        let count = all.min(FILES_SHOWN);
         div()
             .w(gpui::relative(0.5))
             .h_full()
             .flex()
             .flex_col()
-            .child(panel_title("Largest files"))
+            .child(panel_title("Files by size").when(all > count, |title| {
+                title.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .justify_end()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(12.))
+                        .text_color(c(TEXT_3))
+                        .child(format!(
+                            "The largest {} of {}",
+                            format_count(count as u64),
+                            format_count(all as u64)
+                        )),
+                )
+            }))
             .child(
                 uniform_list(
-                    "largest-files",
+                    "files-by-size",
                     count,
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
@@ -625,13 +921,16 @@ impl Estiba {
                                 let node = scan.largest[index];
                                 let info = scan.node(node);
                                 let marked = this.marked_nodes.contains(&node);
+                                let on_bone = this.disk.pane == Pane::Files
+                                    && index == this.disk.files_cursor;
+                                let danger = if on_bone { DANGER_ON_BONE } else { DANGER };
                                 let folder = scan
                                     .parent_of(node)
                                     .map(|parent| relative_label(&scan, parent))
                                     .unwrap_or_default();
                                 list_item(
                                     div()
-                                        .id(("largest", index))
+                                        .id(("file-by-size", index))
                                         .h(px(36.))
                                         .mx(px(4.))
                                         .px(px(8.))
@@ -639,10 +938,12 @@ impl Estiba {
                                         .items_center()
                                         .gap(px(8.))
                                         .rounded(px(3.))
-                                        .hover(|style| style.bg(c(HOVER)))
+                                        .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                                        .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
                                         .on_click(cx.listener(
                                             move |this, event: &ClickEvent, _, cx| {
                                                 this.reveal_node(node);
+                                                this.set_pane_cursor(Pane::Files, index);
                                                 if event.click_count() >= 2 {
                                                     this.show_node_in_browse(node);
                                                 }
@@ -652,7 +953,11 @@ impl Estiba {
                                         .child(icon(
                                             info.category.icon(),
                                             14.,
-                                            info.category.color(),
+                                            if on_bone {
+                                                ON_BONE
+                                            } else {
+                                                info.category.color()
+                                            },
                                         ))
                                         .child(
                                             div()
@@ -668,22 +973,33 @@ impl Estiba {
                                                     clipped(folder)
                                                         .text_size(px(11.))
                                                         .line_height(px(14.))
-                                                        .text_color(c(TEXT_3)),
+                                                        .text_color(c(if on_bone {
+                                                            ON_BONE_2
+                                                        } else {
+                                                            TEXT_3
+                                                        })),
                                                 ),
                                         )
                                         .when(marked, |row| {
-                                            row.child(icon("icons/trash-2.svg", 12., DANGER))
+                                            row.child(icon("icons/trash-2.svg", 12., danger))
                                         })
                                         .child(small_cell(
                                             format_size(info.size),
                                             64.,
-                                            if marked { DANGER } else { TEXT_2 },
+                                            if marked {
+                                                danger
+                                            } else if on_bone {
+                                                ON_BONE_2
+                                            } else {
+                                                TEXT_2
+                                            },
                                         )),
                                 )
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.disk.files_scroll)
                 .flex_1()
                 .min_h_0(),
             )
@@ -881,6 +1197,13 @@ impl Estiba {
                                     .text_size(px(12.))
                                     .text_color(c(TEXT_3))
                                     .child(folder_text),
+                            )
+                            .child(
+                                button("open-scan", "Open a saved scan", ButtonKind::Plain, false)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_saved_scan(cx);
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )

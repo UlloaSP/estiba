@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::{
+    disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
     media, ops,
     scan::{self, Progress, Scan},
@@ -182,6 +183,8 @@ pub struct Mark {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
     Filter,
+    /// What the scan is narrowed to, in disk usage.
+    ScanFilter,
     Path,
     /// The name of the entry under the cursor, edited in its row.
     Rename,
@@ -483,7 +486,8 @@ pub struct Estiba {
     pub confirm: Option<Confirm>,
     pub deleting: bool,
 
-    pub scan: Option<Rc<Scan>>,
+    pub scan: Option<Arc<Scan>>,
+    pub disk: DiskView,
     /// Changes whenever the scan does, so cached layouts know to rebuild.
     pub scan_generation: u64,
     pub scan_free: u64,
@@ -556,6 +560,7 @@ impl Estiba {
             confirm: None,
             deleting: false,
             scan: None,
+            disk: DiskView::default(),
             scan_generation: 0,
             scan_free: 0,
             show_free: false,
@@ -1085,7 +1090,7 @@ impl Estiba {
         self.marks
             .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
         self.marked_paths = self.marks.iter().map(|mark| mark.path.clone()).collect();
-        let nodes = match &self.scan {
+        let nodes = match &self.shown_scan() {
             Some(scan) => self
                 .marks
                 .iter()
@@ -1235,7 +1240,7 @@ impl Estiba {
         let mut freed = 0;
 
         if let Some(scan) = &mut self.scan {
-            let scan = Rc::make_mut(scan);
+            let scan = Arc::make_mut(scan);
             for path in &gone {
                 if let Some(node) = scan.find(path) {
                     freed += scan.node(node).size;
@@ -1349,7 +1354,7 @@ impl Estiba {
         if let Some(scan) = &mut self.scan {
             let inside = |path: &PathBuf| path.starts_with(&scan.root) && *path != scan.root;
             if change.gone.iter().chain(&change.appeared).any(inside) {
-                let scan = Rc::make_mut(scan);
+                let scan = Arc::make_mut(scan);
                 for path in change.gone.iter().chain(&change.appeared) {
                     if let Some(node) = scan.find(path) {
                         scan.remove(node);
@@ -1389,7 +1394,7 @@ impl Estiba {
                     return;
                 }
                 let Some(scan) = &mut this.scan else { return };
-                let scan = Rc::make_mut(scan);
+                let scan = Arc::make_mut(scan);
                 for tree in measured {
                     let parent = tree.root.parent().and_then(|parent| scan.find(parent));
                     if let Some(parent) = parent
@@ -1869,24 +1874,32 @@ impl Estiba {
                 }
                 this.scanning = None;
                 if let Some(scan) = result {
-                    this.scan_free = if is_drive_root {
+                    let free = if is_drive_root {
                         files::disk_space(&root).map_or(0, |(free, _)| free)
                     } else {
                         0
                     };
-                    this.scan = Some(Rc::new(scan));
-                    this.scan_generation += 1;
-                    this.expanded = HashSet::from([scan::ROOT]);
-                    this.disk_cursor = 0;
-                    this.hover_node = None;
-                    this.rebuild_rows();
-                    this.rebuild_mark_index();
-                    this.refresh_sizes();
+                    this.adopt_scan(scan, free, None);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Makes `scan` the one every view shows. `opened_from` is the file it
+    /// was read from, when it was not measured just now.
+    pub fn adopt_scan(&mut self, scan: Scan, free: u64, opened_from: Option<PathBuf>) {
+        self.scan_free = free;
+        self.scan = Some(Arc::new(scan));
+        self.disk.opened_from = opened_from;
+        self.scan_generation += 1;
+        self.expanded = HashSet::from([scan::ROOT]);
+        self.disk_cursor = 0;
+        self.hover_node = None;
+        self.rebuild_rows();
+        self.rebuild_mark_index();
+        self.refresh_sizes();
     }
 
     pub fn stop_scan(&mut self) {
@@ -1898,7 +1911,7 @@ impl Estiba {
     pub fn rebuild_rows(&mut self) {
         let selected = self.rows.get(self.disk_cursor).map(|&(node, _)| node);
         self.rows.clear();
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let mut pending = vec![(scan::ROOT, 0u16)];
@@ -1930,7 +1943,7 @@ impl Estiba {
 
     /// Puts the tree cursor on `node`, opening the folders above it.
     pub fn reveal_node(&mut self, node: u32) {
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let lineage = scan.lineage(node);
@@ -1953,7 +1966,7 @@ impl Estiba {
     }
 
     fn disk_expand(&mut self) {
-        let (Some(scan), Some(node)) = (self.scan.clone(), self.disk_node()) else {
+        let (Some(scan), Some(node)) = (self.shown_scan(), self.disk_node()) else {
             return;
         };
         if !scan.node(node).is_dir || scan.node(node).children.is_empty() {
@@ -1967,7 +1980,7 @@ impl Estiba {
     }
 
     fn disk_collapse(&mut self) {
-        let (Some(scan), Some(node)) = (self.scan.clone(), self.disk_node()) else {
+        let (Some(scan), Some(node)) = (self.shown_scan(), self.disk_node()) else {
             return;
         };
         if self.expanded.remove(&node) {
@@ -1980,7 +1993,7 @@ impl Estiba {
     }
 
     pub fn show_node_in_browse(&mut self, node: u32) {
-        let Some(scan) = self.scan.clone() else {
+        let Some(scan) = self.shown_scan() else {
             return;
         };
         let path = scan.path_of(node);
@@ -1991,8 +2004,8 @@ impl Estiba {
         }
     }
 
-    fn node_entry(&self, node: u32) -> Option<Entry> {
-        let scan = self.scan.as_ref()?;
+    pub fn node_entry(&self, node: u32) -> Option<Entry> {
+        let scan = self.shown_scan()?;
         if node == scan::ROOT || node == treemap::FREE_SPACE {
             return None;
         }
@@ -2436,6 +2449,9 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
+                "s" if self.mode == Mode::Disk => self.export_scan(cx),
+                "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
                 "h" => {
                     self.show_hidden = !self.show_hidden;
                     self.reload_tab(None);
@@ -2481,6 +2497,7 @@ impl Estiba {
 
         match self.mode {
             Mode::Browse => self.browse_key(key, typed, modifiers.shift, window, cx),
+            Mode::Disk if typed == Some("/") && self.scan.is_some() => self.edit_filter(),
             Mode::Disk => self.disk_key(key, modifiers.shift, cx),
             Mode::Deletion => self.deletion_key(key, modifiers.shift, cx),
         }
@@ -2585,6 +2602,9 @@ impl Estiba {
             self.stop_scan();
             return;
         }
+        if self.disk_pane_key(key, shift, cx) {
+            return;
+        }
         match key {
             "down" | "j" => self.set_disk_cursor(self.disk_cursor + 1),
             "up" | "k" => self.set_disk_cursor(self.disk_cursor.saturating_sub(1)),
@@ -2684,6 +2704,10 @@ impl Estiba {
     }
 
     pub fn edit_filter(&mut self) {
+        if self.mode == Mode::Disk && self.scan.is_some() {
+            self.input = Some(Input::new(InputKind::ScanFilter, self.disk.filter.clone()));
+            return;
+        }
         self.mode = Mode::Browse;
         self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
     }
@@ -2701,8 +2725,10 @@ impl Estiba {
         match key {
             "escape" => {
                 self.input = None;
-                if kind == InputKind::Filter {
-                    self.set_filter(String::new());
+                match kind {
+                    InputKind::Filter => self.set_filter(String::new()),
+                    InputKind::ScanFilter => self.set_scan_filter(String::new(), cx),
+                    _ => {}
                 }
                 return;
             }
@@ -2775,9 +2801,16 @@ impl Estiba {
                 }
             }
         }
-        if kind == InputKind::Filter {
-            let text = input.text.clone();
-            self.set_filter(text);
+        match kind {
+            InputKind::Filter => {
+                let text = input.text.clone();
+                self.set_filter(text);
+            }
+            InputKind::ScanFilter => {
+                let text = input.text.clone();
+                self.set_scan_filter(text, cx);
+            }
+            _ => {}
         }
     }
 

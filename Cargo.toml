@@ -13,6 +13,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 image = { version = "0.25.10", default-features = false }
+png = "0.18.1"
 rayon = "1.12.0"
 rust-embed = "8.14.0"
 serde = { version = "1.0.230", features = ["derive"] }
