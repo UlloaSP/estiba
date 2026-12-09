@@ -10,10 +10,11 @@ use gpui::{
 };
 
 use crate::{
-    app::{Estiba, InputKind, Mode, UpdateAction, UpdateState},
+    app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, format_size},
+    ops,
     theme::*,
-    ui::{ButtonKind, button, clipped, hint, icon, icon_button, meter},
+    ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
 };
 
@@ -51,9 +52,12 @@ impl Render for Estiba {
                     .child(self.render_rail(narrow, cx))
                     .child(div().flex_1().min_w_0().h_full().flex().child(body)),
             )
-            .child(self.render_status(narrow))
+            .child(self.render_status(narrow, cx))
             .when(self.updates.panel.is_some(), |root| {
                 root.child(self.render_about(cx))
+            })
+            .when(self.menu.is_some(), |root| {
+                root.child(self.render_menu(window, cx))
             })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
@@ -222,8 +226,7 @@ impl Estiba {
                 .border_1()
                 .border_color(c(BONE))
                 .font_family(MONO_FONT)
-                .child(clipped(input.text.clone()))
-                .child(caret())
+                .child(editing(&input.text, input.caret, input.selection()))
                 .into_any_element(),
             None => {
                 // Long paths keep their tail: the folders nearest to where you
@@ -296,10 +299,6 @@ impl Estiba {
             }
         };
 
-        let filter_text = match editing_filter {
-            Some(input) => input.text.clone(),
-            None => tab.filter.clone(),
-        };
         let filter_field = div()
             .id("filter")
             .w(px(if narrow { 150. } else { 210. }))
@@ -318,12 +317,13 @@ impl Estiba {
                 cx.notify();
             }))
             .child(icon("icons/search.svg", 14., TEXT_3))
-            .child(if filter_text.is_empty() && editing_filter.is_none() {
-                clipped("Filter this folder").text_color(c(TEXT_3))
-            } else {
-                clipped(filter_text)
-            })
-            .when(editing_filter.is_some(), |field| field.child(caret()));
+            .child(match editing_filter {
+                Some(input) => editing(&input.text, input.caret, input.selection()),
+                None if tab.filter.is_empty() => {
+                    clipped("Filter this folder").text_color(c(TEXT_3))
+                }
+                None => clipped(tab.filter.clone()),
+            });
 
         let marked_total = self.marked_total();
         let segment = |id: &'static str, path: &'static str, label: &'static str, mode: Mode| {
@@ -568,7 +568,7 @@ impl Estiba {
             .children(bookmarks)
     }
 
-    fn render_status(&self, narrow: bool) -> impl IntoElement {
+    fn render_status(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab();
         let mut left: Vec<String> = Vec::new();
         match self.mode {
@@ -608,11 +608,26 @@ impl Estiba {
         }
 
         let hints: &[(&str, &str)] = match self.mode {
-            Mode::Browse => &[
+            Mode::Browse if self.job.is_some() => &[
+                ("Esc", "Cancel"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("/", "Filter"),
-                ("Ctrl+L", "Edit path"),
+            ],
+            Mode::Browse if self.clipboard.is_some() => &[
+                ("Ctrl+V", "Paste"),
+                ("Esc", "Forget"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse => &[
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("Ctrl+C", "Copy"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
             ],
             Mode::Disk => &[
@@ -665,9 +680,64 @@ impl Estiba {
                         )),
                 )
             })
-            .child(match &self.notice {
-                Some(notice) => clipped(notice.clone()).flex_1().text_color(c(TEXT)),
-                None => div().flex_1(),
+            .child(match (&self.job, &self.notice) {
+                (Some(job), _) => {
+                    let done = job.progress.done.load(Ordering::Relaxed);
+                    let total = job.progress.total.load(Ordering::Relaxed);
+                    let what = format!(
+                        "{} {}",
+                        if job.kind == ops::Kind::Move {
+                            "Moving"
+                        } else {
+                            "Copying"
+                        },
+                        files::plural(job.count as u64, "item", "items")
+                    );
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(meter(
+                            if total > 0 {
+                                done as f32 / total as f32
+                            } else {
+                                0.
+                            },
+                            120.,
+                            4.,
+                            BONE,
+                            METER_TRACK,
+                        ))
+                        .child(
+                            clipped(if total > 0 {
+                                format!("{what}: {} of {}", format_size(done), format_size(total))
+                            } else {
+                                format!("{what}\u{2026}")
+                            })
+                            .text_color(c(TEXT)),
+                        )
+                        .child(
+                            div()
+                                .id("cancel-job")
+                                .size(px(18.))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(3.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(c(RAISED)))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.cancel_job();
+                                    cx.notify();
+                                }))
+                                .child(icon("icons/x.svg", 12., TEXT_2)),
+                        )
+                }
+                (None, Some(notice)) => clipped(notice.clone()).flex_1().text_color(c(TEXT)),
+                (None, None) => div().flex_1(),
             })
             .when_some(drive, |bar, drive| {
                 bar.child(div().flex_none().child(format!(
@@ -690,6 +760,105 @@ impl Estiba {
                     .take(shown)
                     .map(|&(key, label)| hint(key, label)),
             )
+    }
+
+    /// What can be done to the entry under the cursor, opened with a right
+    /// click, the Menu key or Shift+F10.
+    fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(menu) = &self.menu else {
+            return div().into_any_element();
+        };
+        const WIDTH: f32 = 248.;
+        let lines = menu.items.iter().filter(|item| item.is_none()).count() as f32;
+        let height = (menu.items.len() as f32 - lines) * ROW_H + lines * 9. + 10.;
+        let size = window.viewport_size();
+        let left = menu.x.min(f32::from(size.width) - WIDTH - 8.).max(8.);
+        let top = menu.y.min(f32::from(size.height) - height - 8.).max(8.);
+
+        let rows = menu.items.iter().enumerate().map(|(index, item)| {
+            let Some(action) = *item else {
+                return div().my(px(4.)).h(px(1.)).bg(c(LINE)).into_any_element();
+            };
+            let enabled = self.action_enabled(action);
+            let focused = index == menu.focused && enabled;
+            let label = match (enabled, focused, action) {
+                (false, _, _) => TEXT_3,
+                (true, true, Action::DeleteForever) => DANGER_ON_BONE,
+                (true, true, _) => ON_BONE,
+                (true, false, Action::DeleteForever) => DANGER,
+                (true, false, _) => TEXT,
+            };
+            div()
+                .id(("menu-item", index))
+                .h(px(ROW_H))
+                .mx(px(4.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .rounded(px(3.))
+                .text_color(c(label))
+                .when(focused, |row| row.bg(c(BONE)))
+                .when(enabled && !focused, |row| {
+                    row.cursor_pointer().hover(|style| style.bg(c(HOVER)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.action_enabled(action) {
+                        this.menu = None;
+                        this.run_action(action, cx);
+                    }
+                    cx.notify();
+                }))
+                .child(action.label())
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.))
+                        .text_color(c(if focused { ON_BONE_2 } else { TEXT_3 }))
+                        .child(action.key()),
+                )
+                .into_any_element()
+        });
+
+        div()
+            .id("menu-scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("menu")
+                    .occlude()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(WIDTH))
+                    .py(px(4.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(6.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(LINE_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(rows),
+            )
+            .into_any_element()
     }
 
     /// The one place an update speaks up by itself: a small control in the
@@ -1114,10 +1283,6 @@ fn app_mark() -> impl IntoElement {
         .child(block(1., 1., 8., 14., BONE))
         .child(block(10., 1., 5., 8., Category::Audio.color()))
         .child(block(10., 10., 5., 5., Category::Images.color()))
-}
-
-fn caret() -> impl IntoElement {
-    div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE))
 }
 
 /// Shared by the size meters in rows.

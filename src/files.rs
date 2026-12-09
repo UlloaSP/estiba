@@ -10,6 +10,7 @@ use std::{
 
 use chrono::{DateTime, Local};
 use gpui::SharedString;
+use serde::{Deserialize, Serialize};
 use windows::{
     Win32::Storage::FileSystem::{
         GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -88,7 +89,63 @@ pub fn entry_at(path: &Path) -> Option<Entry> {
     })
 }
 
-fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+/// What the current column is ordered by. Folders always come first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    #[default]
+    Name,
+    Size,
+    Date,
+    Type,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 4] = [SortKey::Name, SortKey::Size, SortKey::Date, SortKey::Type];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "Name",
+            SortKey::Size => "Size",
+            SortKey::Date => "Date",
+            SortKey::Type => "Type",
+        }
+    }
+
+    /// Whether this order starts from the top when first chosen: the largest
+    /// and the newest are what people look for.
+    pub fn starts_descending(self) -> bool {
+        matches!(self, SortKey::Size | SortKey::Date)
+    }
+}
+
+fn extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => extension.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// Orders two entries of one folder. `sizes` are the sizes the rows show, so
+/// that a folder measured by a scan sorts by what it holds.
+pub fn compare_entries(
+    key: SortKey,
+    descending: bool,
+    a: (&Entry, Option<u64>),
+    b: (&Entry, Option<u64>),
+) -> std::cmp::Ordering {
+    let by_name = || compare_names(&a.0.name, &b.0.name);
+    let by_key = match key {
+        SortKey::Name => by_name(),
+        SortKey::Size => a.1.cmp(&b.1),
+        SortKey::Date => a.0.modified.cmp(&b.0.modified),
+        SortKey::Type => extension(&a.0.name).cmp(&extension(&b.0.name)),
+    };
+    let by_key = if descending { by_key.reverse() } else { by_key };
+    b.0.is_dir.cmp(&a.0.is_dir).then(by_key).then_with(by_name)
+}
+
+pub fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     let lower = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
     lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
 }
@@ -268,6 +325,13 @@ pub fn format_time(time: Option<SystemTime>) -> String {
     }
 }
 
+pub fn format_date(time: Option<SystemTime>) -> String {
+    match time {
+        Some(time) => DateTime::<Local>::from(time).format("%Y-%m-%d").to_string(),
+        None => String::new(),
+    }
+}
+
 pub fn format_clock(time: SystemTime) -> String {
     DateTime::<Local>::from(time).format("%H:%M").to_string()
 }
@@ -321,6 +385,61 @@ mod tests {
         let labels: Vec<&str> = chain.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!(labels, ["C:", "Users", "ana", "Downloads"]);
         assert_eq!(chain[0].1, PathBuf::from("C:\\"));
+    }
+
+    #[test]
+    fn sort_orders() {
+        let entry = |name: &str, is_dir: bool, age: u64| Entry {
+            name: name.to_string().into(),
+            path: PathBuf::from(name),
+            is_dir,
+            size: 0,
+            modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age)),
+            hidden: false,
+            category: Category::Other,
+        };
+        let entries = [
+            (entry("b.txt", false, 30), Some(10)),
+            (entry("a.rs", false, 10), Some(300)),
+            (entry("Zeta", true, 20), None),
+            (entry("c.TXT", false, 40), Some(20)),
+            (entry("alpha", true, 50), Some(5)),
+        ];
+        let sorted = |key, descending| {
+            let mut order: Vec<usize> = (0..entries.len()).collect();
+            order.sort_by(|&a, &b| {
+                compare_entries(
+                    key,
+                    descending,
+                    (&entries[a].0, entries[a].1),
+                    (&entries[b].0, entries[b].1),
+                )
+            });
+            order
+                .into_iter()
+                .map(|index| entries[index].0.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sorted(SortKey::Name, false),
+            ["alpha", "Zeta", "a.rs", "b.txt", "c.TXT"]
+        );
+        assert_eq!(
+            sorted(SortKey::Name, true),
+            ["Zeta", "alpha", "c.TXT", "b.txt", "a.rs"]
+        );
+        assert_eq!(
+            sorted(SortKey::Size, true),
+            ["alpha", "Zeta", "a.rs", "c.TXT", "b.txt"]
+        );
+        assert_eq!(
+            sorted(SortKey::Date, true),
+            ["alpha", "Zeta", "c.TXT", "b.txt", "a.rs"]
+        );
+        assert_eq!(
+            sorted(SortKey::Type, false),
+            ["alpha", "Zeta", "a.rs", "b.txt", "c.TXT"]
+        );
     }
 
     #[test]

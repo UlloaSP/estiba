@@ -17,7 +17,8 @@ use gpui::{
 };
 
 use crate::{
-    files::{self, Bookmark, Drive, Entry},
+    files::{self, Bookmark, Drive, Entry, SortKey},
+    ops,
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
     theme::Category,
@@ -109,7 +110,9 @@ impl Tab {
             .and_then(|&index| self.entries.get(index))
     }
 
-    fn apply_filter(&mut self, show_hidden: bool) {
+    /// Rebuilds `view`: what passes the filter, in the chosen order. `sizes`
+    /// has to be filled first, since it is one of the orders.
+    fn apply_filter(&mut self, show_hidden: bool, (key, descending): (SortKey, bool)) {
         let needle = self.filter.to_lowercase();
         self.view = self
             .entries
@@ -119,7 +122,23 @@ impl Tab {
             .filter(|(_, entry)| needle.is_empty() || entry.name.to_lowercase().contains(&needle))
             .map(|(index, _)| index)
             .collect();
+        if (key, descending) != (SortKey::Name, false) {
+            let (entries, sizes) = (&self.entries, &self.sizes);
+            let row = |index: usize| (&entries[index], sizes.get(index).copied().flatten());
+            self.view
+                .sort_by(|&a, &b| files::compare_entries(key, descending, row(a), row(b)));
+        }
         self.cursor = self.cursor.min(self.view.len().saturating_sub(1));
+    }
+
+    fn put_cursor_on(&mut self, path: &Path) {
+        if let Some(position) = self
+            .view
+            .iter()
+            .position(|&index| self.entries[index].path == path)
+        {
+            self.cursor = position;
+        }
     }
 }
 
@@ -139,12 +158,196 @@ pub struct Mark {
 pub enum InputKind {
     Filter,
     Path,
+    /// The name of the entry under the cursor, edited in its row.
+    Rename,
 }
 
 pub struct Input {
     pub kind: InputKind,
     pub text: String,
+    /// Where typing goes: a byte offset into `text`.
+    pub caret: usize,
+    /// The other end of the selection, which the next key replaces.
+    pub anchor: Option<usize>,
 }
+
+impl Input {
+    fn new(kind: InputKind, text: String) -> Self {
+        Input {
+            kind,
+            caret: text.len(),
+            anchor: None,
+            text,
+        }
+    }
+
+    /// With everything before `caret` selected, so that typing replaces it.
+    fn selected(kind: InputKind, text: String, caret: usize) -> Self {
+        Input {
+            kind,
+            caret,
+            anchor: Some(0),
+            text,
+        }
+    }
+
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.anchor.filter(|&anchor| anchor != self.caret)?;
+        Some(anchor.min(self.caret)..anchor.max(self.caret))
+    }
+
+    /// Deletes the selection. Returns whether there was one.
+    fn cut_selection(&mut self) -> bool {
+        let selection = self.selection();
+        self.anchor = None;
+        match selection {
+            Some(range) => {
+                self.caret = range.start;
+                self.text.replace_range(range, "");
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn step(&self, forward: bool) -> usize {
+        if forward {
+            self.text[self.caret..]
+                .chars()
+                .next()
+                .map_or(self.caret, |c| self.caret + c.len_utf8())
+        } else {
+            self.text[..self.caret]
+                .chars()
+                .next_back()
+                .map_or(0, |c| self.caret - c.len_utf8())
+        }
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.cut_selection();
+        self.text.insert_str(self.caret, text);
+        self.caret += text.len();
+    }
+}
+
+/// What Ctrl+V will put into the folder you are in.
+pub struct Clip {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+/// A copy or a move that is under way.
+pub struct Job {
+    pub kind: ops::Kind,
+    pub count: usize,
+    pub progress: Arc<ops::Progress>,
+}
+
+/// Something Ctrl+Z can take back.
+enum Undo {
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    NewFolder(PathBuf),
+    /// Where each item came from and where it went.
+    Transfer {
+        kind: ops::Kind,
+        pairs: Vec<(PathBuf, PathBuf)>,
+    },
+    Recycle {
+        paths: Vec<PathBuf>,
+        at: SystemTime,
+    },
+}
+
+/// Files that changed under Estiba's own hands, so that every view can
+/// follow without reading the disk again.
+#[derive(Default)]
+struct Change {
+    gone: Vec<PathBuf>,
+    appeared: Vec<PathBuf>,
+    /// Old and new path of what was renamed or moved. Marks and tabs follow.
+    renamed: Vec<(PathBuf, PathBuf)>,
+    select: Option<PathBuf>,
+}
+
+/// What can be done to the files in browse, from a key or from the menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Open,
+    Copy,
+    Cut,
+    Paste,
+    Rename,
+    NewFolder,
+    Mark,
+    Recycle,
+    DeleteForever,
+    Undo,
+    Reveal,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Open => "Open",
+            Action::Copy => "Copy",
+            Action::Cut => "Cut",
+            Action::Paste => "Paste",
+            Action::Rename => "Rename",
+            Action::NewFolder => "New folder",
+            Action::Mark => "Mark for deletion",
+            Action::Recycle => "Move to Recycle Bin",
+            Action::DeleteForever => "Delete permanently",
+            Action::Undo => "Undo",
+            Action::Reveal => "Show in Explorer",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Action::Open => "Enter",
+            Action::Copy => "Ctrl+C",
+            Action::Cut => "Ctrl+X",
+            Action::Paste => "Ctrl+V",
+            Action::Rename => "F2",
+            Action::NewFolder => "Ctrl+Shift+N",
+            Action::Mark => "M",
+            Action::Recycle => "Del",
+            Action::DeleteForever => "Shift+Del",
+            Action::Undo => "Ctrl+Z",
+            Action::Reveal => "",
+        }
+    }
+}
+
+/// The menu a right click opens. `None` is a dividing line.
+pub struct Menu {
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<Option<Action>>,
+    pub focused: usize,
+}
+
+const MENU: [Option<Action>; 15] = [
+    Some(Action::Open),
+    Some(Action::Reveal),
+    None,
+    Some(Action::Copy),
+    Some(Action::Cut),
+    Some(Action::Paste),
+    None,
+    Some(Action::Rename),
+    Some(Action::NewFolder),
+    None,
+    Some(Action::Mark),
+    Some(Action::Recycle),
+    Some(Action::DeleteForever),
+    None,
+    Some(Action::Undo),
+];
 
 /// The "delete permanently" dialog. Cancel has the focus when it opens.
 pub struct Confirm {
@@ -234,6 +437,12 @@ pub struct Estiba {
     pub show_hidden: bool,
     pub input: Option<Input>,
     pub notice: Option<SharedString>,
+    pub sort: SortKey,
+    pub sort_descending: bool,
+    pub clipboard: Option<Clip>,
+    pub job: Option<Job>,
+    pub menu: Option<Menu>,
+    undo: Vec<Undo>,
 
     pub marks: Vec<Mark>,
     pub marked_paths: HashSet<PathBuf>,
@@ -281,7 +490,8 @@ impl Estiba {
             tabs.push(Tab::new(start_dir()));
         }
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
-        let track = Settings::load().update_track.unwrap_or_else(|| {
+        let settings = Settings::load();
+        let track = settings.update_track.unwrap_or_else(|| {
             running
                 .as_ref()
                 .map_or(Track::Stable, |version| version.track())
@@ -297,6 +507,12 @@ impl Estiba {
             show_hidden: false,
             input: None,
             notice: None,
+            sort: settings.sort,
+            sort_descending: settings.sort_descending,
+            clipboard: None,
+            job: None,
+            menu: None,
+            undo: Vec::new(),
             marks: Vec::new(),
             marked_paths: HashSet::new(),
             deletion_cursor: 0,
@@ -352,6 +568,7 @@ impl Estiba {
     /// Re-reads the active tab's folder. `select` puts the cursor on that path.
     pub fn reload_tab(&mut self, select: Option<PathBuf>) {
         let show_hidden = self.show_hidden;
+        let order = (self.sort, self.sort_descending);
         let scan = self.scan.clone();
         let tab = &mut self.tabs[self.active];
         let wanted = select
@@ -370,14 +587,10 @@ impl Estiba {
         }
         tab.selected
             .retain(|path| tab.entries.iter().any(|entry| &entry.path == path));
-        tab.apply_filter(show_hidden);
-        if let Some(wanted) = wanted
-            && let Some(position) = tab
-                .view
-                .iter()
-                .position(|&index| tab.entries[index].path == wanted)
-        {
-            tab.cursor = position;
+        Self::fill_sizes(tab, scan.as_deref());
+        tab.apply_filter(show_hidden, order);
+        if let Some(wanted) = wanted {
+            tab.put_cursor_on(&wanted);
         }
 
         match tab.dir.parent() {
@@ -396,7 +609,6 @@ impl Estiba {
             }
         }
 
-        Self::fill_sizes(tab, scan.as_deref());
         tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
         if let Some(cursor) = tab.parent_cursor {
             tab.parent_scroll
@@ -437,6 +649,44 @@ impl Estiba {
         for tab in &mut self.tabs {
             Self::fill_sizes(tab, scan.as_deref());
         }
+        if self.sort == SortKey::Size {
+            self.resort();
+        }
+    }
+
+    /// Puts every tab in the chosen order again, keeping each cursor on its
+    /// entry.
+    fn resort(&mut self) {
+        let show_hidden = self.show_hidden;
+        let order = (self.sort, self.sort_descending);
+        for tab in &mut self.tabs {
+            let keep = tab.current().map(|entry| entry.path.clone());
+            tab.apply_filter(show_hidden, order);
+            if let Some(keep) = keep {
+                tab.put_cursor_on(&keep);
+            }
+            tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
+        }
+    }
+
+    /// Orders the current column by `key`. Choosing the same key again turns
+    /// the order around.
+    pub fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        if key == self.sort {
+            self.sort_descending = !self.sort_descending;
+        } else {
+            self.sort = key;
+            self.sort_descending = key.starts_descending();
+        }
+        self.resort();
+        let (sort, sort_descending) = (self.sort, self.sort_descending);
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            settings.sort = sort;
+            settings.sort_descending = sort_descending;
+            settings.save();
+        })
+        .detach();
     }
 
     pub fn refresh_preview(&mut self) {
@@ -759,25 +1009,33 @@ impl Estiba {
         } else {
             "Moving to the Recycle Bin…".into()
         });
+        let started = SystemTime::now();
         cx.spawn(async move |this, cx| {
             let targets = paths.clone();
             let failures = cx
                 .background_spawn(async move { delete_paths(&targets, permanently) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_delete(paths, failures, permanently);
+                let gone = this.finish_delete(paths, failures, permanently);
+                if !permanently && !gone.is_empty() {
+                    this.undo.push(Undo::Recycle {
+                        paths: gone,
+                        at: started,
+                    });
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
+    /// Returns the paths that are really gone.
     fn finish_delete(
         &mut self,
         paths: Vec<PathBuf>,
         failures: Vec<(PathBuf, String)>,
         permanently: bool,
-    ) {
+    ) -> Vec<PathBuf> {
         self.deleting = false;
         let gone: Vec<PathBuf> = paths.into_iter().filter(|path| !path.exists()).collect();
         let mut freed = 0;
@@ -801,23 +1059,7 @@ impl Estiba {
         }
         self.marks
             .retain(|mark| !gone.iter().any(|path| mark.path.starts_with(path)));
-        self.rebuild_mark_index();
-        self.rebuild_rows();
-        self.refresh_drives();
-        if let Some(scan) = &self.scan {
-            self.scan_free = files::disk_space(&scan.root).map_or(0, |(free, _)| free);
-        }
-        for index in 0..self.tabs.len() {
-            let active = std::mem::replace(&mut self.active, index);
-            while !self.tabs[index].dir.is_dir() {
-                let Some(parent) = self.tabs[index].dir.parent().map(Path::to_path_buf) else {
-                    break;
-                };
-                self.tabs[index].dir = parent;
-            }
-            self.reload_tab(None);
-            self.active = active;
-        }
+        self.after_files_changed(None);
 
         self.notice = Some(match failures.first() {
             Some((path, reason)) if failures.len() == 1 => {
@@ -842,6 +1084,533 @@ impl Estiba {
                 }
             }
         });
+        gone
+    }
+
+    /// Brings the lists, the totals and every tab up to date after files
+    /// changed. `select` puts the active tab's cursor on that path.
+    fn after_files_changed(&mut self, select: Option<PathBuf>) {
+        self.rebuild_mark_index();
+        self.rebuild_rows();
+        self.refresh_drives();
+        if let Some(scan) = &self.scan {
+            self.scan_free = files::disk_space(&scan.root).map_or(0, |(free, _)| free);
+        }
+        for index in 0..self.tabs.len() {
+            let active = std::mem::replace(&mut self.active, index);
+            while !self.tabs[index].dir.is_dir() {
+                let Some(parent) = self.tabs[index].dir.parent().map(Path::to_path_buf) else {
+                    break;
+                };
+                self.tabs[index].dir = parent;
+            }
+            self.reload_tab(select.clone().filter(|_| index == active));
+            self.active = active;
+        }
+    }
+
+    // ---- Copying, moving, renaming -----------------------------------------
+
+    /// Follows a change Estiba made itself: marks and tabs move with what was
+    /// renamed, the scan loses what is gone, and what appeared inside the
+    /// scanned folder is measured in the background and added to it.
+    fn files_changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        let moved = |path: &Path| {
+            change.renamed.iter().find_map(|(from, to)| {
+                path.strip_prefix(from).ok().map(|rest| {
+                    if rest.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(rest)
+                    }
+                })
+            })
+        };
+        for mark in &mut self.marks {
+            if let Some(path) = moved(&mark.path) {
+                if let Some(name) = path.file_name() {
+                    mark.name = name.to_string_lossy().into_owned().into();
+                }
+                mark.path = path;
+            }
+        }
+        self.marks
+            .retain(|mark| !change.gone.iter().any(|path| mark.path.starts_with(path)));
+        for tab in &mut self.tabs {
+            if let Some(dir) = moved(&tab.dir) {
+                tab.dir = dir;
+            }
+            tab.selected.clear();
+        }
+        if let Some(clip) = &mut self.clipboard {
+            clip.paths
+                .retain(|path| !change.gone.iter().any(|gone| path.starts_with(gone)));
+            if clip.paths.is_empty() {
+                self.clipboard = None;
+            }
+        }
+
+        let mut measure = Vec::new();
+        if let Some(scan) = &mut self.scan {
+            let inside = |path: &PathBuf| path.starts_with(&scan.root) && *path != scan.root;
+            if change.gone.iter().chain(&change.appeared).any(inside) {
+                let scan = Rc::make_mut(scan);
+                for path in change.gone.iter().chain(&change.appeared) {
+                    if let Some(node) = scan.find(path) {
+                        scan.remove(node);
+                    }
+                }
+                measure = change
+                    .appeared
+                    .iter()
+                    .filter(|path| {
+                        path.parent()
+                            .is_some_and(|parent| scan.find(parent).is_some())
+                    })
+                    .cloned()
+                    .collect();
+                self.scan_generation += 1;
+            }
+        }
+        self.after_files_changed(change.select);
+
+        if measure.is_empty() {
+            return;
+        }
+        let generation = self.scan_generation;
+        cx.spawn(async move |this, cx| {
+            let measured = cx
+                .background_spawn(async move {
+                    measure
+                        .into_iter()
+                        .filter_map(|path| scan::scan_any(&path, &Progress::default()))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Anything else that touched the scan meanwhile makes these
+                // numbers doubtful. A rescan puts them right.
+                if this.scan_generation != generation {
+                    return;
+                }
+                let Some(scan) = &mut this.scan else { return };
+                let scan = Rc::make_mut(scan);
+                for tree in measured {
+                    let parent = tree.root.parent().and_then(|parent| scan.find(parent));
+                    if let Some(parent) = parent
+                        && scan.find(&tree.root).is_none()
+                    {
+                        scan.graft(parent, tree);
+                    }
+                }
+                this.scan_generation += 1;
+                this.rebuild_mark_index();
+                this.rebuild_rows();
+                this.refresh_sizes();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn copy_to_clipboard(&mut self, cut: bool) {
+        let paths: Vec<PathBuf> = self.targets().into_iter().map(|entry| entry.path).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.notice = Some(
+            format!(
+                "{} ready to {}. Ctrl+V puts {} in the folder you are in.",
+                files::plural(paths.len() as u64, "item", "items"),
+                if cut { "move" } else { "copy" },
+                if paths.len() == 1 { "it" } else { "them" },
+            )
+            .into(),
+        );
+        self.clipboard = Some(Clip { paths, cut });
+    }
+
+    /// Copies or moves what Ctrl+C or Ctrl+X took into the folder of the
+    /// active tab, in the background.
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(clip) = &self.clipboard else {
+            self.notice =
+                Some("Nothing to paste. Copy with Ctrl+C or cut with Ctrl+X first.".into());
+            return;
+        };
+        if self.job.is_some() {
+            self.notice = Some("Wait for the copy that is running, or cancel it.".into());
+            return;
+        }
+        let kind = if clip.cut {
+            ops::Kind::Move
+        } else {
+            ops::Kind::Copy
+        };
+        let sources = clip.paths.clone();
+        let folder = self.tab().dir.clone();
+        let progress = Arc::new(ops::Progress::default());
+        self.job = Some(Job {
+            kind,
+            count: sources.len(),
+            progress: progress.clone(),
+        });
+        self.notice = None;
+
+        let ticker = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.job
+                            .as_ref()
+                            .is_some_and(|job| Arc::ptr_eq(&job.progress, &ticker))
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { ops::transfer(kind, &sources, &folder, &progress) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_transfer(kind, outcome, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finish_transfer(&mut self, kind: ops::Kind, outcome: ops::Outcome, cx: &mut Context<Self>) {
+        self.job = None;
+        let count = outcome.done.len() as u64;
+        let mut parts = Vec::new();
+        let verb = if kind == ops::Kind::Move {
+            "Moved"
+        } else {
+            "Copied"
+        };
+        if count > 0 || (outcome.failures.is_empty() && !outcome.cancelled) {
+            parts.push(format!("{verb} {}.", files::plural(count, "item", "items")));
+        }
+        if outcome.cancelled {
+            parts.push(if count > 0 {
+                "Cancelled before the rest.".to_string()
+            } else {
+                format!("Cancelled. Nothing was {}.", verb.to_lowercase())
+            });
+        }
+        if outcome.renamed > 0 {
+            parts.push(format!(
+                "{} got a number because the name was taken.",
+                files::plural(outcome.renamed as u64, "item", "items")
+            ));
+        }
+        if outcome.links_skipped > 0 {
+            parts.push(format!(
+                "{} left out.",
+                files::plural(
+                    outcome.links_skipped,
+                    "folder link was",
+                    "folder links were"
+                )
+            ));
+        }
+        match outcome.failures.as_slice() {
+            [] => {}
+            [(path, reason)] => parts.push(format!(
+                "{} stayed where it was: {reason}",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            )),
+            [(_, reason), ..] => parts.push(format!(
+                "{} items stayed where they were. First problem: {reason}",
+                outcome.failures.len()
+            )),
+        }
+        self.notice = Some(parts.join(" ").into());
+
+        let moved = kind == ops::Kind::Move;
+        let change = Change {
+            gone: if moved {
+                outcome.done.iter().map(|(from, _)| from.clone()).collect()
+            } else {
+                Vec::new()
+            },
+            appeared: outcome.done.iter().map(|(_, to)| to.clone()).collect(),
+            renamed: if moved {
+                outcome.done.clone()
+            } else {
+                Vec::new()
+            },
+            select: outcome.done.first().map(|(_, to)| to.clone()),
+        };
+        if !outcome.done.is_empty() {
+            self.undo.push(Undo::Transfer {
+                kind,
+                pairs: outcome.done,
+            });
+        }
+        self.files_changed(change, cx);
+    }
+
+    pub fn cancel_job(&mut self) {
+        if let Some(job) = &self.job {
+            job.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Edits the name of the entry under the cursor in its row. The name is
+    /// selected up to the extension, so that typing replaces it.
+    pub fn start_rename(&mut self) {
+        let Some(entry) = self.tab().current() else {
+            return;
+        };
+        let name = entry.name.to_string();
+        let caret = match name.rfind('.') {
+            Some(dot) if dot > 0 && !entry.is_dir => dot,
+            _ => name.len(),
+        };
+        self.input = Some(Input::selected(InputKind::Rename, name, caret));
+    }
+
+    fn commit_rename(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.tab().current().cloned() else {
+            return;
+        };
+        let name = name.trim().to_string();
+        if name == *entry.name {
+            return;
+        }
+        if let Some(problem) = ops::name_problem(&name) {
+            self.notice = Some(problem.into());
+            self.input = Some(Input::new(InputKind::Rename, name));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let from = entry.path.clone();
+            let wanted = name.clone();
+            let renamed = cx
+                .background_spawn(async move { ops::rename(&from, &wanted) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match renamed {
+                    Ok(to) => {
+                        this.notice = None;
+                        this.undo.push(Undo::Rename {
+                            from: entry.path.clone(),
+                            to: to.clone(),
+                        });
+                        this.files_changed(
+                            Change {
+                                gone: vec![entry.path.clone()],
+                                appeared: vec![to.clone()],
+                                renamed: vec![(entry.path, to.clone())],
+                                select: Some(to),
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.notice = Some(match error.kind() {
+                            std::io::ErrorKind::AlreadyExists => {
+                                format!("There is already something named \u{201c}{name}\u{201d} here.")
+                            }
+                            std::io::ErrorKind::PermissionDenied => {
+                                "Windows does not allow renaming this. It may be in use.".to_string()
+                            }
+                            _ => format!("Could not rename: {error}"),
+                        }
+                        .into());
+                        this.reload_tab(None);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes "New folder" in the active tab and starts renaming it, as
+    /// Explorer does.
+    pub fn new_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.tab().dir.clone();
+        cx.spawn(async move |this, cx| {
+            let created = cx
+                .background_spawn(async move { ops::new_folder(&dir) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match created {
+                    Ok(path) => {
+                        this.mode = Mode::Browse;
+                        this.notice = None;
+                        this.undo.push(Undo::NewFolder(path.clone()));
+                        // A filter or the hidden-files rule could keep the
+                        // new folder out of sight.
+                        this.tab_mut().filter.clear();
+                        this.files_changed(
+                            Change {
+                                appeared: vec![path.clone()],
+                                select: Some(path.clone()),
+                                ..Change::default()
+                            },
+                            cx,
+                        );
+                        if this.tab().current().is_some_and(|entry| entry.path == path) {
+                            this.start_rename();
+                        }
+                    }
+                    Err(error) => {
+                        this.notice = Some(
+                            match error.kind() {
+                                std::io::ErrorKind::PermissionDenied => {
+                                    "Windows does not allow new folders here.".to_string()
+                                }
+                                _ => format!("Could not create a folder: {error}"),
+                            }
+                            .into(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes back the last copy, move, rename, new folder or trip to the
+    /// Recycle Bin. A copy is undone by sending the copies to the Recycle Bin.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() || self.deleting {
+            self.notice = Some("Wait for the running operation to finish.".into());
+            return;
+        }
+        let Some(step) = self.undo.pop() else {
+            self.notice = Some("Nothing to undo.".into());
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let (change, notice) = cx.background_spawn(async move { undo_step(step) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(notice.into());
+                this.files_changed(change, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn action_enabled(&self, action: Action) -> bool {
+        let on_entry = self.tab().current().is_some();
+        match action {
+            Action::Paste => self.clipboard.is_some() && self.job.is_none(),
+            Action::NewFolder => self.tab().error.is_none(),
+            Action::Undo => !self.undo.is_empty(),
+            Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
+            _ => on_entry,
+        }
+    }
+
+    pub fn run_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        if !self.action_enabled(action) && !matches!(action, Action::Paste | Action::Undo) {
+            return;
+        }
+        match action {
+            Action::Open => self.open_current(cx),
+            Action::Reveal => {
+                if let Some(entry) = self.tab().current() {
+                    cx.reveal_path(&entry.path);
+                }
+            }
+            Action::Copy => self.copy_to_clipboard(false),
+            Action::Cut => self.copy_to_clipboard(true),
+            Action::Paste => self.paste(cx),
+            Action::Rename => self.start_rename(),
+            Action::NewFolder => self.new_folder(cx),
+            Action::Undo => self.undo(cx),
+            Action::Mark => {
+                let targets = self.targets();
+                self.toggle_marks(targets, cx);
+                if self.tab().selected.is_empty() {
+                    self.move_cursor(1);
+                }
+                self.tab_mut().selected.clear();
+            }
+            Action::Recycle | Action::DeleteForever => {
+                let targets = self.targets();
+                let total = targets.iter().map(|entry| entry.size).sum();
+                let paths: Vec<PathBuf> = targets.into_iter().map(|entry| entry.path).collect();
+                if action == Action::DeleteForever {
+                    self.ask_permanent_delete(paths, total);
+                } else {
+                    self.delete(paths, false, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens the menu at a point of the window, for the entry under the
+    /// cursor.
+    pub fn open_menu(&mut self, x: f32, y: f32) {
+        self.input = None;
+        let focused = MENU
+            .iter()
+            .position(|item| item.is_some_and(|action| self.action_enabled(action)))
+            .unwrap_or(0);
+        self.menu = Some(Menu {
+            x,
+            y,
+            items: MENU.to_vec(),
+            focused,
+        });
+    }
+
+    fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else { return };
+        let count = menu.items.len();
+        let usable =
+            |index: usize| menu.items[index].is_some_and(|action| self.action_enabled(action));
+        let walk = |forward: bool| {
+            (1..=count)
+                .map(|step| {
+                    if forward {
+                        (menu.focused + step) % count
+                    } else {
+                        (menu.focused + count - step) % count
+                    }
+                })
+                .find(|&index| usable(index))
+        };
+        match key {
+            "down" | "j" | "tab" => {
+                if let Some(next) = walk(true) {
+                    self.menu.as_mut().unwrap().focused = next;
+                }
+            }
+            "up" | "k" => {
+                if let Some(previous) = walk(false) {
+                    self.menu.as_mut().unwrap().focused = previous;
+                }
+            }
+            "enter" | "space" => {
+                let action = menu.items[menu.focused];
+                self.menu = None;
+                if let Some(action) = action {
+                    self.run_action(action, cx);
+                }
+            }
+            _ => self.menu = None,
+        }
     }
 
     // ---- Disk usage --------------------------------------------------------
@@ -1438,6 +2207,10 @@ impl Estiba {
             self.about_key(key, modifiers.control, cx);
             return;
         }
+        if self.menu.is_some() {
+            self.menu_key(key, cx);
+            return;
+        }
         if self.input.is_some() {
             self.input_key(key, typed, modifiers.control, plain, cx);
             return;
@@ -1479,6 +2252,13 @@ impl Estiba {
                         .map(|&index| tab.entries[index].path.clone())
                         .collect();
                 }
+                "c" if self.mode == Mode::Browse => self.run_action(Action::Copy, cx),
+                "x" if self.mode == Mode::Browse => self.run_action(Action::Cut, cx),
+                "v" if self.mode == Mode::Browse => self.run_action(Action::Paste, cx),
+                "n" if modifiers.shift && self.mode == Mode::Browse => {
+                    self.run_action(Action::NewFolder, cx);
+                }
+                "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "," => self.toggle_about(),
                 _ => {}
@@ -1516,13 +2296,21 @@ impl Estiba {
     ) {
         let page = (f32::from(window.viewport_size().height) / crate::theme::ROW_H) as isize - 6;
         if typed == Some("/") {
-            self.input = Some(Input {
-                kind: InputKind::Filter,
-                text: self.tab().filter.clone(),
-            });
+            self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
             return;
         }
         match key {
+            "f10" if shift => self.open_menu_at_cursor(window),
+            "apps" | "menu" => self.open_menu_at_cursor(window),
+            "f2" => self.run_action(Action::Rename, cx),
+            "s" if shift => self.set_sort(self.sort, cx),
+            "s" => {
+                let position = SortKey::ALL
+                    .iter()
+                    .position(|&key| key == self.sort)
+                    .unwrap_or(0);
+                self.set_sort(SortKey::ALL[(position + 1) % SortKey::ALL.len()], cx);
+            }
             "down" | "up" if shift => {
                 let cursor = self.tab().cursor;
                 self.toggle_selected(cursor);
@@ -1542,41 +2330,46 @@ impl Estiba {
                 self.toggle_selected(cursor);
                 self.move_cursor(1);
             }
-            "m" => {
-                let targets = self.targets();
-                self.toggle_marks(targets, cx);
-                if self.tab().selected.is_empty() {
-                    self.move_cursor(1);
-                }
-                self.tab_mut().selected.clear();
-            }
-            "delete" => {
-                let targets = self.targets();
-                let total = targets.iter().map(|entry| entry.size).sum();
-                let paths: Vec<PathBuf> = targets.into_iter().map(|entry| entry.path).collect();
-                if shift {
-                    self.ask_permanent_delete(paths, total);
-                } else {
-                    self.delete(paths, false, cx);
-                }
-            }
+            "m" => self.run_action(Action::Mark, cx),
+            "delete" if shift => self.run_action(Action::DeleteForever, cx),
+            "delete" => self.run_action(Action::Recycle, cx),
             "f5" => {
                 self.refresh_drives();
                 self.reload_tab(None);
             }
             "escape" => {
-                let show_hidden = self.show_hidden;
-                let tab = self.tab_mut();
-                tab.selected.clear();
-                if !tab.filter.is_empty() {
-                    tab.filter.clear();
-                    tab.apply_filter(show_hidden);
-                    self.refresh_preview();
+                // One thing per press: the selection and the filter first,
+                // and a running copy only when there is nothing else to drop.
+                let tab = self.tab();
+                if !tab.selected.is_empty() || !tab.filter.is_empty() {
+                    self.tab_mut().selected.clear();
+                    if !self.tab().filter.is_empty() {
+                        self.set_filter(String::new());
+                    }
+                } else if self.job.is_some() {
+                    self.cancel_job();
+                } else if self.clipboard.take().is_none() {
+                    self.notice = None;
                 }
-                self.notice = None;
             }
             _ => {}
         }
+    }
+
+    /// Opens the menu next to the cursor row, for the Menu key and Shift+F10.
+    fn open_menu_at_cursor(&mut self, window: &Window) {
+        let width = f32::from(window.viewport_size().width);
+        let rail = if width < 1200. {
+            52.
+        } else {
+            crate::theme::RAIL_W
+        };
+        let parent = ((width - rail) * 0.2).max(150.);
+        let tab = self.tab();
+        let scrolled = f32::from(tab.scroll.0.borrow().base_handle.offset().y);
+        let row = tab.cursor as f32 * crate::theme::ROW_H + scrolled;
+        let top = crate::theme::TITLE_BAR_H + crate::theme::TOOLBAR_H + crate::theme::COLUMN_HEAD_H;
+        self.open_menu(rail + parent + 48., top + row.max(0.) + crate::theme::ROW_H);
     }
 
     fn disk_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
@@ -1677,18 +2470,14 @@ impl Estiba {
 
     pub fn edit_path(&mut self) {
         self.mode = Mode::Browse;
-        self.input = Some(Input {
-            kind: InputKind::Path,
-            text: self.tab().dir.to_string_lossy().into_owned(),
-        });
+        let path = self.tab().dir.to_string_lossy().into_owned();
+        let end = path.len();
+        self.input = Some(Input::selected(InputKind::Path, path, end));
     }
 
     pub fn edit_filter(&mut self) {
         self.mode = Mode::Browse;
-        self.input = Some(Input {
-            kind: InputKind::Filter,
-            text: self.tab().filter.clone(),
-        });
+        self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
     }
 
     fn input_key(
@@ -1712,30 +2501,59 @@ impl Estiba {
             "enter" => {
                 let text = input.text.trim().trim_matches('"').to_string();
                 self.input = None;
-                if kind == InputKind::Path && !text.is_empty() {
-                    let path = PathBuf::from(text);
-                    if path.is_file() {
-                        match path.parent() {
-                            Some(parent) => self.navigate(parent.to_path_buf(), Some(path)),
-                            None => self.navigate(path, None),
+                match kind {
+                    InputKind::Path if !text.is_empty() => {
+                        let path = PathBuf::from(text);
+                        if path.is_file() {
+                            match path.parent() {
+                                Some(parent) => self.navigate(parent.to_path_buf(), Some(path)),
+                                None => self.navigate(path, None),
+                            }
+                        } else {
+                            self.navigate(path, None);
                         }
-                    } else {
-                        self.navigate(path, None);
                     }
+                    InputKind::Rename => self.commit_rename(text, cx),
+                    _ => {}
                 }
                 return;
             }
+            "a" if control => {
+                input.anchor = Some(0);
+                input.caret = input.text.len();
+            }
+            "backspace" | "delete" if input.cut_selection() => {}
             "backspace" if control => {
-                let trimmed = input.text.trim_end_matches(['\\', '/', ' ']);
+                let before = &input.text[..input.caret];
+                let trimmed = before.trim_end_matches(['\\', '/', ' ']);
                 let cut = trimmed.rfind(['\\', '/', ' ']).map_or(0, |index| index + 1);
-                input.text.truncate(cut);
+                input.text.replace_range(cut..input.caret, "");
+                input.caret = cut;
             }
             "backspace" => {
-                input.text.pop();
+                let start = input.step(false);
+                input.text.replace_range(start..input.caret, "");
+                input.caret = start;
+            }
+            "delete" => {
+                let end = input.step(true);
+                input.text.replace_range(input.caret..end, "");
+            }
+            "left" | "right" | "home" | "end" => {
+                let selection = input.selection();
+                input.anchor = None;
+                input.caret = match (key, selection) {
+                    ("left", Some(range)) => range.start,
+                    ("right", Some(range)) => range.end,
+                    ("left", None) => input.step(false),
+                    ("right", None) => input.step(true),
+                    ("home", _) => 0,
+                    _ => input.text.len(),
+                };
             }
             "v" if control => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    input.text.push_str(text.lines().next().unwrap_or(""));
+                    input.insert(text.lines().next().unwrap_or(""));
                 }
             }
             "down" | "up" if kind == InputKind::Filter => {
@@ -1745,7 +2563,7 @@ impl Estiba {
             }
             _ => {
                 if plain && let Some(typed) = typed {
-                    input.text.push_str(typed);
+                    input.insert(typed);
                 }
             }
         }
@@ -1757,17 +2575,13 @@ impl Estiba {
 
     fn set_filter(&mut self, filter: String) {
         let show_hidden = self.show_hidden;
+        let order = (self.sort, self.sort_descending);
         let tab = self.tab_mut();
         let keep = tab.current().map(|entry| entry.path.clone());
         tab.filter = filter;
-        tab.apply_filter(show_hidden);
-        if let Some(keep) = keep
-            && let Some(position) = tab
-                .view
-                .iter()
-                .position(|&index| tab.entries[index].path == keep)
-        {
-            tab.cursor = position;
+        tab.apply_filter(show_hidden, order);
+        if let Some(keep) = keep {
+            tab.put_cursor_on(&keep);
         }
         tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
         self.refresh_preview();
@@ -1827,6 +2641,146 @@ fn read_text_preview(path: &Path) -> Option<Preview> {
         lines: Rc::new(lines),
         truncated,
     })
+}
+
+/// Takes one step back and says what changed and what to tell the user.
+fn undo_step(step: Undo) -> (Change, String) {
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    match step {
+        Undo::Rename { from, to } => match ops::rename(&to, &name(&from)) {
+            Ok(back) => (
+                Change {
+                    gone: vec![to.clone()],
+                    appeared: vec![back.clone()],
+                    renamed: vec![(to, back.clone())],
+                    select: Some(back),
+                },
+                format!("Renamed back to {}.", name(&from)),
+            ),
+            Err(error) => (
+                Change::default(),
+                format!("Could not rename {} back: {error}", name(&to)),
+            ),
+        },
+        Undo::NewFolder(path) => match fs::remove_dir(&path) {
+            Ok(()) => (
+                Change {
+                    gone: vec![path.clone()],
+                    ..Change::default()
+                },
+                format!("Removed {}.", name(&path)),
+            ),
+            Err(_) => (
+                Change::default(),
+                format!("{} is not empty any more, so it stays.", name(&path)),
+            ),
+        },
+        Undo::Transfer {
+            kind: ops::Kind::Copy,
+            pairs,
+        } => {
+            let copies: Vec<PathBuf> = pairs
+                .into_iter()
+                .map(|(_, copy)| copy)
+                .filter(|copy| fs::symlink_metadata(copy).is_ok())
+                .collect();
+            let failures = delete_paths(&copies, false);
+            let gone: Vec<PathBuf> = copies.into_iter().filter(|copy| !copy.exists()).collect();
+            let notice = match failures.first() {
+                Some((_, reason)) => format!("Could not take every copy back: {reason}"),
+                None => format!(
+                    "Undid the copy: moved {} to the Recycle Bin.",
+                    files::plural(gone.len() as u64, "copy", "copies")
+                ),
+            };
+            (
+                Change {
+                    gone,
+                    ..Change::default()
+                },
+                notice,
+            )
+        }
+        Undo::Transfer {
+            kind: ops::Kind::Move,
+            pairs,
+        } => {
+            let mut change = Change::default();
+            let mut stuck = 0;
+            for (from, to) in pairs {
+                let back = fs::symlink_metadata(&from).is_err()
+                    && (fs::rename(&to, &from).is_ok()
+                        || from.parent().is_some_and(|folder| {
+                            // Another volume: copy back, then remove.
+                            let moved = ops::transfer(
+                                ops::Kind::Move,
+                                std::slice::from_ref(&to),
+                                folder,
+                                &ops::Progress::default(),
+                            );
+                            moved
+                                .done
+                                .first()
+                                .is_some_and(|(_, landed)| fs::rename(landed, &from).is_ok())
+                        }));
+                if back {
+                    change.gone.push(to.clone());
+                    change.appeared.push(from.clone());
+                    change.select.get_or_insert(from.clone());
+                    change.renamed.push((to, from));
+                } else {
+                    stuck += 1;
+                }
+            }
+            let notice = if stuck == 0 {
+                format!(
+                    "Moved {} back.",
+                    files::plural(change.appeared.len() as u64, "item", "items")
+                )
+            } else {
+                format!(
+                    "{} could not go back: the place is taken or the item is gone.",
+                    files::plural(stuck, "item", "items")
+                )
+            };
+            (change, notice)
+        }
+        Undo::Recycle { paths, at } => {
+            let since = at
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs() as i64)
+                - 2;
+            let wanted: HashSet<&PathBuf> = paths.iter().collect();
+            let found: Vec<trash::TrashItem> = trash::os_limited::list()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| item.time_deleted >= since && wanted.contains(&item.original_path()))
+                .collect();
+            let restored = trash::os_limited::restore_all(found);
+            let back: Vec<PathBuf> = paths.into_iter().filter(|path| path.exists()).collect();
+            let notice = match restored {
+                Ok(()) if !back.is_empty() => format!(
+                    "Restored {} from the Recycle Bin.",
+                    files::plural(back.len() as u64, "item", "items")
+                ),
+                Ok(()) => "Nothing to restore: the Recycle Bin no longer has it.".to_string(),
+                Err(error) => format!("Could not restore from the Recycle Bin: {error}"),
+            };
+            (
+                Change {
+                    select: back.first().cloned(),
+                    appeared: back,
+                    ..Change::default()
+                },
+                notice,
+            )
+        }
+    }
 }
 
 fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> {
