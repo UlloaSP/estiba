@@ -72,7 +72,13 @@ impl Estiba {
             Some(name) => name.to_string_lossy().into_owned(),
             None => scan.root.display().to_string(),
         };
-        let mut summary = if narrowed {
+        let nothing = narrowed && scan.node(scan::ROOT).files == 0;
+        let mut summary = if nothing {
+            format!(
+                "Nothing matches, out of {} in {place}",
+                format_size(whole.total())
+            )
+        } else if narrowed {
             format!(
                 "{} in {} match, out of {} in {place}",
                 format_size(scan.total()),
@@ -154,7 +160,19 @@ impl Estiba {
                             .flex_col()
                             .child(self.render_legend(cx))
                             .children(self.render_zoom_path(&scan, cx))
-                            .child(self.render_treemap(&scan, cx))
+                            .child(if nothing {
+                                div()
+                                    .flex_1()
+                                    .min_h(px(100.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(c(TEXT_3))
+                                    .child("No file in this scan passes the filter.")
+                                    .into_any_element()
+                            } else {
+                                self.render_treemap(&scan, cx).into_any_element()
+                            })
                             .child(self.render_readout(&scan))
                             .child(
                                 div()
@@ -665,7 +683,7 @@ impl Estiba {
             Some(FREE_SPACE) => ("Free space".to_string(), vec![format_size(self.scan_free)]),
             Some(node) => {
                 let info = scan.node(node);
-                let whole = scan.total() + self.scan_free;
+                let whole = self.scan.as_ref().map_or(0, |whole| whole.total()) + self.scan_free;
                 let share = if whole > 0 {
                     info.size as f64 / whole as f64 * 100.
                 } else {

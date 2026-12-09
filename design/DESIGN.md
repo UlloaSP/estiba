@@ -79,7 +79,7 @@ Why Atkinson: it was designed so that easily confused glyphs (I l 1, O 0, rn m) 
 | Tile | 11 / 13px | 600 name, 400 size | Treemap tile labels, group headers (11 / 16px) |
 | Keycap | 11px Mono | 500 | Key hints |
 | Preview title | 15 / 20px | 600 | File or folder name at the top of the preview |
-| Section title | 13px | 600 | "File types", "Largest files", "Largest inside" |
+| Section title | 13px | 600 | "File types", "Files by size", "Largest inside" |
 | Screen title | 18px (17px in dialogs) | 600 | "Choose a drive to scan", dialog titles |
 | Big number | 28 / 31px, letter-spacing −0.01em | 600 | Folder size in folder preview, total in deletion list |
 
@@ -104,9 +104,10 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
 | Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
+| Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; a new-folder icon button at the right |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
 | Disk-usage tree row | 24px, 14px indent per level |
-| Extension row | 24px. Largest-files row 36px (name + folder line) |
+| Extension row | 24px. Files-by-size row 36px (name + folder line) |
 | Deletion-list row | 44px minimum (name + note line) |
 | Icons | 16px, stroke 1.75. 14px in dense tables and buttons, 12px (stroke 2) in gutters |
 
@@ -127,6 +128,10 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
 - **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
 - **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
+- **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
+- **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
+- **A cut item** stays in its row at 45% opacity until it is pasted.
+- **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
 - Disk usage: tree 520px (340px under 1200px wide; Files and Modified columns hidden). Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
@@ -137,7 +142,10 @@ Disk usage is a separate mode, and it is also woven into browsing:
 
 - In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
 - The folder preview shows a split bar by category, the totals, and the six largest children.
-- In disk-usage mode, the tree, the treemap, the "Largest files" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
+- In disk-usage mode, the tree, the treemap, the "Files by size" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
+- One list has the keys at a time: the tree, "File types" or "Files by size". Its cursor is bone, and the others keep theirs in the raised grey. `Tab` moves between them.
+- Zooming makes one folder fill the map. A row of crumbs appears above the map only while zoomed, from the scanned folder down to the one shown.
+- A filter rebuilds the tree, the map and both lists from the files that pass. It shows in the toolbar field and as a chip at the end of the legend, and the chip's cross clears it. Clicking a legend entry or an extension sets the filter for it, and clicking it again clears it.
 
 Treemap drawing rules (custom-painted):
 
@@ -181,7 +189,7 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 | No scan yet | — | Centered 560px block: "Choose a drive to scan", a bordered list of drives (icon, name, file system and usage, meter, Scan button; the system drive's button is primary), then "Scan a folder" and "Open a saved scan" |
 | Scanning, file table | Drive picker, "Reading the file table: N of M records", 220px progress bar (`bone` on `meter-track`), Stop | Tree and treemap update live from what has been read. Unread bytes (used space minus found) are one "Not read yet" block |
 | Scanning, not administrator | Same, with "Scanning folders: X of Y found" (progress = found bytes / used bytes from the volume) and the current folder in Mono `text-3`, ellipsized | A notice under the scan row: 1px `line-2` border, radius 6, `deck` fill, `shield-alert` icon: "Estiba is not running as administrator, so it is scanning folder by folder instead of reading the file table." then in `text-2`: "The result is the same, it just takes a few minutes instead of a few seconds." Buttons "Restart as administrator" and a dismiss ×. |
-| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Largest files |
+| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Files by size |
 
 ## Previews
 
@@ -206,6 +214,11 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Shift+↑ / ↓ | Extend selection | — | — |
 | Space | Toggle selection, move down | Toggle selection | Keep or skip item |
 | Ctrl+A | Select all | — | — |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
+| Ctrl+Shift+N | New folder | — | — |
+| Ctrl+Z | Undo the last file operation | — | — |
+| S, Shift+S | Next sort order, reverse it | — | — |
+| Shift+F10, Menu | Menu for the cursor item | — | — |
 | M | Mark or unmark for deletion | Mark or unmark | — |
 | Delete | Move to Recycle Bin (undoable) | Same | Remove item from list |
 | Shift+Delete | Delete permanently (dialog) | Same | Delete permanently (dialog) |
@@ -216,7 +229,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
 | Alt+← / Alt+→ | Back, forward | | |
-| Esc | Clear filter and selection, cancel path edit | Stop scan while scanning | Close dialog |
+| Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget a cut | Stop scan while scanning | Close dialog |
 | Ctrl+, | Version and updates | | |
 | ? | Show all keys | | |
 

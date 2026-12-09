@@ -11,13 +11,14 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Drives and bookmarks
 - [x] Back and forward history
 - [ ] Second pane
-- [ ] Sort by size, date or type
+- [x] Sort by name, size, date or type
 - [ ] Details view with date, type and size columns; thumbnail grid for photo folders
 - [ ] Folders refresh by themselves when their contents change
 - [ ] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
-- [ ] Copy, move, rename, new folder, with undo
+- [x] Copy, move, rename, new folder, with undo
 - [ ] Copy and paste to and from Windows Explorer and other apps
-- [ ] A queue for long copies and moves: progress, pause, cancel, what to do on a name clash
+- [x] Progress and cancel for long copies and moves
+- [ ] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [ ] Bulk rename
 - [ ] User bookmarks and recent folders
 - [ ] Jump to any folder by typing part of its name
@@ -67,14 +68,14 @@ Everything WizTree does:
 - [x] Free space shown in the map
 - [x] Folder sizes in the browse columns after a scan
 - [ ] Size on disk next to logical size; hard links counted once
-- [ ] Zoom the treemap into a folder
+- [x] Zoom the treemap into a folder
 - [ ] Live results while a scan is running
 - [ ] Export to CSV
 - [ ] Save and reopen a scan
-- [ ] Filter the scan by name, extension, size or age, and see the map follow
-- [ ] Click a file type to light up its tiles
+- [x] Filter the scan by name, extension, size or age, and see the map follow
+- [x] Click a file type to see only its files
 - [ ] Files by age: what has not been touched in years
-- [ ] Every file in one list sorted by size, not only the largest few
+- [x] Every file in one list sorted by size, not only the largest few
 - [ ] Scan several drives into one map
 - [ ] Treemap saved as an image
 

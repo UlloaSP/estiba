@@ -95,7 +95,8 @@ Most changes need no new documentation. The code can be read.
 - `src/main.rs`: startup and the window.
 - `src/app.rs`: the state and everything that changes it. Navigation, tabs, marks, deletion, the life of a scan, and the keys.
 - `src/view_shell.rs`, `src/view_browse.rs`, `src/view_disk.rs`, `src/view_delete.rs`: drawing. The shell is the title bar, toolbar, rail, status bar and dialogs.
-- `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. Neither knows about GPUI.
+- `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter.
+- `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. None of them knows about GPUI.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.

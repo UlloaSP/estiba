@@ -292,6 +292,41 @@ fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
     }
 }
 
+/// Measures one file or folder as a tree of its own, to be added to a scan
+/// with [`Scan::graft`]. `None` when it is gone or the scan was cancelled.
+pub fn scan_any(path: &Path, progress: &Progress) -> Option<Scan> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.is_dir() {
+        return scan(path, progress);
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let category = Category::from_name(&name);
+    Some(Scan {
+        root: path.to_path_buf(),
+        extensions: vec![ExtensionStat {
+            extension: extension_of(&name).into(),
+            category: Category::from_extension(&extension_of(&name)),
+            bytes: meta.len(),
+            files: 1,
+        }],
+        largest: vec![ROOT],
+        nodes: vec![Node {
+            name: name.into(),
+            parent: NO_PARENT,
+            size: meta.len(),
+            files: 1,
+            modified: meta.modified().ok(),
+            is_dir: false,
+            category,
+            children: Vec::new(),
+            by_category: None,
+        }],
+        finished: SystemTime::now(),
+        elapsed: Duration::ZERO,
+        unreadable: 0,
+    })
+}
+
 impl Scan {
     pub fn node(&self, index: u32) -> &Node {
         &self.nodes[index as usize]
@@ -405,6 +440,78 @@ impl Scan {
             }
         }
         (index == ROOT || !dir.files.is_empty() || !dir.dirs.is_empty()).then_some(dir)
+    }
+
+    /// Adds a tree that was measured on its own as a child of `parent`, under
+    /// the name it has on disk. The opposite of [`Scan::remove`]: a file that
+    /// was copied, moved or renamed shows up without a new scan.
+    pub fn graft(&mut self, parent: u32, other: Scan) {
+        let Some(name) = other.root.file_name() else {
+            return;
+        };
+        let offset = self.nodes.len() as u32;
+        let size = other.total();
+        let files = other.node(ROOT).files;
+        let mut by_category = [0u64; CATEGORY_COUNT];
+        match &other.node(ROOT).by_category {
+            Some(categories) => by_category = **categories,
+            None => by_category[other.node(ROOT).category as usize] = size,
+        }
+
+        self.nodes.extend(other.nodes.into_iter().map(|mut node| {
+            node.parent = match node.parent {
+                NO_PARENT => parent,
+                inner => inner + offset,
+            };
+            for child in &mut node.children {
+                *child += offset;
+            }
+            node
+        }));
+        self.nodes[offset as usize].name = name.to_string_lossy().into();
+
+        for added in other.extensions {
+            match self
+                .extensions
+                .iter_mut()
+                .find(|stat| stat.extension == added.extension)
+            {
+                Some(stat) => {
+                    stat.bytes += added.bytes;
+                    stat.files += added.files;
+                }
+                None => self.extensions.push(added),
+            }
+        }
+        self.extensions.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.extension.cmp(&b.extension))
+        });
+
+        self.largest
+            .extend(other.largest.into_iter().map(|file| file + offset));
+        let mut largest = std::mem::take(&mut self.largest);
+        largest.par_sort_unstable_by_key(|&file| (Reverse(self.nodes[file as usize].size), file));
+        self.largest = largest;
+
+        self.nodes[parent as usize].children.push(offset);
+        let mut current = Some(parent);
+        while let Some(ancestor) = current {
+            let node = &mut self.nodes[ancestor as usize];
+            node.size += size;
+            node.files += files;
+            if let Some(categories) = &mut node.by_category {
+                for (sum, bytes) in categories.iter_mut().zip(by_category) {
+                    *sum += bytes;
+                }
+                node.category = dominant(categories);
+            }
+            let mut children = std::mem::take(&mut self.nodes[ancestor as usize].children);
+            children.sort_by_key(|&child| Reverse(self.nodes[child as usize].size));
+            self.nodes[ancestor as usize].children = children;
+            current = self.parent_of(ancestor);
+        }
     }
 
     /// Takes a deleted file or folder out of the totals. The root stays.
@@ -612,6 +719,42 @@ mod tests {
         let nothing = whole.filtered(&Query::parse("no-such-thing"), now);
         assert_eq!(nothing.total(), 0);
         assert!(nothing.node(ROOT).children.is_empty());
+    }
+
+    #[test]
+    fn grafting_undoes_removing() {
+        let dir = fixture("graft");
+        let whole = scan(&dir, &Progress::default()).unwrap();
+        let mut scan = whole.clone();
+
+        scan.remove(scan.find(&dir.join("media")).unwrap());
+        scan.remove(scan.find(&dir.join("notes.txt")).unwrap());
+        assert_eq!(scan.total(), 300);
+
+        let media = scan_any(&dir.join("media"), &Progress::default()).unwrap();
+        let notes = scan_any(&dir.join("notes.txt"), &Progress::default()).unwrap();
+        scan.graft(ROOT, media);
+        scan.graft(ROOT, notes);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(scan.total(), whole.total());
+        assert_eq!(scan.node(ROOT).files, 4);
+        assert_eq!(scan.node(ROOT).by_category, whole.node(ROOT).by_category);
+        assert_eq!(scan.extensions, whole.extensions);
+        let names = |scan: &Scan, nodes: &[u32]| -> Vec<String> {
+            nodes
+                .iter()
+                .map(|&node| scan.node(node).name.to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(&scan, &scan.node(ROOT).children),
+            ["media", "src", "notes.txt"]
+        );
+        assert_eq!(names(&scan, &scan.largest), names(&whole, &whole.largest));
+        let clip = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
+        assert_eq!(scan.path_of(clip), dir.join("media/clips/holiday.mp4"));
+        assert_eq!(scan.node(scan.find(&dir.join("media")).unwrap()).size, 5700);
     }
 
     #[test]

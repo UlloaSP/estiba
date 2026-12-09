@@ -3,16 +3,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, div, img, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::{
-    app::{Estiba, Preview},
-    files::{self, Entry, format_size, format_time},
+    app::{Estiba, Input, InputKind, Preview},
+    files::{self, Entry, SortKey, format_size, format_time},
     theme::*,
-    ui::{ButtonKind, button, clipped, icon},
+    ui::{ButtonKind, button, clipped, editing, icon},
     view_shell::share_meter,
 };
 
@@ -32,6 +32,29 @@ struct RowData<'a> {
     state: RowState,
     selected: bool,
     marked: bool,
+    /// Waiting on the clipboard to be moved.
+    cut: bool,
+    /// Shown in place of the meter and the size: the date, when that is the
+    /// order.
+    detail: Option<String>,
+    /// The name is being edited.
+    rename: Option<&'a Input>,
+}
+
+impl<'a> RowData<'a> {
+    fn plain(entry: &'a Entry, size: Option<u64>, total: u64, state: RowState) -> Self {
+        RowData {
+            entry,
+            size,
+            total,
+            state,
+            selected: false,
+            marked: false,
+            cut: false,
+            detail: None,
+            rename: None,
+        }
+    }
 }
 
 fn entry_icon(entry: &Entry, open: bool) -> &'static str {
@@ -50,6 +73,9 @@ fn entry_row(data: RowData) -> gpui::Div {
         state,
         selected,
         marked,
+        cut,
+        detail,
+        rename,
     } = data;
     let on_bone = state == RowState::Cursor;
     let name_color = match (on_bone, entry.hidden) {
@@ -73,6 +99,7 @@ fn entry_row(data: RowData) -> gpui::Div {
     } else {
         entry.category.color()
     };
+    let by_date = detail.is_some();
 
     div()
         .h(px(ROW_H))
@@ -93,17 +120,44 @@ fn entry_row(data: RowData) -> gpui::Div {
         .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
             gutter.child(icon("icons/trash-2.svg", 12., danger))
         }))
-        .child(icon(
-            entry_icon(entry, state == RowState::Trail),
-            16.,
-            icon_color,
-        ))
         .child(
-            clipped(entry.name.clone())
-                .flex_1()
-                .text_color(c(name_color)),
+            icon(
+                entry_icon(entry, state == RowState::Trail && rename.is_none()),
+                16.,
+                icon_color,
+            )
+            .when(cut, |icon| icon.opacity(0.45)),
         )
-        .when(size.is_some(), |row| {
+        .child(match rename {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .h(px(22.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .bg(c(HOLD))
+                .border_1()
+                .border_color(c(BONE))
+                .text_color(c(TEXT))
+                .child(editing(&input.text, input.caret, input.selection())),
+            None => clipped(entry.name.clone())
+                .flex_1()
+                .text_color(c(name_color))
+                .when(cut, |name| name.opacity(0.45)),
+        })
+        .when_some(detail.filter(|_| rename.is_none()), |row, detail| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(c(size_color))
+                    .child(detail),
+            )
+        })
+        .when(size.is_some() && rename.is_none() && !by_date, |row| {
             row.child(share_meter(size, total, fill, on_bone)).child(
                 div()
                     .w(px(64.))
@@ -160,16 +214,17 @@ impl Estiba {
                                     cx.notify();
                                 }))
                                 .child(entry_row(RowData {
-                                    entry,
-                                    size: None,
-                                    total: 0,
-                                    state: if cursor == Some(index) {
-                                        RowState::Trail
-                                    } else {
-                                        RowState::Rest
-                                    },
-                                    selected: false,
                                     marked: this.is_marked(&entry.path),
+                                    ..RowData::plain(
+                                        entry,
+                                        None,
+                                        0,
+                                        if cursor == Some(index) {
+                                            RowState::Trail
+                                        } else {
+                                            RowState::Rest
+                                        },
+                                    )
                                 }))
                         })
                         .collect::<Vec<_>>()
@@ -196,19 +251,41 @@ impl Estiba {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     let tab = this.tab();
                     let entries = tab.entries.clone();
+                    let renaming = this
+                        .input
+                        .as_ref()
+                        .filter(|input| input.kind == InputKind::Rename);
+                    let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
                     range
                         .map(|position| {
                             let index = tab.view[position];
                             let entry = &entries[index];
+                            let path = entry.path.clone();
                             div()
                                 .id(("row", position))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    this.input = None;
                                     this.set_cursor(position);
                                     if event.click_count() >= 2 {
                                         this.open_current(cx);
                                     }
                                     cx.notify();
                                 }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.set_cursor(position);
+                                        if !this.tab().selected.contains(&path) {
+                                            this.tab_mut().selected.clear();
+                                        }
+                                        this.open_menu(
+                                            f32::from(event.position.x),
+                                            f32::from(event.position.y),
+                                        );
+                                        cx.notify();
+                                    }),
+                                )
                                 .child(entry_row(RowData {
                                     entry,
                                     size: tab.sizes[index],
@@ -222,6 +299,10 @@ impl Estiba {
                                     },
                                     selected: tab.selected.contains(&entry.path),
                                     marked: this.is_marked(&entry.path),
+                                    cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
+                                    detail: (this.sort == SortKey::Date)
+                                        .then(|| files::format_date(entry.modified)),
+                                    rename: renaming.filter(|_| position == tab.cursor),
                                 }))
                         })
                         .collect::<Vec<_>>()
@@ -232,29 +313,112 @@ impl Estiba {
             .into_any_element()
         };
 
+        let head = || {
+            div()
+                .h(px(COLUMN_HEAD_H))
+                .px(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .border_b_1()
+                .border_color(c(LINE))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c(TEXT_3))
+        };
+        let column = |head: gpui::Div, list: AnyElement| {
+            div()
+                .h_full()
+                .flex()
+                .flex_col()
+                .border_r_1()
+                .border_color(c(LINE))
+                .child(head)
+                .child(div().flex_1().min_h_0().py(px(4.)).child(list))
+        };
+
+        let sorts = SortKey::ALL.into_iter().enumerate().map(|(index, key)| {
+            let on = key == self.sort;
+            div()
+                .id(("sort", index))
+                .h(px(20.))
+                .px(px(6.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on, |label| label.text_color(c(TEXT)))
+                .hover(|style| style.bg(c(HOVER)).text_color(c(TEXT)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_sort(key, cx);
+                    cx.notify();
+                }))
+                .child(key.label())
+                .when(on, |label| {
+                    label.child(icon(
+                        if self.sort_descending {
+                            "icons/arrow-down.svg"
+                        } else {
+                            "icons/arrow-up.svg"
+                        },
+                        12.,
+                        TEXT_2,
+                    ))
+                })
+        });
+        let parent_name = tab
+            .dir
+            .parent()
+            .map(|parent| match parent.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => parent.to_string_lossy().trim_end_matches('\\').to_string(),
+            })
+            .unwrap_or_default();
+
         div()
             .size_full()
             .flex()
             .child(
-                div()
+                column(head().child(clipped(parent_name).px(px(6.))), parent)
                     .w(relative(0.2))
-                    .min_w(px(150.))
-                    .h_full()
-                    .py(px(4.))
-                    .border_r_1()
-                    .border_color(c(LINE))
-                    .child(parent),
+                    .min_w(px(150.)),
             )
             .child(
-                div()
-                    .w(relative(0.36))
-                    .min_w(px(290.))
-                    .h_full()
-                    .py(px(4.))
-                    .flex_none()
-                    .border_r_1()
-                    .border_color(c(LINE))
-                    .child(current),
+                column(
+                    head().children(sorts).child(div().flex_1()).child(
+                        div()
+                            .id("new-folder")
+                            .size(px(22.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(RAISED)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.new_folder(cx);
+                                cx.notify();
+                            }))
+                            .child(icon("icons/folder-plus.svg", 14., TEXT_2)),
+                    ),
+                    current,
+                )
+                .id("current-pane")
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.tab_mut().selected.clear();
+                        this.open_menu(f32::from(event.position.x), f32::from(event.position.y));
+                        cx.notify();
+                    }),
+                )
+                .w(relative(0.36))
+                .min_w(px(290.))
+                .flex_none(),
             )
             .child(
                 div()
@@ -522,14 +686,12 @@ impl Estiba {
                                     range
                                         .map(|index| {
                                             let (entry, size) = &children[index];
-                                            crate::ui::list_item(entry_row(RowData {
+                                            crate::ui::list_item(entry_row(RowData::plain(
                                                 entry,
-                                                size: *size,
+                                                *size,
                                                 total,
-                                                state: RowState::Rest,
-                                                selected: false,
-                                                marked: false,
-                                            }))
+                                                RowState::Rest,
+                                            )))
                                         })
                                         .collect::<Vec<_>>()
                                 })
