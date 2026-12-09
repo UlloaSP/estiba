@@ -1067,14 +1067,17 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "image",
  "rayon",
  "rust-embed",
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "trash",
  "ureq",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

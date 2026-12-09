@@ -4,6 +4,7 @@
 mod app;
 mod assets;
 mod files;
+mod media;
 mod ops;
 mod scan;
 mod settings;

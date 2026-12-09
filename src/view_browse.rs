@@ -1,16 +1,18 @@
 //! Browse mode: parent column, current column, preview.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, div, img, prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
+    HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Window, canvas, div, fill, img, point, prelude::FluentBuilder, px,
+    relative, size, uniform_list,
 };
 
 use crate::{
-    app::{Estiba, Input, InputKind, Preview},
-    files::{self, Entry, SortKey, format_size, format_time},
+    app::{Estiba, Input, InputKind, Media, Preview, Slider},
+    files::{self, Entry, SortKey, format_duration, format_size, format_time},
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon},
     view_shell::share_meter,
@@ -459,6 +461,54 @@ impl Estiba {
             }
         };
         facts.push(("Type", kind));
+        let media = self.media.as_ref().filter(|media| media.path == entry.path);
+        if let Some(media) = media {
+            let tags = &media.state.tags;
+            if media.state.duration > 0. {
+                facts.push(("Length", format_duration(media.state.duration)));
+            }
+            if let Some((width, height)) = tags.frame_size {
+                facts.push((
+                    "Picture",
+                    if tags.frame_rate > 0. {
+                        format!(
+                            "{width} \u{d7} {height}, {} frames a second",
+                            (tags.frame_rate * 100.).round() / 100.
+                        )
+                    } else {
+                        format!("{width} \u{d7} {height}")
+                    },
+                ));
+            }
+            if tags.sample_rate > 0 {
+                facts.push((
+                    "Sound",
+                    format!(
+                        "{} kHz, {}",
+                        tags.sample_rate as f32 / 1000.,
+                        match tags.channels {
+                            1 => "mono".to_string(),
+                            2 => "stereo".to_string(),
+                            channels => format!("{channels} channels"),
+                        }
+                    ),
+                ));
+            }
+            if tags.bit_rate > 0 {
+                facts.push(("Bit rate", format!("{} kbps", tags.bit_rate / 1000)));
+            }
+            if entry.category == Category::Audio {
+                if !tags.title.is_empty() {
+                    facts.push(("File", entry.name.to_string()));
+                }
+                if tags.year > 0 {
+                    facts.push(("Year", tags.year.to_string()));
+                }
+                if !tags.genre.is_empty() {
+                    facts.push(("Genre", tags.genre.clone()));
+                }
+            }
+        }
         if let Some(size) = size {
             facts.push((
                 "Size",
@@ -552,6 +602,198 @@ impl Estiba {
                 .child(fact_list)
                 .child(actions)
                 .into_any_element(),
+            Preview::Media => {
+                let Some(media) = media else {
+                    return frame.into_any_element();
+                };
+                if let Some(reason) = media.state.failed {
+                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                }
+                let state = &media.state;
+                let ready = state.loaded;
+                let played = if state.duration > 0. {
+                    (state.position / state.duration) as f32
+                } else {
+                    0.
+                };
+                let round = |id: &'static str, glyph: &'static str| {
+                    div()
+                        .id(id)
+                        .size(px(28.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .when(ready, |button| {
+                            button.cursor_pointer().hover(|style| style.bg(c(HOVER)))
+                        })
+                        .child(icon(glyph, 16., if ready { TEXT_2 } else { TEXT_3 }))
+                };
+                let play = div()
+                    .id("media-play")
+                    .size(px(32.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(c(BONE))
+                    .map(|button| {
+                        if ready {
+                            button
+                                .cursor_pointer()
+                                .hover(|style| style.bg(c(BONE_HOVER)))
+                        } else {
+                            button.opacity(0.45)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_playing();
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if state.playing {
+                            "icons/pause.svg"
+                        } else {
+                            "icons/play.svg"
+                        },
+                        16.,
+                        ON_BONE,
+                    ));
+                let clock = |text: String| {
+                    div()
+                        .flex_none()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(c(TEXT_2))
+                        .child(text)
+                };
+                let volume = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id("media-mute")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_mute(cx);
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if self.volume > 0. {
+                                    "icons/volume-2.svg"
+                                } else {
+                                    "icons/volume-x.svg"
+                                },
+                                16.,
+                                TEXT_2,
+                            )),
+                    )
+                    .child(div().w(px(64.)).flex_none().child(self.slider(
+                        Slider::Volume,
+                        self.volume as f32,
+                        Track::Line,
+                        cx,
+                    )));
+
+                if entry.category == Category::Video {
+                    frame
+                        .child(
+                            div()
+                                .id("media-picture")
+                                .flex_1()
+                                .min_h(px(120.))
+                                .rounded(px(4.))
+                                .bg(c(CHROME))
+                                .overflow_hidden()
+                                .when(ready, |picture| picture.cursor_pointer())
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_playing();
+                                    cx.notify();
+                                }))
+                                .when_some(media.picture.clone(), |area, picture| {
+                                    area.child(
+                                        img(picture).size_full().object_fit(ObjectFit::Contain),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(play)
+                                .child(clock(format_duration(state.position)))
+                                .child(div().flex_1().min_w(px(40.)).child(self.slider(
+                                    Slider::Position,
+                                    played,
+                                    Track::Line,
+                                    cx,
+                                )))
+                                .child(clock(format_duration(state.duration)))
+                                .child(volume),
+                        )
+                        .child(title)
+                        .child(fact_list)
+                        .child(actions)
+                        .into_any_element()
+                } else {
+                    frame
+                        .child(audio_heading(entry, media))
+                        .child(self.slider(
+                            Slider::Position,
+                            played,
+                            Track::Wave {
+                                peaks: state.waveform.clone(),
+                                filled: state.waveform_filled,
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(round("media-back", "icons/skip-back.svg").on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.seek_by(-10.);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(play)
+                                .child(round("media-forward", "icons/skip-forward.svg").on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.seek_by(10.);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().w(px(4.)))
+                                .child(clock(format!(
+                                    "{} / {}",
+                                    format_duration(state.position),
+                                    format_duration(state.duration)
+                                )))
+                                .child(div().flex_1())
+                                .child(volume),
+                        )
+                        // In a short window the facts scroll, so that the
+                        // player and the buttons stay in view.
+                        .child(
+                            div()
+                                .id("media-facts")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(fact_list),
+                        )
+                        .child(actions)
+                        .into_any_element()
+                }
+            }
             Preview::Text { lines, truncated } => {
                 let lines = lines.clone();
                 let count = lines.len();
@@ -701,35 +943,103 @@ impl Estiba {
                     })
                     .into_any_element()
             }
-            Preview::Other => frame
-                .justify_center()
-                .items_center()
-                .child(
-                    div()
-                        .size(px(56.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(c(LINE_2))
-                        .child(icon(entry.category.icon(), 24., entry.category.color())),
-                )
-                .child(title)
-                .child(
-                    div()
-                        .text_color(c(TEXT_2))
-                        .child(match entry.name.rsplit_once('.') {
-                            Some((stem, extension)) if !stem.is_empty() => {
-                                format!("No preview for .{} files yet.", extension.to_lowercase())
-                            }
-                            _ => "No preview for this file.".to_string(),
-                        }),
-                )
-                .child(div().w(px(320.)).child(fact_list))
-                .child(actions)
-                .into_any_element(),
+            Preview::Other => {
+                let why = match entry.name.rsplit_once('.') {
+                    Some((stem, extension)) if !stem.is_empty() => {
+                        format!("No preview for .{} files yet.", extension.to_lowercase())
+                    }
+                    _ => "No preview for this file.".to_string(),
+                };
+                nothing_to_show(frame, entry, title, why, fact_list, actions)
+            }
         }
+    }
+
+    /// A track the pointer presses or drags along: the position in a file, or
+    /// the volume. It keeps following the pointer outside its own bounds.
+    fn slider(
+        &self,
+        slider: Slider,
+        fraction: f32,
+        track: Track,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let estiba = cx.entity();
+        let height = match track {
+            Track::Line => 16.,
+            Track::Wave { .. } => WAVE_H,
+        };
+        // The thumb of a line stops with its edge at the end of the track.
+        let inset = match track {
+            Track::Line => px(THUMB / 2.),
+            Track::Wave { .. } => px(0.),
+        };
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                match &track {
+                    Track::Line => paint_line(bounds, fraction, window),
+                    Track::Wave { peaks, filled } => {
+                        paint_wave(bounds, peaks, *filled, fraction, window);
+                    }
+                }
+                window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                let along = move |x: Pixels| {
+                    let length = bounds.size.width - inset * 2.;
+                    if length <= px(0.) {
+                        return 0.;
+                    }
+                    ((x - bounds.left() - inset) / length).clamp(0., 1.)
+                };
+                window.on_mouse_event({
+                    let estiba = estiba.clone();
+                    move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.button == MouseButton::Left
+                            && hitbox.is_hovered(window)
+                        {
+                            estiba.update(cx, |this, cx| {
+                                this.slide(slider, along(event.position.x), cx);
+                                cx.notify();
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let estiba = estiba.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.pressed_button == Some(MouseButton::Left)
+                        {
+                            estiba.update(cx, |this, cx| {
+                                if this.sliding() == Some(slider) {
+                                    this.slide(slider, along(event.position.x), cx);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        estiba.update(cx, |this, cx| {
+                            if this.sliding() == Some(slider) {
+                                this.end_slide(cx);
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .w_full()
+        .h(px(height))
+        .flex_none()
+        .into_any_element()
+    }
+
+    fn sliding(&self) -> Option<Slider> {
+        self.media.as_ref().and_then(|media| media.sliding)
     }
 
     /// What the folder preview lists: with a scan, the largest things inside;
@@ -769,6 +1079,169 @@ impl Estiba {
         }
         Rc::new(children)
     }
+}
+
+const WAVE_H: f32 = 72.;
+const THUMB: f32 = 12.;
+
+enum Track {
+    /// A thin line with a thumb.
+    Line,
+    /// The loudness of an audio file over time. `filled` of the peaks are
+    /// known so far.
+    Wave { peaks: Arc<Vec<f32>>, filled: usize },
+}
+
+fn paint_line(bounds: Bounds<Pixels>, fraction: f32, window: &mut Window) {
+    let fraction = fraction.clamp(0., 1.);
+    let middle = bounds.top() + bounds.size.height / 2.;
+    let travel = bounds.size.width - px(THUMB);
+    let thumb = bounds.left() + px(THUMB / 2.) + travel * fraction;
+    let line = |from: Pixels, to: Pixels| {
+        Bounds::new(point(from, middle - px(2.)), size(to - from, px(4.)))
+    };
+    window
+        .paint_quad(fill(line(bounds.left(), bounds.right()), c(METER_TRACK)).corner_radii(px(2.)));
+    window.paint_quad(fill(line(bounds.left(), thumb), c(BONE)).corner_radii(px(2.)));
+    let disc = |radius: f32| {
+        Bounds::new(
+            point(thumb - px(radius), middle - px(radius)),
+            size(px(radius * 2.), px(radius * 2.)),
+        )
+    };
+    window.paint_quad(fill(disc(THUMB / 2. + 3.), c(HOLD)).corner_radii(px(THUMB / 2. + 3.)));
+    window.paint_quad(fill(disc(THUMB / 2.), c(BONE)).corner_radii(px(THUMB / 2.)));
+}
+
+fn paint_wave(
+    bounds: Bounds<Pixels>,
+    peaks: &[f32],
+    filled: usize,
+    fraction: f32,
+    window: &mut Window,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let bars = (width / 2.) as usize;
+    if bars == 0 {
+        return;
+    }
+    // Quiet recordings fill the height too: bars are relative to the loudest.
+    let loudest = peaks.iter().copied().fold(0.02f32, f32::max);
+    let known = filled.min(peaks.len());
+    for bar in 0..bars {
+        let from = bar * peaks.len() / bars;
+        let to = ((bar + 1) * peaks.len() / bars).max(from + 1);
+        let tall = if from < known {
+            let peak = peaks[from..to.min(known)]
+                .iter()
+                .copied()
+                .fold(0f32, f32::max);
+            (peak / loudest * height).clamp(2., height)
+        } else {
+            2.
+        };
+        let colour = if (bar as f32) < fraction * bars as f32 {
+            BONE
+        } else {
+            WAVE_REST
+        };
+        window.paint_quad(fill(
+            Bounds::new(
+                point(
+                    bounds.left() + px(bar as f32 * 2.),
+                    bounds.top() + px((height - tall) / 2.),
+                ),
+                size(px(1.), px(tall)),
+            ),
+            c(colour),
+        ));
+    }
+}
+
+/// The cover, if the file has one, next to what its tags call it.
+fn audio_heading(entry: &Entry, media: &Media) -> impl IntoElement {
+    let tags = &media.state.tags;
+    let line = |text: &str, colour: u32| clipped(text.to_string()).text_color(c(colour));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(14.))
+        .child(match &media.picture {
+            Some(cover) => img(cover.clone())
+                .size(px(112.))
+                .flex_none()
+                .rounded(px(4.))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size(px(56.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(c(LINE_2))
+                .child(icon(entry.category.icon(), 24., entry.category.color()))
+                .into_any_element(),
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    clipped(if tags.title.is_empty() {
+                        entry.name.to_string()
+                    } else {
+                        tags.title.clone()
+                    })
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .when(!tags.artist.is_empty(), |column| {
+                    column.child(line(&tags.artist, TEXT_2))
+                })
+                .when(!tags.album.is_empty(), |column| {
+                    column.child(line(&tags.album, TEXT_3))
+                }),
+        )
+}
+
+/// What the preview shows for a file it cannot draw: its icon, its name, why
+/// there is nothing more, and what is known about it.
+fn nothing_to_show(
+    frame: gpui::Div,
+    entry: &Entry,
+    title: impl IntoElement,
+    why: String,
+    fact_list: impl IntoElement,
+    actions: impl IntoElement,
+) -> AnyElement {
+    frame
+        .justify_center()
+        .items_center()
+        .child(
+            div()
+                .size(px(56.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(c(LINE_2))
+                .child(icon(entry.category.icon(), 24., entry.category.color())),
+        )
+        .child(title)
+        .child(div().text_color(c(TEXT_2)).child(why))
+        .child(div().w(px(320.)).child(fact_list))
+        .child(actions)
+        .into_any_element()
 }
 
 /// A bar split by category, with a legend for the five largest.
