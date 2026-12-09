@@ -79,7 +79,7 @@ Why Atkinson: it was designed so that easily confused glyphs (I l 1, O 0, rn m) 
 | Tile | 11 / 13px | 600 name, 400 size | Treemap tile labels, group headers (11 / 16px) |
 | Keycap | 11px Mono | 500 | Key hints |
 | Preview title | 15 / 20px | 600 | File or folder name at the top of the preview |
-| Section title | 13px | 600 | "File types", "Largest files", "Largest inside" |
+| Section title | 13px | 600 | "File types", "Files by size", "Largest inside" |
 | Screen title | 18px (17px in dialogs) | 600 | "Choose a drive to scan", dialog titles |
 | Big number | 28 / 31px, letter-spacing −0.01em | 600 | Folder size in folder preview, total in deletion list |
 
@@ -107,7 +107,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 | Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; a new-folder icon button at the right |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
 | Disk-usage tree row | 24px, 14px indent per level |
-| Extension row | 24px. Largest-files row 36px (name + folder line) |
+| Extension row | 24px. Files-by-size row 36px (name + folder line) |
 | Deletion-list row | 44px minimum (name + note line) |
 | Icons | 16px, stroke 1.75. 14px in dense tables and buttons, 12px (stroke 2) in gutters |
 
@@ -142,7 +142,10 @@ Disk usage is a separate mode, and it is also woven into browsing:
 
 - In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
 - The folder preview shows a split bar by category, the totals, and the six largest children.
-- In disk-usage mode, the tree, the treemap, the "Largest files" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
+- In disk-usage mode, the tree, the treemap, the "Files by size" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
+- One list has the keys at a time: the tree, "File types" or "Files by size". Its cursor is bone, and the others keep theirs in the raised grey. `Tab` moves between them.
+- Zooming makes one folder fill the map. A row of crumbs appears above the map only while zoomed, from the scanned folder down to the one shown.
+- A filter rebuilds the tree, the map and both lists from the files that pass. It shows in the toolbar field and as a chip at the end of the legend, and the chip's cross clears it. Clicking a legend entry or an extension sets the filter for it, and clicking it again clears it.
 
 Treemap drawing rules (custom-painted):
 
@@ -186,7 +189,7 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 | No scan yet | — | Centered 560px block: "Choose a drive to scan", a bordered list of drives (icon, name, file system and usage, meter, Scan button; the system drive's button is primary), then "Scan a folder" and "Open a saved scan" |
 | Scanning, file table | Drive picker, "Reading the file table: N of M records", 220px progress bar (`bone` on `meter-track`), Stop | Tree and treemap update live from what has been read. Unread bytes (used space minus found) are one "Not read yet" block |
 | Scanning, not administrator | Same, with "Scanning folders: X of Y found" (progress = found bytes / used bytes from the volume) and the current folder in Mono `text-3`, ellipsized | A notice under the scan row: 1px `line-2` border, radius 6, `deck` fill, `shield-alert` icon: "Estiba is not running as administrator, so it is scanning folder by folder instead of reading the file table." then in `text-2`: "The result is the same, it just takes a few minutes instead of a few seconds." Buttons "Restart as administrator" and a dismiss ×. |
-| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Largest files |
+| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Files by size |
 
 ## Previews
 

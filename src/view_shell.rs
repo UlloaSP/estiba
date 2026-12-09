@@ -23,6 +23,7 @@ impl Render for Estiba {
         let width = f32::from(window.viewport_size().width);
         let narrow = width < 1200.;
         let short = f32::from(window.viewport_size().height) < 720.;
+        self.sync_disk(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(narrow, short, cx).into_any_element(),
@@ -211,7 +212,12 @@ impl Estiba {
         let editing_filter = self
             .input
             .as_ref()
-            .filter(|input| input.kind == InputKind::Filter);
+            .filter(|input| matches!(input.kind, InputKind::Filter | InputKind::ScanFilter));
+        let (filter, filter_hint) = if self.mode == Mode::Disk && self.scan.is_some() {
+            (self.disk.filter.as_str(), "Filter the scan")
+        } else {
+            (tab.filter.as_str(), "Filter this folder")
+        };
 
         let path_field = match editing_path {
             Some(input) => div()
@@ -319,10 +325,8 @@ impl Estiba {
             .child(icon("icons/search.svg", 14., TEXT_3))
             .child(match editing_filter {
                 Some(input) => editing(&input.text, input.caret, input.selection()),
-                None if tab.filter.is_empty() => {
-                    clipped("Filter this folder").text_color(c(TEXT_3))
-                }
-                None => clipped(tab.filter.clone()),
+                None if filter.is_empty() => clipped(filter_hint).text_color(c(TEXT_3)),
+                None => clipped(filter.to_string()),
             });
 
         let marked_total = self.marked_total();
@@ -632,9 +636,11 @@ impl Estiba {
             ],
             Mode::Disk => &[
                 ("M", "Mark for deletion"),
+                ("Z", "Zoom the map"),
+                ("/", "Filter"),
+                ("Tab", "Next list"),
                 ("Enter", "Show in browse"),
                 ("F5", "Rescan"),
-                ("Ctrl+1", "Browse"),
             ],
             Mode::Deletion => &[
                 ("Space", "Keep or skip"),
