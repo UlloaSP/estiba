@@ -1,0 +1,316 @@
+//! Reading folders, drives and file metadata.
+
+use std::{
+    ffi::OsStr,
+    fs, io,
+    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use chrono::{DateTime, Local};
+use gpui::SharedString;
+use windows::{
+    Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    },
+    core::PCWSTR,
+};
+
+use crate::theme::Category;
+
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: SharedString,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// Logical size in bytes. Zero for folders; folder sizes come from a scan.
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub hidden: bool,
+    pub category: Category,
+}
+
+/// Lists a folder: folders first, then files, each group by name ignoring case.
+pub fn read_dir(path: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(path)? {
+        let Ok(item) = item else { continue };
+        let Ok(meta) = item.metadata() else { continue };
+        let name = item.file_name().to_string_lossy().into_owned();
+        let attributes = meta.file_attributes();
+        let is_dir = meta.is_dir();
+        entries.push(Entry {
+            category: if is_dir {
+                Category::Other
+            } else {
+                Category::from_name(&name)
+            },
+            name: name.into(),
+            path: item.path(),
+            is_dir,
+            size: if is_dir { 0 } else { meta.len() },
+            modified: meta.modified().ok(),
+            hidden: attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| compare_names(&a.name, &b.name))
+    });
+    Ok(entries)
+}
+
+fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+    let lower = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
+    lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
+}
+
+#[derive(Clone, Debug)]
+pub struct Drive {
+    /// Root path, for example `C:\`.
+    pub root: PathBuf,
+    pub letter: char,
+    pub label: String,
+    pub file_system: String,
+    pub total: u64,
+    pub free: u64,
+    pub removable: bool,
+}
+
+impl Drive {
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.free)
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.label.is_empty() {
+            format!("Local disk ({}:)", self.letter)
+        } else {
+            format!("{} ({}:)", self.label, self.letter)
+        }
+    }
+}
+
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn from_wide(buffer: &[u16]) -> String {
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+}
+
+pub fn drives() -> Vec<Drive> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut drives = Vec::new();
+    for index in 0..26u8 {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let letter = (b'A' + index) as char;
+        let root = PathBuf::from(format!("{letter}:\\"));
+        let root_wide = wide(root.as_os_str());
+        let root_ptr = PCWSTR(root_wide.as_ptr());
+        let kind = unsafe { GetDriveTypeW(root_ptr) };
+        if !matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_REMOTE) {
+            continue;
+        }
+        let Some((free, total)) = disk_space(&root) else {
+            continue;
+        };
+        let mut label = [0u16; 261];
+        let mut file_system = [0u16; 261];
+        let _ = unsafe {
+            GetVolumeInformationW(
+                root_ptr,
+                Some(&mut label),
+                None,
+                None,
+                None,
+                Some(&mut file_system),
+            )
+        };
+        drives.push(Drive {
+            root,
+            letter,
+            label: from_wide(&label),
+            file_system: from_wide(&file_system),
+            total,
+            free,
+            removable: kind == DRIVE_REMOVABLE,
+        });
+    }
+    drives
+}
+
+/// Free and total bytes of the volume that holds `path`.
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    let path_wide = wide(path.as_os_str());
+    let mut free = 0u64;
+    let mut total = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(path_wide.as_ptr()),
+            None,
+            Some(&mut total),
+            Some(&mut free),
+        )
+    }
+    .ok()?;
+    Some((free, total))
+}
+
+pub struct Bookmark {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub path: PathBuf,
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\"))
+}
+
+pub fn bookmarks() -> Vec<Bookmark> {
+    let home = home_dir();
+    let candidates = [
+        ("Home", "icons/house.svg", home.clone()),
+        ("Desktop", "icons/monitor.svg", home.join("Desktop")),
+        ("Downloads", "icons/download.svg", home.join("Downloads")),
+        ("Documents", "icons/file-text.svg", home.join("Documents")),
+        ("Pictures", "icons/image.svg", home.join("Pictures")),
+        ("Videos", "icons/film.svg", home.join("Videos")),
+        ("Music", "icons/music.svg", home.join("Music")),
+    ];
+    candidates
+        .into_iter()
+        .filter(|(_, _, path)| path.is_dir())
+        .map(|(label, icon, path)| Bookmark { label, icon, path })
+        .collect()
+}
+
+/// Sizes the way Explorer shows them: binary units, three significant digits.
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 999.5 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 99.95 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else if value >= 9.995 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+pub fn format_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+pub fn plural(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{} {many}", format_count(count))
+    }
+}
+
+pub fn format_time(time: Option<SystemTime>) -> String {
+    match time {
+        Some(time) => DateTime::<Local>::from(time)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        None => String::new(),
+    }
+}
+
+/// The folder chain from the drive root down to `path`, for the breadcrumb.
+pub fn ancestors(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut chain: Vec<(String, PathBuf)> = path
+        .ancestors()
+        .map(|ancestor| {
+            let label = match ancestor.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => ancestor
+                    .to_string_lossy()
+                    .trim_end_matches('\\')
+                    .to_string(),
+            };
+            (label, ancestor.to_path_buf())
+        })
+        .collect();
+    chain.reverse();
+    chain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1.00 KB");
+        assert_eq!(format_size(1536), "1.50 KB");
+        assert_eq!(format_size(10 * 1024 * 1024), "10.0 MB");
+        assert_eq!(format_size(113 * 1024 * 1024 * 1024), "113 GB");
+        assert_eq!(format_size(1000 * 1024), "0.98 MB");
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(format_count(7), "7");
+        assert_eq!(format_count(1234), "1,234");
+        assert_eq!(format_count(1234567), "1,234,567");
+        assert_eq!(plural(1, "file", "files"), "1 file");
+        assert_eq!(plural(2100, "file", "files"), "2,100 files");
+    }
+
+    #[test]
+    fn breadcrumb() {
+        let chain = ancestors(Path::new("C:\\Users\\ana\\Downloads"));
+        let labels: Vec<&str> = chain.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["C:", "Users", "ana", "Downloads"]);
+        assert_eq!(chain[0].1, PathBuf::from("C:\\"));
+    }
+
+    #[test]
+    fn folders_sort_first() {
+        let dir = std::env::temp_dir().join(format!("estiba-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("zeta")).unwrap();
+        fs::write(dir.join("Alpha.txt"), b"hello").unwrap();
+        fs::write(dir.join("beta.rs"), b"fn main() {}").unwrap();
+        let names: Vec<String> = read_dir(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name.to_string())
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["zeta", "Alpha.txt", "beta.rs"]);
+    }
+}

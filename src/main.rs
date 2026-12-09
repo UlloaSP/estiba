@@ -1,0 +1,54 @@
+// No console window next to the app in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod assets;
+mod files;
+mod scan;
+mod theme;
+mod treemap;
+mod ui;
+mod view_browse;
+mod view_delete;
+mod view_disk;
+mod view_shell;
+
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_platform::application;
+
+fn main() {
+    application()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            if let Err(error) = assets::load_fonts(cx) {
+                eprintln!("Could not load the bundled fonts: {error:#}");
+            }
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.), px(600.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Estiba".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx.new(app::Estiba::new);
+                    let focus = view.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                    view
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+}

@@ -1,0 +1,844 @@
+//! The window frame: title bar with tabs, toolbar, rail, status bar and the
+//! permanent-delete dialog.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, ClickEvent, Context, FontFeatures, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, div, prelude::FluentBuilder, px,
+};
+
+use crate::{
+    app::{Estiba, InputKind, Mode},
+    files::{self, format_size},
+    theme::*,
+    ui::{ButtonKind, button, clipped, hint, icon, icon_button, meter},
+};
+
+impl Render for Estiba {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let narrow = width < 1200.;
+        let short = f32::from(window.viewport_size().height) < 720.;
+        let body: AnyElement = match self.mode {
+            Mode::Browse => self.render_browse(cx).into_any_element(),
+            Mode::Disk => self.render_disk(narrow, short, cx).into_any_element(),
+            Mode::Deletion => self.render_deletion(cx).into_any_element(),
+        };
+
+        div()
+            .id("estiba")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(HOLD))
+            .text_color(c(TEXT))
+            .font_family(UI_FONT)
+            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .child(self.render_title_bar(window, cx))
+            .child(self.render_toolbar(width, narrow, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_rail(narrow, cx))
+                    .child(div().flex_1().min_w_0().h_full().flex().child(body)),
+            )
+            .child(self.render_status(narrow))
+            .when(self.confirm.is_some(), |root| {
+                root.child(self.render_confirm(cx))
+            })
+    }
+}
+
+impl Estiba {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
+            let active = index == self.active && self.mode == Mode::Browse;
+            div()
+                .id(("tab", index))
+                .occlude()
+                .h(px(30.))
+                .min_w(px(120.))
+                .max_w(px(200.))
+                .flex_1()
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded_t(px(6.))
+                .text_color(c(if active { TEXT } else { TEXT_2 }))
+                .when(active, |tab| tab.bg(c(DECK)))
+                .when(!active, |tab| tab.hover(|style| style.bg(c(TAB_HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mode = Mode::Browse;
+                    this.select_tab(index);
+                    cx.notify();
+                }))
+                .child(icon("icons/folder.svg", 14., TEXT_2))
+                .child(clipped(tab.title()).flex_1())
+                .when(active, |tab| {
+                    tab.child(
+                        div()
+                            .id(("close-tab", index))
+                            .size(px(18.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .hover(|style| style.bg(c(RAISED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(index, cx);
+                                cx.notify();
+                            }))
+                            .child(icon("icons/x.svg", 12., TEXT_2)),
+                    )
+                })
+        });
+
+        let control = |id: &'static str, path: &'static str, area: WindowControlArea| {
+            div()
+                .id(id)
+                .occlude()
+                .window_control_area(area)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |style| {
+                    style.bg(c(if area == WindowControlArea::Close {
+                        CLOSE_HOVER
+                    } else {
+                        RAISED
+                    }))
+                })
+                .child(icon(path, 14., TEXT_2))
+        };
+
+        div()
+            .id("title-bar")
+            .window_control_area(WindowControlArea::Drag)
+            .h(px(TITLE_BAR_H))
+            .flex()
+            .flex_none()
+            .items_end()
+            .bg(c(CHROME))
+            .child(
+                div()
+                    .w(px(40.))
+                    .h_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .child(app_mark()),
+            )
+            .children(tabs)
+            .child(
+                div()
+                    .id("new-tab")
+                    .occlude()
+                    .size(px(30.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded_t(px(6.))
+                    .hover(|style| style.bg(c(TAB_HOVER)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.mode = Mode::Browse;
+                        this.new_tab();
+                        cx.notify();
+                    }))
+                    .child(icon("icons/plus.svg", 14., TEXT_2)),
+            )
+            .child(div().flex_1().h_full())
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .flex_none()
+                    .child(control(
+                        "minimize",
+                        "icons/minus.svg",
+                        WindowControlArea::Min,
+                    ))
+                    .child(control(
+                        "maximize",
+                        if window.is_maximized() {
+                            "icons/copy.svg"
+                        } else {
+                            "icons/square.svg"
+                        },
+                        WindowControlArea::Max,
+                    ))
+                    .child(control("close", "icons/x.svg", WindowControlArea::Close)),
+            )
+    }
+
+    fn render_toolbar(&self, width: f32, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.tab();
+        let editing_path = self
+            .input
+            .as_ref()
+            .filter(|input| input.kind == InputKind::Path);
+        let editing_filter = self
+            .input
+            .as_ref()
+            .filter(|input| input.kind == InputKind::Filter);
+
+        let path_field = match editing_path {
+            Some(input) => div()
+                .flex_1()
+                .min_w_0()
+                .h(px(30.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .bg(c(HOLD))
+                .border_1()
+                .border_color(c(BONE))
+                .font_family(MONO_FONT)
+                .child(clipped(input.text.clone()))
+                .child(caret())
+                .into_any_element(),
+            None => {
+                // Long paths keep their tail: the folders nearest to where you
+                // are. Whatever does not fit collapses into one "…" crumb.
+                let mut chain = files::ancestors(&tab.dir);
+                let room = width - if narrow { 700. } else { 780. };
+                let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
+                let mut used = 0.;
+                let mut first_shown = chain.len() - 1;
+                for (index, (label, _)) in chain.iter().enumerate().rev() {
+                    used += crumb_width(label);
+                    if used > room && index != chain.len() - 1 {
+                        break;
+                    }
+                    first_shown = index;
+                }
+                if first_shown > 0 {
+                    let (_, hidden_path) = chain[first_shown - 1].clone();
+                    chain.drain(..first_shown);
+                    chain.insert(0, ("\u{2026}".to_string(), hidden_path));
+                }
+                let last = chain.len() - 1;
+                let crumbs = chain
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(index, (label, path))| {
+                        let crumb = div()
+                            .id(("crumb", index))
+                            .px(px(6.))
+                            .h(px(22.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_color(c(if index == last { TEXT } else { TEXT_2 }))
+                            .hover(|style| style.bg(c(RAISED)).text_color(c(TEXT)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.mode = Mode::Browse;
+                                this.navigate(path.clone(), None);
+                                cx.notify();
+                            }))
+                            .child(label)
+                            .into_any_element();
+                        let separator = (index != last).then(|| {
+                            icon("icons/chevron-right.svg", 12., TEXT_3).into_any_element()
+                        });
+                        std::iter::once(crumb).chain(separator)
+                    });
+                div()
+                    .id("path")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(px(4.))
+                    .bg(c(HOLD))
+                    .border_1()
+                    .border_color(c(LINE))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.edit_path();
+                        cx.notify();
+                    }))
+                    .children(crumbs)
+                    .into_any_element()
+            }
+        };
+
+        let filter_text = match editing_filter {
+            Some(input) => input.text.clone(),
+            None => tab.filter.clone(),
+        };
+        let filter_field = div()
+            .id("filter")
+            .w(px(if narrow { 150. } else { 210. }))
+            .h(px(30.))
+            .px(px(8.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(4.))
+            .bg(c(HOLD))
+            .border_1()
+            .border_color(c(if editing_filter.is_some() { BONE } else { LINE }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.edit_filter();
+                cx.notify();
+            }))
+            .child(icon("icons/search.svg", 14., TEXT_3))
+            .child(if filter_text.is_empty() && editing_filter.is_none() {
+                clipped("Filter this folder").text_color(c(TEXT_3))
+            } else {
+                clipped(filter_text)
+            })
+            .when(editing_filter.is_some(), |field| field.child(caret()));
+
+        let marked_total = self.marked_total();
+        let segment = |id: &'static str, path: &'static str, label: &'static str, mode: Mode| {
+            let on = self.mode == mode;
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(if on { TEXT } else { TEXT_2 }))
+                .when(on, |segment| segment.bg(c(RAISED)))
+                .when(!on, |segment| segment.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_mode(mode);
+                    cx.notify();
+                }))
+                .child(icon(path, 14., if on { TEXT } else { TEXT_2 }))
+                .child(label)
+        };
+
+        let can_go_up = tab.dir.parent().is_some();
+        div()
+            .h(px(TOOLBAR_H))
+            .px(px(8.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .bg(c(DECK))
+            .border_b_1()
+            .border_color(c(LINE))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        icon_button("back", "icons/arrow-left.svg", !tab.back.is_empty()).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.go_back();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("forward", "icons/arrow-right.svg", !tab.forward.is_empty())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.go_forward();
+                                cx.notify();
+                            })),
+                    )
+                    .child(icon_button("up", "icons/arrow-up.svg", can_go_up).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.go_parent();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(path_field)
+            .child(filter_field)
+            .child(
+                div()
+                    .p(px(2.))
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .rounded(px(4.))
+                    .bg(c(HOLD))
+                    .border_1()
+                    .border_color(c(LINE))
+                    .child(segment(
+                        "mode-browse",
+                        "icons/columns-3.svg",
+                        "Browse",
+                        Mode::Browse,
+                    ))
+                    .child(segment(
+                        "mode-disk",
+                        "icons/layout-dashboard.svg",
+                        "Disk usage",
+                        Mode::Disk,
+                    ))
+                    .child(
+                        segment(
+                            "mode-deletion",
+                            "icons/list-x.svg",
+                            "Deletion list",
+                            Mode::Deletion,
+                        )
+                        .when(!self.marks.is_empty(), |segment| {
+                            segment.child(
+                                div()
+                                    .text_color(c(DANGER))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format_size(marked_total)),
+                            )
+                        }),
+                    ),
+            )
+    }
+
+    fn render_rail(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let dir = &self.tab().dir;
+        let heading = |label: &'static str| {
+            div()
+                .px(px(12.))
+                .pt(px(12.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(TEXT_3))
+                .child(label)
+        };
+
+        let drives = self.drives.iter().enumerate().map(|(index, drive)| {
+            let current = dir.starts_with(&drive.root);
+            let root = drive.root.clone();
+            let fraction = if drive.total > 0 {
+                drive.used() as f32 / drive.total as f32
+            } else {
+                0.
+            };
+            div()
+                .id(("drive", index))
+                .mx(px(4.))
+                .px(px(8.))
+                .py(px(6.))
+                .flex()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(current, |row| row.bg(c(TRAIL)))
+                .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mode = Mode::Browse;
+                    this.navigate(root.clone(), None);
+                    cx.notify();
+                }))
+                .child(div().pt(px(1.)).child(icon(
+                    if drive.removable {
+                        "icons/usb.svg"
+                    } else {
+                        "icons/hard-drive.svg"
+                    },
+                    16.,
+                    TEXT_2,
+                )))
+                .when(narrow, |row| {
+                    row.flex_col().items_center().gap(px(4.)).child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(14.))
+                            .child(format!("{}:", drive.letter)),
+                    )
+                })
+                .when(!narrow, |row| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(clipped(drive.display_name()))
+                            .child(
+                                clipped(format!(
+                                    "{} free of {}",
+                                    format_size(drive.free),
+                                    format_size(drive.total)
+                                ))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(c(TEXT_2)),
+                            )
+                            .child(
+                                div()
+                                    .h(px(4.))
+                                    .w_full()
+                                    .rounded(px(2.))
+                                    .bg(c(METER_TRACK))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(fraction))
+                                            .bg(c(FOLDER_METER)),
+                                    ),
+                            ),
+                    )
+                })
+        });
+
+        let bookmarks = self.bookmarks.iter().enumerate().map(|(index, bookmark)| {
+            let current = dir == &bookmark.path;
+            let path = bookmark.path.clone();
+            div()
+                .id(("bookmark", index))
+                .mx(px(4.))
+                .px(px(8.))
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(narrow, |row| row.justify_center())
+                .when(current, |row| row.bg(c(TRAIL)))
+                .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mode = Mode::Browse;
+                    this.navigate(path.clone(), None);
+                    cx.notify();
+                }))
+                .child(icon(bookmark.icon, 16., TEXT_2))
+                .when(!narrow, |row| row.child(clipped(bookmark.label)))
+        });
+
+        div()
+            .id("rail")
+            .w(px(if narrow { 52. } else { RAIL_W }))
+            .h_full()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .bg(c(DECK))
+            .border_r_1()
+            .border_color(c(LINE))
+            .overflow_y_scroll()
+            .when(!narrow, |rail| rail.child(heading("Drives")))
+            .when(narrow, |rail| rail.pt(px(8.)))
+            .children(drives)
+            .when(!narrow, |rail| rail.child(heading("Bookmarks")))
+            .when(narrow, |rail| {
+                rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
+            })
+            .children(bookmarks)
+    }
+
+    fn render_status(&self, narrow: bool) -> impl IntoElement {
+        let tab = self.tab();
+        let mut left: Vec<String> = Vec::new();
+        match self.mode {
+            Mode::Browse => {
+                let mut summary = files::plural(tab.view.len() as u64, "item", "items");
+                if tab.folder_total > 0 {
+                    summary.push_str(&format!(", {}", format_size(tab.folder_total)));
+                }
+                left.push(summary);
+                if !tab.selected.is_empty() {
+                    let size: u64 = tab
+                        .entries
+                        .iter()
+                        .zip(&tab.sizes)
+                        .filter(|(entry, _)| tab.selected.contains(&entry.path))
+                        .filter_map(|(_, size)| *size)
+                        .sum();
+                    left.push(format!(
+                        "{} selected, {}",
+                        tab.selected.len(),
+                        format_size(size)
+                    ));
+                }
+            }
+            Mode::Disk => {
+                if let Some(scan) = &self.scan {
+                    left.push(format!(
+                        "{} in {}",
+                        format_size(scan.total()),
+                        files::plural(scan.node(crate::scan::ROOT).files, "file", "files")
+                    ));
+                }
+            }
+            Mode::Deletion => {
+                left.push(files::plural(self.marks.len() as u64, "item", "items"));
+            }
+        }
+
+        let hints: &[(&str, &str)] = match self.mode {
+            Mode::Browse => &[
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+                ("Ctrl+L", "Edit path"),
+                ("Ctrl+2", "Disk usage"),
+            ],
+            Mode::Disk => &[
+                ("M", "Mark for deletion"),
+                ("Enter", "Show in browse"),
+                ("F5", "Rescan"),
+                ("Ctrl+1", "Browse"),
+            ],
+            Mode::Deletion => &[
+                ("Space", "Keep or skip"),
+                ("Del", "Remove from list"),
+                ("Enter", "Move to Recycle Bin"),
+                ("Shift+Del", "Delete permanently"),
+            ],
+        };
+        let shown = if narrow { 2 } else { hints.len() };
+
+        let drive = self
+            .drives
+            .iter()
+            .find(|drive| tab.dir.starts_with(&drive.root));
+
+        div()
+            .h(px(STATUS_H))
+            .px(px(12.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .bg(c(DECK))
+            .border_t_1()
+            .border_color(c(LINE))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(c(TEXT_2))
+            .children(left.into_iter().map(|text| div().flex_none().child(text)))
+            .when(!self.marks.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(c(DANGER))
+                        .child(icon("icons/trash-2.svg", 12., DANGER))
+                        .child(format!(
+                            "{} marked, {}",
+                            self.marks.len(),
+                            format_size(self.marked_total())
+                        )),
+                )
+            })
+            .child(match &self.notice {
+                Some(notice) => clipped(notice.clone()).flex_1().text_color(c(TEXT)),
+                None => div().flex_1(),
+            })
+            .when_some(drive, |bar, drive| {
+                bar.child(div().flex_none().child(format!(
+                    "{}: {} free of {}",
+                    drive.letter,
+                    format_size(drive.free),
+                    format_size(drive.total)
+                )))
+            })
+            .children(
+                hints
+                    .iter()
+                    .take(shown)
+                    .map(|&(key, label)| hint(key, label)),
+            )
+    }
+
+    fn render_confirm(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(confirm) = &self.confirm else {
+            return div().into_any_element();
+        };
+        let count = confirm.paths.len();
+        let title = if count == 1 {
+            "Delete 1 item permanently?".to_string()
+        } else {
+            format!("Delete {count} items permanently?")
+        };
+        let delete_label = if confirm.total > 0 {
+            format!("Delete {} permanently", format_size(confirm.total))
+        } else {
+            "Delete permanently".to_string()
+        };
+        let paths = confirm.paths.iter().take(5).map(|path| {
+            clipped(path.display().to_string())
+                .font_family(MONO_FONT)
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(c(TEXT_2))
+        });
+
+        div()
+            .id("scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(scrim())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("confirm")
+                    .occlude()
+                    .w(px(520.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .rounded(px(6.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(DANGER))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_color(c(TEXT_2))
+                            .child("These files skip the Recycle Bin and cannot be restored."),
+                    )
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(4.))
+                            .bg(c(CHROME))
+                            .children(paths)
+                            .when(count > 5, |list| {
+                                list.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(c(TEXT_3))
+                                        .child(format!("and {} more", count - 5)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                button(
+                                    "confirm-cancel",
+                                    "Cancel",
+                                    ButtonKind::Plain,
+                                    !confirm.on_delete_button,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "confirm-delete",
+                                    delete_label,
+                                    ButtonKind::DangerFill,
+                                    confirm.on_delete_button,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        if let Some(confirm) = this.confirm.take() {
+                                            this.delete(confirm.paths, true, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Three blocks of a treemap.
+fn app_mark() -> impl IntoElement {
+    let block = |x: f32, y: f32, w: f32, h: f32, color: u32| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(1.))
+            .bg(c(color))
+    };
+    div()
+        .relative()
+        .size(px(16.))
+        .child(block(1., 1., 8., 14., BONE))
+        .child(block(10., 1., 5., 8., TEXT_2))
+        .child(block(10., 10., 5., 5., TEXT_3))
+}
+
+fn caret() -> impl IntoElement {
+    div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE))
+}
+
+/// Shared by the size meters in rows.
+pub fn share_meter(size: Option<u64>, total: u64, fill: u32, on_bone: bool) -> impl IntoElement {
+    let fraction = match size {
+        Some(size) if total > 0 => size as f32 / total as f32,
+        _ => 0.,
+    };
+    meter(
+        fraction,
+        32.,
+        4.,
+        if on_bone && fill == FOLDER_METER {
+            ON_BONE_2
+        } else {
+            fill
+        },
+        if on_bone {
+            METER_TRACK_ON_BONE
+        } else {
+            METER_TRACK
+        },
+    )
+}

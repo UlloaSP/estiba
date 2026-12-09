@@ -1,0 +1,261 @@
+# Estiba design spec
+
+`mockup.html` is the visual reference. Open it in a browser. The bar above the window switches between states and is not part of the app. Where this file and the mockup disagree, this file is correct.
+
+## Direction
+
+The window is a dark, green-grey hold, and the only colour in it belongs to the files. Chrome stays neutral. Hue is used for two things only: the file category (the same colour on the icon in the browse columns, the size meter and the treemap tile) and destruction (one red). The cursor is an inverted bar in a light "bone" colour, in the ranger tradition, so you can find your place without any accent colour. The treemap gets all the visual weight. Everything around it is quiet.
+
+Primary theme: **dark**. It is fully designed. Light is specified as tokens only (see the end).
+
+## Colour tokens (dark)
+
+| Token | Hex | Role |
+|---|---|---|
+| `chrome` | `#151A19` | Title bar background, media letterbox, code block background |
+| `hold` | `#1A201F` | Column and pane background (main content), input fields |
+| `deck` | `#222927` | Toolbar, rail, status bar, active tab, summary panel, dialog |
+| `hover` | `#262E2C` | Row hover |
+| `raised` | `#2B3331` | Buttons, active segment, icon-button hover |
+| `line` | `#313A38` | Pane dividers, table header rules |
+| `line-2` | `#44504D` | Control borders (inputs, buttons, notices, keycaps) |
+| `meter-track` | `#2E3735` | Empty part of every meter and progress bar |
+| `text` | `#DDE3E0` | Primary text |
+| `text-2` | `#9AA6A2` | Secondary text: sizes, metadata, folder icons |
+| `text-3` | `#6B7774` | Tertiary: column headers, rail headings, disabled rows, placeholders |
+| `bone` | `#E3E8E5` | Cursor bar in the focused column, primary button, focus ring, played part of media |
+| `on-bone` | `#162020` | Text and icons on `bone` |
+| `on-bone-2` | `#4A5753` | Secondary text on `bone` |
+| `trail` | `#33403D` | Cursor in an unfocused column (parent column), current bookmark, current drive |
+| `select` | `#2A4250` | Multi-selected rows |
+| `select-2` | `#3D6075` | 2px inset ring when the cursor row is also selected |
+| `danger` | `#F0525A` | Marked-for-deletion glyph and size, "Delete permanently" outline button text, dialog border |
+| `danger-on-bone` | `#C42F38` | Danger glyph or size inside the bone cursor bar |
+| `danger-fill` | `#D7353E` | Fill of the final "Delete … permanently" button (text `#FFFFFF`) |
+| `danger-wash` | `#362224` | Hover fill of the danger outline button |
+| `tile-text` | `#121817` | Labels on treemap tiles |
+| folder meter | `#7E8B87` | Size meter fill for folders (files use their category colour) |
+| scrim | `rgba(10,13,12,0.62)` | Behind modal dialogs |
+
+Window: 1px border `#0C100F`, radius 8px (Windows 11 rounds it; use the DWM corner preference rather than painting it if possible).
+
+Warnings (in use, system cache, Recycle Bin overflow) are shown with the `triangle-alert` icon in `text`, not with a colour. Amber is reserved for audio.
+
+## Treemap category palette
+
+The same colours are used for the treemap fill, the file icon stroke in lists, the meter fill in browse rows and the legend swatches. Labels on tiles are `tile-text` `#121817`. Each colour gives at least 4.4:1 against it.
+
+| Category | Hex | Extensions (initial mapping, by extension only) |
+|---|---|---|
+| Video | `#B48CE6` | mp4 mkv mov avi webm m2ts bk2 usm |
+| Images | `#4FBFA5` | jpg jpeg png gif webp heic avif bmp tif psd svg arw cr3 lrprev |
+| Audio | `#E9A23B` | flac mp3 wav m4a ogg opus aac bank wem |
+| Documents | `#6FA0F2` | pdf docx xlsx pptx odt txt md csv epub lrcat |
+| Archives and disk images | `#CDB07E` | zip 7z rar tar gz cab iso img vhdx wim esd msp crate |
+| Code | `#93C963` | rs ts js py c h cpp go json toml yml yaml lock ps1 asar rlib rmeta pdb o d |
+| Apps | `#EB8DB8` | exe msi msix appx bat cmd |
+| System and libraries | `#7D8C99` | dll sys mui cat manifest drv node |
+| Other | `#A8978A` | everything else, including no extension |
+| Free space | no fill | `hold` fill, 1px `line-2` border, label "Free space" + size in `text-2` |
+| Not read yet (scan in progress) | stripes | `hold` with 1px `deck` vertical lines every 8px, 1px `line` border, label "Not read yet" + size |
+
+Archives and disk images are one category on purpose: ISO, VHDX and installer caches are usually the largest single files people want to delete, and they look like archives.
+
+## Typefaces
+
+Both are SIL Open Font License 1.1 and can be bundled in the binary.
+
+| Family | Weights to bundle | Use |
+|---|---|---|
+| Atkinson Hyperlegible Next | 400, 600 (500 and 700 optional) | All UI text |
+| Atkinson Hyperlegible Mono | 400, 500 | Editable path field, code preview, scanning path, keycaps |
+
+Why Atkinson: it was designed so that easily confused glyphs (I l 1, O 0, rn m) differ. Most of what this app shows is file names, version strings and hashes. Its zero is slashed. Turn on tabular figures (`tnum`) for every size, count, percentage and time. In the mockup, tabular figures in Next match the Mono advance width.
+
+| Style | Size / line height | Weight | Where |
+|---|---|---|---|
+| Body | 13 / 18px | 400 | Row names, buttons, inputs, key-value values |
+| Small | 12 / 16px | 400 | Sizes in rows, status bar, column headers, rail headings (600), table cells |
+| Tile | 11 / 13px | 600 name, 400 size | Treemap tile labels, group headers (11 / 16px) |
+| Keycap | 11px Mono | 500 | Key hints |
+| Preview title | 15 / 20px | 600 | File or folder name at the top of the preview |
+| Section title | 13px | 600 | "File types", "Largest files", "Largest inside" |
+| Screen title | 18px (17px in dialogs) | 600 | "Choose a drive to scan", dialog titles |
+| Big number | 28 / 31px, letter-spacing −0.01em | 600 | Folder size in folder preview, total in deletion list |
+
+No uppercase labels anywhere. Sentence case everywhere.
+
+## Spacing, radii, sizes
+
+Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizontal padding. The preview uses 16px top and 20px sides. Gaps between preview blocks are 14px.
+
+| Radius | Use |
+|---|---|
+| 0 | Treemap tiles and groups (1px gap between tiles instead) |
+| 2px | Meters, legend swatches |
+| 3px | Rows, keycaps, crumbs, segment buttons |
+| 4px | Buttons, inputs, media frames, code block |
+| 6px | Tabs (top corners only), notices, drive list, dialog |
+| 8px | Window |
+| 16px | Round play button (32px circle) |
+
+| Element | Size |
+|---|---|
+| Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
+| Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
+| Status bar | 28px |
+| Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
+| Disk-usage tree row | 24px, 14px indent per level |
+| Extension row | 24px. Largest-files row 36px (name + folder line) |
+| Deletion-list row | 44px minimum (name + note line) |
+| Icons | 16px, stroke 1.75. 14px in dense tables and buttons, 12px (stroke 2) in gutters |
+
+## Layout
+
+```
+┌ title bar 36 ─ app mark │ tabs (folder name) │ + │        drag area        │ – □ × ┐
+├ toolbar 44 ── ← → ↑ │ path breadcrumb (click or Ctrl+L to edit) │ filter │ Browse | Disk usage | Deletion list 113 GB ┤
+├ rail 216 ─┬──────────────── mode body ───────────────────────────────────────────────┤
+│ Drives     │ Browse: parent 2 : current 3.6 : preview 4.4 (flex grow)               │
+│ Bookmarks  │ Disk usage: tree 520 | legend, treemap, readout, file types + largest  │
+│            │ Deletion list: list (flex) | summary 340                              │
+├ status 28 ─ counts, sizes, marked total ─────── C: free of total ── key hints ─────┤
+```
+
+- **Tabs live in the title bar** (Windows Terminal style). This saves a row. Empty title-bar space is the drag region.
+- **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
+- **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
+- **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
+- **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
+- Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
+- Disk usage: tree 520px (340px under 1200px wide; Files and Modified columns hidden). Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
+
+## Disk usage and browsing
+
+Disk usage is a separate mode, and it is also woven into browsing:
+
+- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
+- The folder preview shows a split bar by category, the totals, and the six largest children.
+- In disk-usage mode, the tree, the treemap, the "Largest files" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
+
+Treemap drawing rules (custom-painted):
+
+- Squarified layout, largest first. Top level is the drive's root children plus Free space (and Not read yet while scanning).
+- A folder rect gets a 16px header (name + size in `text-2`, 11px) when it is at least 70 × 40px. Children are laid out inside with 1px padding. Depth-1 groups fill `#2E3735`, deeper groups `#29312F`.
+- Leaf tiles are inset by 1px on the right and bottom (the gap is the parent fill). Skip tiles under 2 × 2px.
+- Label when the tile is ≥ 58 × 17px (name). Add the size line when ≥ 30px tall. Ellipsize at the end. No label shadow.
+- Hover: 1px inset `rgba(255,255,255,0.85)` outline. Cursor: 2px inset `#F4F7F5` plus 1px inset `tile-text` inside it.
+- Marked: diagonal hatching over the tile (135°, lines 2px `rgba(18,22,21,0.62)` every 6px). The label sits on a chip of the tile's own colour so it stays readable. A marked folder gets the hatch over its whole rect plus a 2px inset `danger` outline.
+
+## Component states
+
+| Component | Rest | Hover | Cursor | Selected | Marked for deletion | Disabled |
+|---|---|---|---|---|---|---|
+| Browse row | `hold`, `text` | `hover` fill | Focused column: `bone` fill, `on-bone` text and icon, meter track `#C3CCC8`. Unfocused column: `trail` fill | `select` fill. Cursor + selected: bone with 2px inset `select-2` ring | `trash-2` 12px in the left gutter and size in `danger` (`danger-on-bone` inside the cursor bar). The name is unchanged | `text-3`, lock icon, no size (e.g. System Volume Information). Hidden files: name in `text-2` |
+| Tree row (disk usage) | as browse row | `hover` | `bone` bar as browse | — | `trash-2` after the name, size in `danger` | "Not read yet" row in `text-3` |
+| Treemap tile | category fill | white 1px inset | 2px white + 1px dark inset | — | hatching, label on chip | — |
+| Tab | transparent, `text-2` | `#1D2322` | active: `deck` fill joins the toolbar, close button visible | — | — | — |
+| Button | `raised`, 1px `line-2` | `#34403D` | focus: 2px `bone` ring, 1px offset | — | — | 45% opacity |
+| Primary button | `bone`, `on-bone`, 600 | `#F1F4F2` | focus ring | — | — | 45% opacity |
+| Danger button (outline) | transparent, `danger` text 600, 1px `#7A3236` | `danger-wash` fill, `danger` border | focus ring | — | — | 45% opacity |
+| Danger button (final) | `danger-fill`, white 600 | `#E4434C` | focus ring | — | — | — |
+| Segment | `text-2` | `hover` | on: `raised`, `text` | — | — | — |
+| Deletion-list row | checkbox on (`bone`) | `hover`, remove (×) button appears | — | — | — | Skipped: checkbox off, row at 50% opacity, size struck through and excluded from the total |
+| Input | `hold`, 1px `line-2` | — | focus: border `bone` | — | — | — |
+
+No state uses a coloured strip on one side. Emphasis comes only from fill, inversion, a full outline, a glyph or hatching.
+
+## Marking and deleting
+
+- **M** toggles the cursor item (or every selected item) on the deletion list, in any view. Marking something inside a marked folder does nothing. Marking a folder absorbs marks inside it.
+- **Delete** and **Shift+Delete** keep their Explorer meaning (Recycle Bin, and permanent with confirmation). The list is the reviewed path. The keys are the quick path.
+- The deletion list shows each item with its location, size, date and a note when relevant: "Folder, N files", "In use by Docker Desktop", "Windows Update cache". Items are sorted by size. The checkbox keeps or skips an item without removing it.
+- The summary panel shows the total (big number), a drive bar (used, marked with hatching, free), Used now, Free now, Free after deleting, a warning when the total is larger than the Recycle Bin can hold, then the two actions. "Move to Recycle Bin" is primary (Enter). "Delete permanently" is a danger outline (Shift+Del). Under them: "Moving to the Recycle Bin frees the space only after you empty the bin."
+- Permanent deletion always opens a dialog: red 1px border, title "Delete N items permanently?", what will be erased and that it cannot be restored, the first five full paths with sizes, one line per item with a warning, then **Cancel** (default focus) and **Delete 113 GB permanently** (`danger-fill`). The button repeats the amount, so the user confirms a number and not a generic "OK". Esc and clicking the scrim cancel.
+
+## Scan states
+
+| State | Scan row (40px, top of disk usage) | Body |
+|---|---|---|
+| No scan yet | — | Centered 560px block: "Choose a drive to scan", a bordered list of drives (icon, name, file system and usage, meter, Scan button; the system drive's button is primary), then "Scan a folder" and "Open a saved scan" |
+| Scanning, file table | Drive picker, "Reading the file table: N of M records", 220px progress bar (`bone` on `meter-track`), Stop | Tree and treemap update live from what has been read. Unread bytes (used space minus found) are one "Not read yet" block |
+| Scanning, not administrator | Same, with "Scanning folders: X of Y found" (progress = found bytes / used bytes from the volume) and the current folder in Mono `text-3`, ellipsized | A notice under the scan row: 1px `line-2` border, radius 6, `deck` fill, `shield-alert` icon: "Estiba is not running as administrator, so it is scanning folder by folder instead of reading the file table." then in `text-2`: "The result is the same, it just takes a few minutes instead of a few seconds." Buttons "Restart as administrator" and a dismiss ×. |
+| Scanned | Drive picker, "698 GB used, 234 GB free. Read from the file table today at 10:12.", Rescan, Export CSV | Tree, legend, treemap, readout, File types, Largest files |
+
+## Previews
+
+All previews: media first (if any), then the name (15/600), then a two-column key-value list (labels `text-3`, 104px column), then actions.
+
+- **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with.
+- **Video**: frame, then transport: 32px round play button in `bone`, elapsed, scrub track (4px; played part in `bone`; 12px thumb with a 3px `hold` halo), total, volume. Hovering the track shows a 128px thumbnail with the time above it and a tick on the track. Type, duration, video and audio streams, size, modified.
+- **Audio**: 112px cover + title, artist, album from tags. Waveform 72px tall, 1px bars with 1px gaps, played part `bone`, rest `#414C49`. Click to seek. Transport: back 10 s, play, forward 10 s, position, volume. Then file name and track, year, genre, format, bit rate, size, modified.
+- **Text and code**: a line under the name with language, encoding and line endings on the left and "34 lines shown of 214" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
+- **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
+- **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
+- **No access**: lock glyph, the name, and a sentence explaining that Windows keeps the folder closed, plus the size from the scan.
+
+## Keyboard map
+
+| Keys | Browse | Disk usage | Deletion list |
+|---|---|---|---|
+| ↓ / j, ↑ / k | Move cursor | Move in tree | Move cursor |
+| → / l / Enter | Enter folder or open file | Expand folder | — |
+| ← / h / Backspace | Parent folder | Collapse, then go to parent | — |
+| Home / g, End / G | First, last | First, last | First, last |
+| Shift+↑ / ↓ | Extend selection | — | — |
+| Space | Toggle selection, move down | Toggle selection | Keep or skip item |
+| Ctrl+A | Select all | — | — |
+| M | Mark or unmark for deletion | Mark or unmark | — |
+| Delete | Move to Recycle Bin (undoable) | Same | Remove item from list |
+| Shift+Delete | Delete permanently (dialog) | Same | Delete permanently (dialog) |
+| Enter | — | Show item in browse | Move to Recycle Bin |
+| / | Filter this folder as you type | Filter tree | Filter list |
+| Ctrl+L, Alt+D | Edit path | Edit path | — |
+| F2 | Rename | — | — |
+| Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
+| Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
+| Alt+← / Alt+→ | Back, forward | | |
+| Esc | Clear filter and selection, cancel path edit | Stop scan while scanning | Close dialog |
+| ? | Show all keys | | |
+
+The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shift+arrows, Ctrl+A, M, /, Ctrl+L, Esc, Ctrl/Alt+1–3, the disk-usage tree keys, and Shift+Delete and Esc in the deletion list.
+
+## Icons
+
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+
+## Light theme (tokens only)
+
+| Token | Hex |
+|---|---|
+| chrome | `#DCE1DE` |
+| hold | `#F4F6F5` |
+| deck | `#E8ECEA` |
+| hover | `#E2E7E4` |
+| raised | `#FFFFFF` |
+| line | `#D3DAD6` |
+| line-2 | `#B9C3BE` |
+| meter-track | `#D9DFDC` |
+| text | `#18201E` |
+| text-2 | `#55625E` |
+| text-3 | `#7D8985` |
+| bone (cursor) | `#1F2A28` |
+| on-bone | `#F1F4F2` |
+| trail | `#D3DCD8` |
+| select | `#CFE0EA` |
+| danger | `#C42F38` |
+| danger-fill | `#C42F38` |
+| tile-text | `#121817` |
+
+In light mode the cursor is a dark bar with light text. The category palette stays the same. Tiles keep dark labels.
+
+## Directions considered and rejected
+
+- **Navy and brass bay-plan theme**: rejected as nautical costume. The stowage idea survives only as the treemap carrying all the colour.
+- **A single accent colour for cursor and focus**: any hue would collide with one of the nine categories. The inverted bone bar needs no hue.
+- **Disk usage as a side panel inside browse**: the treemap needs about 900 × 400px to be readable, so it gets its own mode. Browse gets the size meters instead.
+- **Folder tree sidebar in browse**: it duplicates the parent column. The rail holds only drives and bookmarks.
+- **Path in the title bar with the tabs**: long paths would push the tabs off. Tabs go up, the path stays in the toolbar.
+- **Light theme as primary**: people keep this window open all day next to dark editors and terminals, and the category colours read better on dark.
+- **Showing marked items with a coloured row tint**: it fights the selection fill and the category colours. A gutter glyph, red size text and hatching in the treemap work in every view.
+- **Inter or Segoe UI**: Segoe cannot be bundled, and Inter is the default choice for everything. Atkinson's distinct letterforms help with file names.

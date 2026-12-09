@@ -1,0 +1,507 @@
+//! Measuring a drive or folder.
+//!
+//! This is the folder-by-folder scanner: it walks the tree on every core and
+//! works on any file system without special rights. Reading the NTFS file
+//! table directly is faster and is tracked in ROADMAP.md.
+
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+use rayon::prelude::*;
+
+use crate::theme::{CATEGORY_COUNT, Category};
+
+pub const ROOT: u32 = 0;
+const NO_PARENT: u32 = u32::MAX;
+const LARGEST_FILES: usize = 200;
+
+#[derive(Clone)]
+pub struct Node {
+    pub name: Box<str>,
+    pub parent: u32,
+    pub size: u64,
+    /// Number of files inside. One for a file.
+    pub files: u64,
+    pub modified: Option<SystemTime>,
+    pub is_dir: bool,
+    /// For a folder, the category that holds most of its bytes.
+    pub category: Category,
+    /// Largest first. Empty for files.
+    pub children: Vec<u32>,
+    /// Bytes per category. Folders only.
+    pub by_category: Option<Box<[u64; CATEGORY_COUNT]>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionStat {
+    /// Lower case, without the dot. Empty for files with no extension.
+    pub extension: Box<str>,
+    pub category: Category,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+#[derive(Clone)]
+pub struct Scan {
+    pub root: PathBuf,
+    pub nodes: Vec<Node>,
+    pub extensions: Vec<ExtensionStat>,
+    /// The largest files, largest first.
+    pub largest: Vec<u32>,
+    pub finished: SystemTime,
+    pub elapsed: Duration,
+    /// Folders that could not be opened.
+    pub unreadable: u64,
+}
+
+/// Shared with the UI while a scan runs.
+#[derive(Default)]
+pub struct Progress {
+    pub files: AtomicU64,
+    pub bytes: AtomicU64,
+    pub cancel: AtomicBool,
+    pub current: Mutex<String>,
+    unreadable: AtomicU64,
+}
+
+struct RawFile {
+    name: Box<str>,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+struct RawDir {
+    name: Box<str>,
+    modified: Option<SystemTime>,
+    files: Vec<RawFile>,
+    dirs: Vec<RawDir>,
+}
+
+fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
+    let mut dir = RawDir {
+        name,
+        modified: None,
+        files: Vec::new(),
+        dirs: Vec::new(),
+    };
+    if progress.cancel.load(Ordering::Relaxed) {
+        return dir;
+    }
+    let Ok(reader) = fs::read_dir(path) else {
+        progress.unreadable.fetch_add(1, Ordering::Relaxed);
+        return dir;
+    };
+    if let Ok(mut current) = progress.current.try_lock() {
+        current.clear();
+        current.push_str(&path.to_string_lossy());
+    }
+
+    let mut subdirs = Vec::new();
+    let mut bytes = 0u64;
+    for item in reader.flatten() {
+        let Ok(kind) = item.file_type() else { continue };
+        // Junctions and symlinks point at files that are counted where they
+        // really live, and can loop.
+        if kind.is_symlink() {
+            continue;
+        }
+        let name: Box<str> = item.file_name().to_string_lossy().into();
+        if kind.is_dir() {
+            subdirs.push((item.path(), name));
+        } else if let Ok(meta) = item.metadata() {
+            bytes += meta.len();
+            dir.files.push(RawFile {
+                name,
+                size: meta.len(),
+                modified: meta.modified().ok(),
+            });
+        }
+    }
+    progress
+        .files
+        .fetch_add(dir.files.len() as u64, Ordering::Relaxed);
+    progress.bytes.fetch_add(bytes, Ordering::Relaxed);
+    dir.modified = fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    dir.dirs = subdirs
+        .into_par_iter()
+        .map(|(path, name)| walk(&path, name, progress))
+        .collect();
+    dir
+}
+
+#[derive(Default)]
+struct Totals {
+    extensions: HashMap<Box<str>, (u64, u64)>,
+    largest: BinaryHeap<Reverse<(u64, u32)>>,
+}
+
+fn extension_of(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 12 => ext.to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals) -> u32 {
+    let index = nodes.len() as u32;
+    nodes.push(Node {
+        name: raw.name,
+        parent,
+        size: 0,
+        files: 0,
+        modified: raw.modified,
+        is_dir: true,
+        category: Category::Other,
+        children: Vec::new(),
+        by_category: None,
+    });
+
+    let mut children = Vec::with_capacity(raw.files.len() + raw.dirs.len());
+    let mut by_category = [0u64; CATEGORY_COUNT];
+    let mut size = 0u64;
+    let mut files = 0u64;
+
+    for file in raw.files {
+        let category = Category::from_name(&file.name);
+        let child = nodes.len() as u32;
+        by_category[category as usize] += file.size;
+        size += file.size;
+        files += 1;
+
+        let stat = totals
+            .extensions
+            .entry(extension_of(&file.name).into())
+            .or_default();
+        stat.0 += file.size;
+        stat.1 += 1;
+
+        totals.largest.push(Reverse((file.size, child)));
+        if totals.largest.len() > LARGEST_FILES {
+            totals.largest.pop();
+        }
+
+        nodes.push(Node {
+            name: file.name,
+            parent: index,
+            size: file.size,
+            files: 1,
+            modified: file.modified,
+            is_dir: false,
+            category,
+            children: Vec::new(),
+            by_category: None,
+        });
+        children.push(child);
+    }
+
+    for dir in raw.dirs {
+        let child = flatten(dir, index, nodes, totals);
+        let node = &nodes[child as usize];
+        size += node.size;
+        files += node.files;
+        if let Some(child_categories) = &node.by_category {
+            for (sum, bytes) in by_category.iter_mut().zip(child_categories.iter()) {
+                *sum += bytes;
+            }
+        }
+        children.push(child);
+    }
+
+    children.sort_by_key(|&child| Reverse(nodes[child as usize].size));
+    let node = &mut nodes[index as usize];
+    node.size = size;
+    node.files = files;
+    node.category = dominant(&by_category);
+    node.children = children;
+    node.by_category = Some(Box::new(by_category));
+    index
+}
+
+fn dominant(by_category: &[u64; CATEGORY_COUNT]) -> Category {
+    let mut best = Category::Other;
+    let mut best_bytes = 0;
+    for category in Category::ALL {
+        if by_category[category as usize] > best_bytes {
+            best = category;
+            best_bytes = by_category[category as usize];
+        }
+    }
+    best
+}
+
+fn sorted_extensions(extensions: &HashMap<Box<str>, (u64, u64)>) -> Vec<ExtensionStat> {
+    let mut stats: Vec<ExtensionStat> = extensions
+        .iter()
+        .filter(|(_, (_, files))| *files > 0)
+        .map(|(extension, &(bytes, files))| ExtensionStat {
+            category: Category::from_extension(extension),
+            extension: extension.clone(),
+            bytes,
+            files,
+        })
+        .collect();
+    stats.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.extension.cmp(&b.extension))
+    });
+    stats
+}
+
+/// Returns `None` when the scan was cancelled.
+pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
+    let started = Instant::now();
+    let raw = walk(root, root.to_string_lossy().into(), progress);
+    if progress.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut nodes = Vec::with_capacity(progress.files.load(Ordering::Relaxed) as usize + 1024);
+    let mut totals = Totals::default();
+    flatten(raw, NO_PARENT, &mut nodes, &mut totals);
+    nodes.shrink_to_fit();
+
+    let mut largest: Vec<(u64, u32)> = totals
+        .largest
+        .into_iter()
+        .map(|Reverse(pair)| pair)
+        .collect();
+    largest.sort_by_key(|&pair| Reverse(pair));
+
+    Some(Scan {
+        root: root.to_path_buf(),
+        extensions: sorted_extensions(&totals.extensions),
+        largest: largest.into_iter().map(|(_, index)| index).collect(),
+        nodes,
+        finished: SystemTime::now(),
+        elapsed: started.elapsed(),
+        unreadable: progress.unreadable.load(Ordering::Relaxed),
+    })
+}
+
+impl Scan {
+    pub fn node(&self, index: u32) -> &Node {
+        &self.nodes[index as usize]
+    }
+
+    pub fn total(&self) -> u64 {
+        self.nodes[ROOT as usize].size
+    }
+
+    /// The chain from the root down to `index`, both included.
+    pub fn lineage(&self, index: u32) -> Vec<u32> {
+        let mut chain = vec![index];
+        let mut current = index;
+        while self.node(current).parent != NO_PARENT {
+            current = self.node(current).parent;
+            chain.push(current);
+        }
+        chain.reverse();
+        chain
+    }
+
+    pub fn path_of(&self, index: u32) -> PathBuf {
+        let mut path = self.root.clone();
+        for &step in self.lineage(index).iter().skip(1) {
+            path.push(&*self.node(step).name);
+        }
+        path
+    }
+
+    pub fn parent_of(&self, index: u32) -> Option<u32> {
+        let parent = self.node(index).parent;
+        (parent != NO_PARENT).then_some(parent)
+    }
+
+    pub fn find(&self, path: &Path) -> Option<u32> {
+        let rest = path.strip_prefix(&self.root).ok()?;
+        let mut current = ROOT;
+        for component in rest.components() {
+            let name = component.as_os_str().to_string_lossy();
+            current = *self.node(current).children.iter().find(|&&child| {
+                let candidate = &*self.node(child).name;
+                candidate == name || candidate.to_lowercase() == name.to_lowercase()
+            })?;
+        }
+        Some(current)
+    }
+
+    fn is_inside(&self, mut index: u32, ancestor: u32) -> bool {
+        loop {
+            if index == ancestor {
+                return true;
+            }
+            match self.parent_of(index) {
+                Some(parent) => index = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// Takes a deleted file or folder out of the totals. The root stays.
+    pub fn remove(&mut self, index: u32) {
+        let Some(parent) = self.parent_of(index) else {
+            return;
+        };
+        let size = self.node(index).size;
+        let files = self.node(index).files;
+        let mut by_category = [0u64; CATEGORY_COUNT];
+        match &self.node(index).by_category {
+            Some(categories) => by_category = **categories,
+            None => by_category[self.node(index).category as usize] = size,
+        }
+
+        let mut extensions: HashMap<Box<str>, (u64, u64)> = HashMap::new();
+        let mut pending = vec![index];
+        while let Some(current) = pending.pop() {
+            let node = self.node(current);
+            if node.is_dir {
+                pending.extend_from_slice(&node.children);
+            } else {
+                let stat = extensions
+                    .entry(extension_of(&node.name).into())
+                    .or_default();
+                stat.0 += node.size;
+                stat.1 += 1;
+            }
+        }
+        for stat in &mut self.extensions {
+            if let Some(&(bytes, count)) = extensions.get(&stat.extension) {
+                stat.bytes = stat.bytes.saturating_sub(bytes);
+                stat.files = stat.files.saturating_sub(count);
+            }
+        }
+        self.extensions.retain(|stat| stat.files > 0);
+        self.extensions.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.extension.cmp(&b.extension))
+        });
+
+        let largest = std::mem::take(&mut self.largest);
+        self.largest = largest
+            .into_iter()
+            .filter(|&file| !self.is_inside(file, index))
+            .collect();
+
+        self.nodes[parent as usize]
+            .children
+            .retain(|&child| child != index);
+        let mut current = Some(parent);
+        while let Some(ancestor) = current {
+            let node = &mut self.nodes[ancestor as usize];
+            node.size = node.size.saturating_sub(size);
+            node.files = node.files.saturating_sub(files);
+            if let Some(categories) = &mut node.by_category {
+                for (sum, bytes) in categories.iter_mut().zip(by_category) {
+                    *sum = sum.saturating_sub(bytes);
+                }
+                node.category = dominant(categories);
+            }
+            let children = std::mem::take(&mut self.nodes[ancestor as usize].children);
+            let mut children = children;
+            children.sort_by_key(|&child| Reverse(self.nodes[child as usize].size));
+            self.nodes[ancestor as usize].children = children;
+            current = self.parent_of(ancestor);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("estiba-scan-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media/clips")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("media/clips/holiday.mp4"), vec![0u8; 5000]).unwrap();
+        fs::write(dir.join("media/cover.png"), vec![0u8; 700]).unwrap();
+        fs::write(dir.join("src/main.rs"), vec![0u8; 300]).unwrap();
+        fs::write(dir.join("notes.txt"), vec![0u8; 40]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn totals_and_order() {
+        let dir = fixture("totals");
+        let scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(scan.total(), 6040);
+        assert_eq!(scan.node(ROOT).files, 4);
+        let top: Vec<&str> = scan
+            .node(ROOT)
+            .children
+            .iter()
+            .map(|&child| &*scan.node(child).name)
+            .collect();
+        assert_eq!(top, ["media", "src", "notes.txt"]);
+
+        let media = scan.find(&dir.join("media")).unwrap();
+        assert_eq!(scan.node(media).size, 5700);
+        assert_eq!(scan.node(media).category, Category::Video);
+        assert_eq!(scan.path_of(media), dir.join("media"));
+
+        let largest = scan.largest[0];
+        assert_eq!(&*scan.node(largest).name, "holiday.mp4");
+        assert_eq!(scan.extensions[0].extension.as_ref(), "mp4");
+        assert_eq!(scan.extensions[0].bytes, 5000);
+    }
+
+    #[test]
+    fn find_ignores_case() {
+        let dir = fixture("case");
+        let scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(scan.find(&dir.join("MEDIA").join("Cover.PNG")).is_some());
+        assert!(scan.find(&dir.join("missing")).is_none());
+    }
+
+    #[test]
+    fn removing_updates_every_total() {
+        let dir = fixture("remove");
+        let mut scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let clips = scan.find(&dir.join("media/clips")).unwrap();
+        scan.remove(clips);
+
+        assert_eq!(scan.total(), 1040);
+        assert_eq!(scan.node(ROOT).files, 3);
+        let media = scan.find(&dir.join("media")).unwrap();
+        assert_eq!(scan.node(media).size, 700);
+        assert_eq!(scan.node(media).category, Category::Images);
+        assert!(scan.extensions.iter().all(|stat| &*stat.extension != "mp4"));
+        assert!(
+            scan.largest
+                .iter()
+                .all(|&file| &*scan.node(file).name != "holiday.mp4")
+        );
+        let top: Vec<&str> = scan
+            .node(ROOT)
+            .children
+            .iter()
+            .map(|&child| &*scan.node(child).name)
+            .collect();
+        assert_eq!(top, ["media", "src", "notes.txt"]);
+    }
+
+    #[test]
+    fn cancelled_scan_returns_nothing() {
+        let dir = fixture("cancel");
+        let progress = Progress::default();
+        progress.cancel.store(true, Ordering::Relaxed);
+        assert!(scan(&dir, &progress).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
