@@ -118,6 +118,11 @@ impl Estiba {
             summary.push_str(&format!(", {} free", format_size(self.scan_free)));
         }
         let earlier = self.compared_with().filter(|_| !nothing);
+        let how = if scan.from_table {
+            "Read from the file table"
+        } else {
+            "Scanned"
+        };
         match &self.disk.opened_from {
             _ if earlier.is_some() => {}
             Some(file) => summary.push_str(&format!(
@@ -126,13 +131,13 @@ impl Estiba {
                 DateTime::<Local>::from(scan.finished).format("%Y-%m-%d at %H:%M")
             )),
             None if self.disk.missed => summary.push_str(&format!(
-                ". Scanned at {finished}. Some changes since were missed: rescan to catch up."
+                ". {how} at {finished}. Some changes since were missed: rescan to catch up."
             )),
             None if self.scan_is_followed() => {
-                summary.push_str(&format!(". Scanned at {finished} and kept up to date."))
+                summary.push_str(&format!(". {how} at {finished} and kept up to date."))
             }
             None => summary.push_str(&format!(
-                ". Scanned at {finished} in {:.1} s.",
+                ". {how} at {finished} in {:.1} s.",
                 scan.elapsed.as_secs_f32()
             )),
         }
@@ -160,7 +165,6 @@ impl Estiba {
             });
         }
         let comparing = earlier.is_some();
-        let root = scan.root.clone();
         let scan_row = div()
             .h(px(40.))
             .px(px(12.))
@@ -228,8 +232,8 @@ impl Estiba {
             .child(
                 button("rescan", "Rescan", ButtonKind::Plain, false)
                     .h(px(26.))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.start_scan(root.clone(), cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.rescan(cx);
                         cx.notify();
                     })),
             )
@@ -1257,6 +1261,7 @@ impl Estiba {
         let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let drives = self.drives.iter().enumerate().map(|(index, drive)| {
             let root = drive.root.clone();
+            let fast_root = drive.root.clone();
             let is_system = system_drive.starts_with(drive.letter);
             let fraction = if drive.total > 0 {
                 drive.used() as f32 / drive.total as f32
@@ -1299,6 +1304,17 @@ impl Estiba {
                         ),
                 )
                 .child(meter(fraction, 120., 4., FOLDER_METER, METER_TRACK))
+                .when(drive.has_file_table, |row| {
+                    row.child(
+                        div()
+                            .id(("fast-scan-drive", index))
+                            .child(button("fast-scan", "Fast scan", ButtonKind::Plain, false))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.start_fast_scan(fast_root.clone(), cx);
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .id(("scan-drive", index))

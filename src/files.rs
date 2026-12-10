@@ -196,6 +196,9 @@ pub struct Drive {
     pub total: u64,
     pub free: u64,
     pub removable: bool,
+    /// An NTFS drive of this computer, which can be measured from its file
+    /// table.
+    pub has_file_table: bool,
 }
 
 impl Drive {
@@ -251,11 +254,13 @@ pub fn drives() -> Vec<Drive> {
                 Some(&mut file_system),
             )
         };
+        let file_system = from_wide(&file_system);
         drives.push(Drive {
             root,
             letter,
             label: from_wide(&label),
-            file_system: from_wide(&file_system),
+            has_file_table: file_system == "NTFS" && kind != DRIVE_REMOTE,
+            file_system,
             total,
             free,
             removable: kind == DRIVE_REMOVABLE,

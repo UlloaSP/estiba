@@ -15,6 +15,7 @@ mod held;
 mod instance;
 mod listing;
 mod media;
+mod mft;
 mod ops;
 mod pdf;
 mod picture;
@@ -41,6 +42,11 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*
 use gpui_platform::application;
 
 fn main() {
+    // The copy that reads a file table for another opens no window, and
+    // must not be taken for a second Estiba.
+    if let Some(code) = mft::serve(std::env::args_os()) {
+        std::process::exit(code);
+    }
     let (restarted, asked) = app::started_with();
     let others = match instance::start(
         &std::env::current_exe().unwrap_or_default(),
