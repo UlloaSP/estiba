@@ -34,6 +34,7 @@ use crate::{
     thumb,
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
+    watch::Watcher,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,6 +110,15 @@ const THUMB_SIDE: u32 = 192;
 const THUMBS_AT_ONCE: usize = 4;
 /// How many thumbnails stay in memory. Each is at most 144 KB.
 const THUMBS_KEPT: usize = 600;
+
+/// How long a burst of changes gets to finish before the folder is read.
+const WATCH_SETTLE: Duration = Duration::from_millis(200);
+
+/// A drive that is listened to, and the task that takes in what it reports.
+struct Watched {
+    watcher: Watcher,
+    _reader: Task<()>,
+}
 
 struct Thumb {
     /// When the file it was made from last changed.
@@ -616,6 +626,9 @@ pub struct Estiba {
     /// The order the thumbnails were asked for, so that the oldest go first.
     thumb_order: VecDeque<PathBuf>,
     thumbs_loading: usize,
+    watching: Vec<Watched>,
+    /// Drives that cannot be listened to, so that each is asked only once.
+    unwatched: HashSet<PathBuf>,
 
     pub marks: Vec<Mark>,
     pub marked_paths: HashSet<PathBuf>,
@@ -697,6 +710,8 @@ impl Estiba {
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
             thumbs_loading: 0,
+            watching: Vec::new(),
+            unwatched: HashSet::new(),
             clipboard: None,
             job: None,
             menu: None,
@@ -810,6 +825,120 @@ impl Estiba {
         if let Some(cursor) = tab.parent_cursor {
             tab.parent_scroll
                 .scroll_to_item(cursor, ScrollStrategy::Center);
+        }
+    }
+
+    /// Run before every frame: listens for changes in the folders on show,
+    /// and stops listening to the drives none of them is on.
+    pub fn sync_watches(&mut self, cx: &mut Context<Self>) {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        if self.mode == Mode::Browse {
+            let tab = self.tab();
+            for pane in std::iter::once(tab).chain(tab.other.as_deref()) {
+                folders.push(pane.dir.clone());
+                folders.extend(pane.dir.parent().map(Path::to_path_buf));
+            }
+            let previewed = tab.current().filter(|entry| entry.is_dir);
+            folders.extend(previewed.map(|entry| entry.path.clone()));
+        }
+        folders.sort();
+        folders.dedup();
+        self.watching.retain(|watched| {
+            folders
+                .iter()
+                .any(|folder| folder.starts_with(watched.watcher.root()))
+        });
+        for folder in &folders {
+            let Some(root) = folder.ancestors().last() else {
+                continue;
+            };
+            let listening = |watched: &Watched| watched.watcher.root() == root;
+            if self.unwatched.contains(root) || self.watching.iter().any(listening) {
+                continue;
+            }
+            let Some(watcher) = Watcher::new(root) else {
+                self.unwatched.insert(root.to_path_buf());
+                continue;
+            };
+            let changes = watcher.changes();
+            let reader = cx.spawn(async move |this, cx| {
+                loop {
+                    changes.wait().await;
+                    cx.background_executor().timer(WATCH_SETTLE).await;
+                    for folder in changes.take() {
+                        let target = folder.clone();
+                        let read = cx
+                            .background_spawn(async move { files::read_dir(&target) })
+                            .await;
+                        let taken = this.update(cx, |this, cx| {
+                            this.folder_changed(&folder, read);
+                            cx.notify();
+                        });
+                        if taken.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            self.watching.push(Watched {
+                watcher,
+                _reader: reader,
+            });
+        }
+        for watched in &self.watching {
+            watched.watcher.watch(&folders);
+        }
+    }
+
+    /// Takes in a fresh reading of a folder that has changed, wherever it is
+    /// on show: as the folder of a pane, as a parent column, or in the
+    /// preview. The cursor stays on its entry, and the list where it was.
+    fn folder_changed(&mut self, folder: &Path, read: std::io::Result<Vec<Entry>>) {
+        let Ok(entries) = read else {
+            // Gone, or closed to us: a pane that showed it climbs to what
+            // is left.
+            let shown = |tab: &Tab| {
+                tab.dir == folder || tab.other.as_ref().is_some_and(|other| other.dir == folder)
+            };
+            if self.tabs.iter().any(shown) {
+                self.after_files_changed(None);
+            }
+            return;
+        };
+        let show_hidden = self.show_hidden;
+        let order = (self.sort, self.sort_descending);
+        let scan = self.scan.clone();
+        let under_cursor = |tab: &Tab| {
+            tab.current()
+                .map(|entry| (entry.path.clone(), entry.modified, entry.size))
+        };
+        let before = under_cursor(self.tab());
+        let entries = Rc::new(entries);
+        Self::each_pane(&mut self.tabs, |tab| {
+            if tab.dir == folder {
+                let keep = tab.current().map(|entry| entry.path.clone());
+                tab.entries = entries.clone();
+                tab.error = None;
+                tab.selected
+                    .retain(|path| entries.iter().any(|entry| &entry.path == path));
+                Self::fill_sizes(tab, scan.as_deref());
+                tab.apply_filter(show_hidden, order);
+                if let Some(keep) = keep {
+                    tab.put_cursor_on(&keep);
+                }
+            } else if tab.dir.parent() == Some(folder) {
+                let visible: Vec<Entry> = entries
+                    .iter()
+                    .filter(|entry| show_hidden || !entry.hidden || entry.path == tab.dir)
+                    .cloned()
+                    .collect();
+                tab.parent_cursor = visible.iter().position(|entry| entry.path == tab.dir);
+                tab.parent = Rc::new(visible);
+            }
+        });
+        let tab = self.tab();
+        if under_cursor(tab) != before || tab.current().is_some_and(|entry| entry.path == folder) {
+            self.refresh_preview();
         }
     }
 
@@ -1501,6 +1630,7 @@ impl Estiba {
 
     pub fn refresh_drives(&mut self) {
         self.drives = files::drives();
+        self.unwatched.clear();
     }
 
     // ---- Marking and deleting ---------------------------------------------

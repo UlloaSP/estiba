@@ -30,6 +30,7 @@ mod view_cleanup;
 mod view_delete;
 mod view_disk;
 mod view_shell;
+mod watch;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
