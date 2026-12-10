@@ -109,6 +109,9 @@ pub struct DiskView {
     ages_of: (usize, u64),
     /// The file this scan was read from, when it was not measured just now.
     pub opened_from: Option<PathBuf>,
+    /// True when the disk changed faster than the scan could follow, so
+    /// that some of its numbers may be old.
+    pub missed: bool,
     pub types_cursor: usize,
     pub files_cursor: usize,
     pub types_scroll: UniformListScrollHandle,
@@ -136,6 +139,7 @@ impl Default for DiskView {
             ages: Vec::new(),
             ages_of: (0, 0),
             opened_from: None,
+            missed: false,
             types_cursor: 0,
             files_cursor: 0,
             types_scroll: UniformListScrollHandle::new(),

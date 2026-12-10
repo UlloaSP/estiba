@@ -113,11 +113,18 @@ const THUMBS_KEPT: usize = 600;
 
 /// How long a burst of changes gets to finish before the folder is read.
 const WATCH_SETTLE: Duration = Duration::from_millis(200);
+/// A scan takes in what changed on disk this long after it hears of it, and
+/// later when taking in the last changes was slow.
+const SCAN_SETTLE: Duration = Duration::from_secs(1);
+/// How many times a change waits for a background task to let go of the
+/// scan, before the scan is copied to take it in. Half a minute in all.
+const SCAN_BUSY_WAITS: u32 = 150;
 
 /// A drive that is listened to, and the task that takes in what it reports.
 struct Watched {
     watcher: Watcher,
     _reader: Task<()>,
+    _scan_reader: Task<()>,
 }
 
 struct Thumb {
@@ -843,12 +850,16 @@ impl Estiba {
         }
         folders.sort();
         folders.dedup();
+        // What a scan measured is listened to with all that is in it, so
+        // that the scan keeps up with the disk.
+        let places = self.scan_places();
         self.watching.retain(|watched| {
             folders
                 .iter()
+                .chain(&places)
                 .any(|folder| folder.starts_with(watched.watcher.root()))
         });
-        for folder in &folders {
+        for folder in folders.iter().chain(&places) {
             let Some(root) = folder.ancestors().last() else {
                 continue;
             };
@@ -880,14 +891,169 @@ impl Estiba {
                     }
                 }
             });
+            let changes = watcher.changes();
+            let scan_reader = cx.spawn(async move |this, cx| {
+                let mut pause = SCAN_SETTLE;
+                loop {
+                    changes.wait_tree().await;
+                    cx.background_executor().timer(pause).await;
+                    // What changes while a scan runs waits for it to end.
+                    let Ok(ready) = this.update(cx, |this, _| this.scanning.is_none()) else {
+                        return;
+                    };
+                    if !ready {
+                        continue;
+                    }
+                    let Some((place, heard)) = changes.take_tree() else {
+                        continue;
+                    };
+                    let missed = heard.lost;
+                    let measured = cx
+                        .background_spawn(async move { measure_changes(heard.paths) })
+                        .await;
+                    let mut measured = Some(measured);
+                    let mut waits = 0;
+                    let began = loop {
+                        let began = Instant::now();
+                        let taken = this.update(cx, |this, cx| {
+                            if this.scan_is_lent() && waits < SCAN_BUSY_WAITS {
+                                return false;
+                            }
+                            this.scan_changed(&place, measured.take().unwrap_or_default(), missed);
+                            cx.notify();
+                            true
+                        });
+                        match taken {
+                            Ok(true) => break began,
+                            Ok(false) => {
+                                waits += 1;
+                                cx.background_executor().timer(WATCH_SETTLE).await;
+                            }
+                            Err(_) => return,
+                        }
+                    };
+                    let cost = began.elapsed();
+                    // Whatever looks through the scan after a change does so
+                    // now, in the background. How long that takes says how
+                    // often the scan can afford to change.
+                    let mut lent = Duration::ZERO;
+                    while lent < SCAN_SETTLE * 30 {
+                        cx.background_executor().timer(WATCH_SETTLE).await;
+                        let Ok(busy) = this.update(cx, |this, _| this.scan_is_lent()) else {
+                            return;
+                        };
+                        if !busy {
+                            break;
+                        }
+                        lent += WATCH_SETTLE;
+                    }
+                    pause = SCAN_SETTLE.max(cost * 20).max(lent * 4);
+                }
+            });
             self.watching.push(Watched {
                 watcher,
                 _reader: reader,
+                _scan_reader: scan_reader,
             });
         }
         for watched in &self.watching {
             watched.watcher.watch(&folders);
+            let root = watched.watcher.root();
+            watched.watcher.watch_tree(
+                places
+                    .iter()
+                    .find(|place| place.starts_with(root))
+                    .map(PathBuf::as_path),
+            );
         }
+    }
+
+    /// The folders a scan measured, or is measuring, straight from the disk.
+    /// None for a scan that was read from a file.
+    fn scan_places(&self) -> Vec<PathBuf> {
+        let root = match (&self.scanning, &self.scan) {
+            (Some(scanning), _) => &scanning.root,
+            (None, Some(scan)) if self.disk.opened_from.is_none() => &scan.root,
+            _ => return Vec::new(),
+        };
+        if root.as_os_str().is_empty() {
+            self.drives.iter().map(|drive| drive.root.clone()).collect()
+        } else {
+            vec![root.clone()]
+        }
+    }
+
+    /// Whether the scan on show takes in what changes on disk by itself.
+    pub fn scan_is_followed(&self) -> bool {
+        let places = self.scan_places();
+        let heard = |place: &PathBuf| {
+            let listening = |watched: &Watched| place.starts_with(watched.watcher.root());
+            self.watching.iter().any(listening)
+        };
+        !places.is_empty() && places.iter().all(heard)
+    }
+
+    /// True while a background task reads the scan, so that changing it
+    /// would mean copying all of it first.
+    fn scan_is_lent(&self) -> bool {
+        self.scan
+            .as_ref()
+            .is_some_and(|scan| Arc::strong_count(scan) > 1)
+    }
+
+    /// Takes into the scan what changed on disk below `place`: each path
+    /// with what it measures now, or nothing when it is gone.
+    fn scan_changed(&mut self, place: &Path, measured: Vec<(PathBuf, Option<Scan>)>, missed: bool) {
+        if self.scanning.is_some() || self.disk.opened_from.is_some() {
+            return;
+        }
+        let Some(scan) = &mut self.scan else {
+            return;
+        };
+        let covers = scan.covers_several() || scan.root == place;
+        if !covers {
+            return;
+        }
+        self.disk.missed |= missed;
+        let paths = || measured.iter().map(|(path, _)| path.as_path());
+        let nodes = scan.find_each(paths());
+        let parents = scan.find_each(paths().map(|path| path.parent().unwrap_or(path)));
+        let (mut gone, mut resized, mut added) = (Vec::new(), Vec::new(), Vec::new());
+        for (((_, tree), node), parent) in measured.into_iter().zip(nodes).zip(parents) {
+            let node = node.filter(|&node| node != scan::ROOT && !scan.is_place(node));
+            match (tree, node) {
+                (None, Some(node)) => gone.push(node),
+                (None, None) => {}
+                (Some(tree), Some(node))
+                    if !tree.node(scan::ROOT).is_dir && !scan.node(node).is_dir =>
+                {
+                    let (now, was) = (tree.node(scan::ROOT), scan.node(node));
+                    // A hard link was counted under another name.
+                    if !was.linked && (now.size, now.allocated) != (was.size, was.allocated) {
+                        resized.push(scan::Resized {
+                            node,
+                            size: now.size,
+                            allocated: now.allocated,
+                            modified: now.modified,
+                        });
+                    }
+                }
+                (Some(tree), node) => {
+                    gone.extend(node);
+                    added.extend(parent.map(|parent| (parent, tree)));
+                }
+            }
+        }
+        if gone.is_empty() && resized.is_empty() && added.is_empty() {
+            return;
+        }
+        Arc::make_mut(scan).change(&gone, &resized, added);
+        self.scan_generation += 1;
+        let root = scan.root.clone();
+        self.scan_free = self.space_under(&root).map_or(0, |(free, _)| free);
+        self.rebuild_mark_index();
+        self.rebuild_rows();
+        self.refresh_sizes();
     }
 
     /// Takes in a fresh reading of a folder that has changed, wherever it is
@@ -2567,6 +2733,7 @@ impl Estiba {
                 };
                 let free = this.space_under(&root).map_or(0, |(free, _)| free);
                 forget(&mut scan, &scanning.gone);
+                this.disk.missed = false;
                 if scanning.before.is_some() {
                     this.scan_free = free;
                     this.replace_scan(scan);
@@ -2674,6 +2841,7 @@ impl Estiba {
         self.scan = scan;
         self.disk.opened_from = opened_from;
         self.disk.filtered = None;
+        self.disk.missed = false;
         self.scan_generation += 1;
         self.expanded = HashSet::from([scan::ROOT]);
         self.disk_cursor = 0;
@@ -3901,6 +4069,39 @@ fn undo_step(step: Undo) -> (Change, String) {
 }
 
 /// Takes out of `scan` what is no longer on the disk.
+/// Measures each path that changed on disk. A path comes with whether it is
+/// new where it is. The answer has nothing for a path that is gone, and
+/// leaves out what needs no measuring: a folder that only changed inside,
+/// since what changed in it comes by itself, and what is inside a folder
+/// that is measured or gone as a whole.
+fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan>)> {
+    paths.sort();
+    let mut measured: Vec<(PathBuf, Option<Scan>)> = Vec::new();
+    let mut whole: Option<PathBuf> = None;
+    for (path, new) in paths {
+        if whole.as_ref().is_some_and(|whole| path.starts_with(whole)) {
+            continue;
+        }
+        let is_dir = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta.is_dir(),
+            Err(_) => {
+                whole = Some(path.clone());
+                measured.push((path, None));
+                continue;
+            }
+        };
+        if is_dir && !new {
+            continue;
+        }
+        let tree = scan::scan_any(&path, &Progress::default());
+        if is_dir || tree.is_none() {
+            whole = Some(path.clone());
+        }
+        measured.push((path, tree));
+    }
+    measured
+}
+
 fn forget(scan: &mut Scan, gone: &[PathBuf]) {
     for path in gone {
         if let Some(node) = scan.find(path) {

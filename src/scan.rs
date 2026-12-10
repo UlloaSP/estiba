@@ -452,6 +452,9 @@ fn finish(root: PathBuf, started: Instant, progress: &Progress) -> Option<Scan> 
     let mut scan = assemble(root, tree(found)?, files);
     scan.elapsed = started.elapsed();
     scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
+    // Room for what changes on disk later, so that the first file to be
+    // added does not have every node moved to a larger place.
+    scan.nodes.reserve(scan.nodes.len() / 16 + 1024);
     Some(scan)
 }
 
@@ -602,10 +605,15 @@ impl Scan {
     /// [`Scan::find`] for many paths at once. Thousands of them in one
     /// folder would otherwise each walk all of its children.
     pub fn find_all<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> HashSet<u32> {
+        self.find_each(paths).into_iter().flatten().collect()
+    }
+
+    /// [`Scan::find_all`] that keeps the order: one answer for each path.
+    pub fn find_each<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> Vec<Option<u32>> {
         let mut folders: HashMap<&Path, Option<HashMap<String, u32>>> = HashMap::new();
         paths
             .into_iter()
-            .filter_map(|path| {
+            .map(|path| {
                 let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
                     return self.find(path);
                 };
@@ -705,110 +713,137 @@ impl Scan {
     /// the name it has on disk. The opposite of [`Scan::remove`]: a file that
     /// was copied, moved or renamed shows up without a new scan.
     pub fn graft(&mut self, parent: u32, other: Scan) {
-        let Some(name) = other.root.file_name() else {
-            return;
-        };
-        let offset = self.nodes.len() as u32;
-        let size = other.total();
-        let allocated = other.node(ROOT).allocated;
-        let files = other.node(ROOT).files;
-        let mut by_category = [0u64; CATEGORY_COUNT];
-        match &other.node(ROOT).by_category {
-            Some(categories) => by_category = **categories,
-            None => by_category[other.node(ROOT).category as usize] = size,
-        }
-
-        self.nodes.extend(other.nodes.into_iter().map(|mut node| {
-            node.parent = match node.parent {
-                NO_PARENT => parent,
-                inner => inner + offset,
-            };
-            for child in &mut node.children {
-                *child += offset;
-            }
-            node
-        }));
-        self.nodes[offset as usize].name = name.to_string_lossy().into();
-
-        for added in other.extensions {
-            match self
-                .extensions
-                .iter_mut()
-                .find(|stat| stat.extension == added.extension)
-            {
-                Some(stat) => {
-                    stat.bytes += added.bytes;
-                    stat.files += added.files;
-                }
-                None => self.extensions.push(added),
-            }
-        }
-        self.extensions.sort_by(|a, b| {
-            b.bytes
-                .cmp(&a.bytes)
-                .then_with(|| a.extension.cmp(&b.extension))
-        });
-
-        self.largest
-            .extend(other.largest.into_iter().map(|file| file + offset));
-        let mut largest = std::mem::take(&mut self.largest);
-        largest.par_sort_unstable_by_key(|&file| (Reverse(self.nodes[file as usize].size), file));
-        self.largest = largest;
-
-        self.nodes[parent as usize].children.push(offset);
-        let mut current = Some(parent);
-        while let Some(ancestor) = current {
-            let node = &mut self.nodes[ancestor as usize];
-            node.size += size;
-            node.allocated += allocated;
-            node.files += files;
-            if let Some(categories) = &mut node.by_category {
-                for (sum, bytes) in categories.iter_mut().zip(by_category) {
-                    *sum += bytes;
-                }
-                node.category = dominant(categories);
-            }
-            let mut children = std::mem::take(&mut self.nodes[ancestor as usize].children);
-            children.sort_by_key(|&child| Reverse(self.nodes[child as usize].size));
-            self.nodes[ancestor as usize].children = children;
-            current = self.parent_of(ancestor);
-        }
+        self.change(&[], &[], vec![(parent, other)]);
     }
 
     /// Takes a deleted file or folder out of the totals. The root stays.
     pub fn remove(&mut self, index: u32) {
-        let Some(parent) = self.parent_of(index) else {
-            return;
-        };
-        let size = self.node(index).size;
-        let allocated = self.node(index).allocated;
-        let files = self.node(index).files;
-        let mut by_category = [0u64; CATEGORY_COUNT];
-        match &self.node(index).by_category {
-            Some(categories) => by_category = **categories,
-            None => by_category[self.node(index).category as usize] = size,
+        self.change(&[index], &[], Vec::new());
+    }
+
+    /// [`Scan::remove`] and [`Scan::graft`] for many at once: `gone` leaves
+    /// first, then the files of `resized` take their new size where they
+    /// are, then each tree of `added` is hung under its parent. The lists of
+    /// every file and of the extensions are gone through once, however many
+    /// changes there are.
+    pub fn change(&mut self, gone: &[u32], resized: &[Resized], added: Vec<(u32, Scan)>) {
+        // Bytes and files that each extension gains.
+        let mut extensions: HashMap<Box<str>, (i64, i64)> = HashMap::new();
+        // The files that leave the list of every file, and the ones that
+        // enter it. A resized file does both.
+        let mut lost: Vec<u32> = Vec::new();
+        let mut fresh: Vec<u32> = Vec::new();
+        let mut touched: Vec<u32> = Vec::new();
+
+        for &index in gone {
+            if !self.is_attached(index) {
+                continue;
+            }
+            let Some(parent) = self.parent_of(index) else {
+                continue;
+            };
+            let mut pending = vec![index];
+            while let Some(current) = pending.pop() {
+                let node = self.node(current);
+                if node.is_dir {
+                    pending.extend_from_slice(&node.children);
+                } else {
+                    lost.push(current);
+                    let stat = extensions
+                        .entry(extension_of(&node.name).into())
+                        .or_default();
+                    stat.0 -= node.size as i64;
+                    stat.1 -= 1;
+                }
+            }
+            let sums = self.sums(index);
+            self.nodes[parent as usize]
+                .children
+                .retain(|&child| child != index);
+            // Cut loose, so that nothing takes it for part of the scan any more.
+            self.nodes[index as usize].parent = NO_PARENT;
+            self.add_up(parent, &sums, false, &mut touched);
         }
 
-        let mut extensions: HashMap<Box<str>, (u64, u64)> = HashMap::new();
-        let mut gone: HashSet<u32> = HashSet::new();
-        let mut pending = vec![index];
-        while let Some(current) = pending.pop() {
-            let node = self.node(current);
-            if node.is_dir {
-                pending.extend_from_slice(&node.children);
-            } else {
-                gone.insert(current);
-                let stat = extensions
-                    .entry(extension_of(&node.name).into())
-                    .or_default();
-                stat.0 += node.size;
-                stat.1 += 1;
-            }
+        // Where the files that leave the list of every file are in it. A
+        // resized file leaves too, and comes back where its new size puts
+        // it. All are looked up before any size changes, while the list is
+        // still in the order they are searched by.
+        let resized: Vec<&Resized> = resized
+            .iter()
+            .filter(|file| self.is_attached(file.node) && !self.node(file.node).is_dir)
+            .collect();
+        let leaving = lost.iter().copied();
+        let leaving = leaving.chain(resized.iter().map(|file| file.node));
+        let places: Vec<usize> = leaving.filter_map(|file| self.listed_at(file)).collect();
+        self.unlist(places);
+
+        for file in resized {
+            let Some(parent) = self.parent_of(file.node) else {
+                continue;
+            };
+            let before = self.sums(file.node);
+            let node = &mut self.nodes[file.node as usize];
+            node.size = file.size;
+            node.allocated = file.allocated;
+            node.modified = file.modified;
+            let after = self.sums(file.node);
+            self.add_up(parent, &before, false, &mut touched);
+            self.add_up(parent, &after, true, &mut touched);
+            let stat = extensions
+                .entry(extension_of(&self.node(file.node).name).into())
+                .or_default();
+            stat.0 += after.size as i64 - before.size as i64;
+            fresh.push(file.node);
         }
-        for stat in &mut self.extensions {
-            if let Some(&(bytes, count)) = extensions.get(&stat.extension) {
-                stat.bytes = stat.bytes.saturating_sub(bytes);
-                stat.files = stat.files.saturating_sub(count);
+
+        for (parent, other) in added {
+            let Some(name) = other.root.file_name() else {
+                continue;
+            };
+            if !self.is_attached(parent) || !self.node(parent).is_dir {
+                continue;
+            }
+            let offset = self.nodes.len() as u32;
+            self.nodes.extend(other.nodes.into_iter().map(|mut node| {
+                node.parent = match node.parent {
+                    NO_PARENT => parent,
+                    inner => inner + offset,
+                };
+                for child in &mut node.children {
+                    *child += offset;
+                }
+                node
+            }));
+            self.nodes[offset as usize].name = name.to_string_lossy().into();
+            for stat in other.extensions {
+                let sum = extensions.entry(stat.extension).or_default();
+                sum.0 += stat.bytes as i64;
+                sum.1 += stat.files as i64;
+            }
+            fresh.extend(other.largest.into_iter().map(|file| file + offset));
+            let sums = self.sums(offset);
+            self.nodes[parent as usize].children.push(offset);
+            self.add_up(parent, &sums, true, &mut touched);
+        }
+
+        for (extension, (bytes, files)) in extensions {
+            let known = self
+                .extensions
+                .iter_mut()
+                .find(|stat| stat.extension == extension);
+            match known {
+                Some(stat) => {
+                    stat.bytes = stat.bytes.saturating_add_signed(bytes);
+                    stat.files = stat.files.saturating_add_signed(files);
+                }
+                None if files > 0 => self.extensions.push(ExtensionStat {
+                    category: Category::from_extension(&extension),
+                    extension,
+                    bytes: bytes.max(0) as u64,
+                    files: files as u64,
+                }),
+                None => {}
             }
         }
         self.extensions.retain(|stat| stat.files > 0);
@@ -818,32 +853,124 @@ impl Scan {
                 .then_with(|| a.extension.cmp(&b.extension))
         });
 
-        self.largest.retain(|file| !gone.contains(file));
+        self.list(fresh);
 
-        self.nodes[parent as usize]
-            .children
-            .retain(|&child| child != index);
-        // Cut loose, so that nothing takes it for part of the scan any more.
-        self.nodes[index as usize].parent = NO_PARENT;
-        let mut current = Some(parent);
+        touched.sort_unstable();
+        touched.dedup();
+        for folder in touched {
+            let mut children = std::mem::take(&mut self.nodes[folder as usize].children);
+            children.sort_by_key(|&child| Reverse(self.nodes[child as usize].size));
+            self.nodes[folder as usize].children = children;
+        }
+    }
+
+    /// Where a file is in the list of every file. It has to have the size
+    /// it had when the list was last put in order.
+    fn listed_at(&self, file: u32) -> Option<usize> {
+        let rank = |file: u32| (Reverse(self.nodes[file as usize].size), file);
+        self.largest
+            .binary_search_by(|&other| rank(other).cmp(&rank(file)))
+            .ok()
+    }
+
+    /// Takes the files at these places out of the list of every file, in one
+    /// pass that moves what stays and looks at none of it.
+    fn unlist(&mut self, mut places: Vec<usize>) {
+        places.sort_unstable();
+        places.dedup();
+        let Some(&first) = places.first() else {
+            return;
+        };
+        let mut write = first;
+        let ends = places.iter().skip(1).copied();
+        for (&place, end) in places.iter().zip(ends.chain([self.largest.len()])) {
+            self.largest.copy_within(place + 1..end, write);
+            write += end - place - 1;
+        }
+        self.largest.truncate(write);
+    }
+
+    /// Puts files into the list of every file, each where its size says, in
+    /// one pass that moves what is there and looks at none of it.
+    fn list(&mut self, mut files: Vec<u32>) {
+        let rank = |file: u32| (Reverse(self.nodes[file as usize].size), file);
+        files.sort_unstable_by_key(|&file| rank(file));
+        files.dedup();
+        let places: Vec<usize> = files
+            .iter()
+            .map(|&file| {
+                self.largest
+                    .partition_point(|&other| rank(other) < rank(file))
+            })
+            .collect();
+        let old = self.largest.len();
+        self.largest.resize(old + files.len(), 0);
+        // From the end, so that nothing is written over before it has moved.
+        let mut end = old;
+        for (ahead, (&file, &place)) in files.iter().zip(&places).enumerate().rev() {
+            self.largest.copy_within(place..end, place + ahead + 1);
+            self.largest[place + ahead] = file;
+            end = place;
+        }
+    }
+
+    /// What a node adds to every folder above it.
+    fn sums(&self, index: u32) -> Sums {
+        let node = self.node(index);
+        let mut by_category = [0u64; CATEGORY_COUNT];
+        match &node.by_category {
+            Some(categories) => by_category = **categories,
+            None => by_category[node.category as usize] = node.size,
+        }
+        Sums {
+            size: node.size,
+            allocated: node.allocated,
+            files: node.files,
+            by_category,
+        }
+    }
+
+    /// Adds `sums` to `folder` and every folder above it, or takes them off.
+    /// The folders are noted in `touched`: their children are out of order.
+    fn add_up(&mut self, folder: u32, sums: &Sums, plus: bool, touched: &mut Vec<u32>) {
+        let apply = |total: &mut u64, part: u64| {
+            *total = if plus {
+                *total + part
+            } else {
+                total.saturating_sub(part)
+            };
+        };
+        let mut current = Some(folder);
         while let Some(ancestor) = current {
             let node = &mut self.nodes[ancestor as usize];
-            node.size = node.size.saturating_sub(size);
-            node.allocated = node.allocated.saturating_sub(allocated);
-            node.files = node.files.saturating_sub(files);
+            apply(&mut node.size, sums.size);
+            apply(&mut node.allocated, sums.allocated);
+            apply(&mut node.files, sums.files);
             if let Some(categories) = &mut node.by_category {
-                for (sum, bytes) in categories.iter_mut().zip(by_category) {
-                    *sum = sum.saturating_sub(bytes);
+                for (sum, &bytes) in categories.iter_mut().zip(&sums.by_category) {
+                    apply(sum, bytes);
                 }
                 node.category = dominant(categories);
             }
-            let children = std::mem::take(&mut self.nodes[ancestor as usize].children);
-            let mut children = children;
-            children.sort_by_key(|&child| Reverse(self.nodes[child as usize].size));
-            self.nodes[ancestor as usize].children = children;
+            touched.push(ancestor);
             current = self.parent_of(ancestor);
         }
     }
+}
+
+/// A file that is still where it was, with what it measures now.
+pub struct Resized {
+    pub node: u32,
+    pub size: u64,
+    pub allocated: u64,
+    pub modified: Option<SystemTime>,
+}
+
+struct Sums {
+    size: u64,
+    allocated: u64,
+    files: u64,
+    by_category: [u64; CATEGORY_COUNT],
 }
 
 #[cfg(test)]
@@ -1030,6 +1157,121 @@ mod tests {
         let clip = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
         assert_eq!(scan.path_of(clip), dir.join("media/clips/holiday.mp4"));
         assert_eq!(scan.node(scan.find(&dir.join("media")).unwrap()).size, 5700);
+    }
+
+    #[test]
+    fn many_changes_at_once_match_a_new_scan() {
+        let dir = fixture("batch");
+        let mut scan = scan(&dir, &Progress::default()).unwrap();
+        let film = dir.join("media/clips/holiday.mp4");
+        fs::write(&film, vec![0u8; 9000]).unwrap();
+        fs::remove_file(dir.join("notes.txt")).unwrap();
+        fs::create_dir_all(dir.join("docs/old")).unwrap();
+        fs::write(dir.join("docs/old/plan.pdf"), vec![0u8; 800]).unwrap();
+
+        let gone = [
+            scan.find(&film).unwrap(),
+            scan.find(&dir.join("notes.txt")).unwrap(),
+        ];
+        let clips = scan.find(&dir.join("media/clips")).unwrap();
+        let measured = |path: PathBuf| scan_any(&path, &Progress::default()).unwrap();
+        let added = vec![
+            (clips, measured(film.clone())),
+            (ROOT, measured(dir.join("docs"))),
+        ];
+        let other = scan.find(&dir.join("src/main.rs")).unwrap();
+        let resized = [Resized {
+            node: other,
+            size: 7000,
+            allocated: 8192,
+            modified: None,
+        }];
+        fs::write(dir.join("src/main.rs"), vec![0u8; 7000]).unwrap();
+        scan.change(&gone, &resized, added);
+        let whole = super::scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(scan.total(), whole.total());
+        assert_eq!(scan.node(ROOT).files, whole.node(ROOT).files);
+        assert_eq!(scan.node(ROOT).by_category, whole.node(ROOT).by_category);
+        assert_eq!(scan.extensions, whole.extensions);
+        let names = |scan: &Scan, nodes: &[u32]| -> Vec<String> {
+            nodes
+                .iter()
+                .map(|&node| scan.node(node).name.to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(&scan, &scan.node(ROOT).children),
+            ["media", "src", "docs"]
+        );
+        assert_eq!(scan.node(other).size, 7000);
+        assert_eq!(names(&scan, &scan.largest), names(&whole, &whole.largest));
+        assert_eq!(scan.node(scan.find(&film).unwrap()).size, 9000);
+    }
+
+    #[test]
+    fn many_files_changed_at_once_match_a_new_scan() {
+        let dir = fixture("many");
+        let count = 40;
+        for file in 0..count {
+            fs::write(dir.join(format!("src/old{file}.rs")), vec![0u8; 10 + file]).unwrap();
+            fs::write(
+                dir.join(format!("src/keep{file}.rs")),
+                vec![0u8; 500 + file],
+            )
+            .unwrap();
+        }
+        let mut scan = scan(&dir, &Progress::default()).unwrap();
+
+        let (mut gone, mut resized, mut added) = (Vec::new(), Vec::new(), Vec::new());
+        let src = scan.find(&dir.join("src")).unwrap();
+        for file in 0..count {
+            let old = dir.join(format!("src/old{file}.rs"));
+            gone.push(scan.find(&old).unwrap());
+            fs::remove_file(old).unwrap();
+
+            let keep = dir.join(format!("src/keep{file}.rs"));
+            fs::write(&keep, vec![0u8; 9000 - file * 7]).unwrap();
+            let now = scan_any(&keep, &Progress::default()).unwrap();
+            resized.push(Resized {
+                node: scan.find(&keep).unwrap(),
+                size: now.total(),
+                allocated: now.node(ROOT).allocated,
+                modified: now.node(ROOT).modified,
+            });
+
+            let new = dir.join(format!("src/new{file}.txt"));
+            fs::write(&new, vec![0u8; 3000 + file]).unwrap();
+            added.push((src, scan_any(&new, &Progress::default()).unwrap()));
+        }
+        scan.change(&gone, &resized, added);
+        let whole = super::scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(scan.total(), whole.total());
+        assert_eq!(scan.node(ROOT).allocated, whole.node(ROOT).allocated);
+        assert_eq!(scan.node(ROOT).files, whole.node(ROOT).files);
+        assert_eq!(scan.extensions, whole.extensions);
+        let names = |scan: &Scan, nodes: &[u32]| -> Vec<String> {
+            nodes
+                .iter()
+                .map(|&node| scan.node(node).name.to_string())
+                .collect()
+        };
+        let sizes = |scan: &Scan| -> Vec<u64> {
+            scan.largest
+                .iter()
+                .map(|&file| scan.node(file).size)
+                .collect()
+        };
+        assert_eq!(sizes(&scan), sizes(&whole));
+        let src = scan.find(&dir.join("src")).unwrap();
+        let fresh = whole.find(&dir.join("src")).unwrap();
+        assert_eq!(
+            names(&scan, &scan.node(src).children),
+            names(&whole, &whole.node(fresh).children)
+        );
     }
 
     #[test]
