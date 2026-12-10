@@ -8,6 +8,7 @@ mod cleanup;
 mod clip;
 mod deleted;
 mod disk;
+mod duplicates;
 mod export;
 mod files;
 mod held;

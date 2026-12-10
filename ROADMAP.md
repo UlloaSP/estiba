@@ -79,11 +79,11 @@ Everything WizTree does:
 - [x] Scan several drives into one map
 - [x] Treemap saved as an image
 - [x] Compare two scans to see what grew
+- [x] Duplicate finder
 
 And what it does not:
 
 - [ ] Live updates from the change journal, so a scan never goes stale
-- [ ] Duplicate finder
 
 ## Clearing out
 
