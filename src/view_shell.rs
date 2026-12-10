@@ -659,6 +659,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if !tab.selected.is_empty() => &[
+                ("Ctrl+A", "Select all"),
+                ("Ctrl+I", "Invert"),
+                ("Esc", "Select nothing"),
+                ("M", "Mark for deletion"),
+                ("Ctrl+C", "Copy"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if tab.layout == Layout::Grid => &[
                 ("Enter", "Open"),
                 ("Backspace", "Up a folder"),

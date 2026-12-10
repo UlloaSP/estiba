@@ -28,6 +28,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
+- **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
@@ -75,6 +76,8 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `←` `→` `h` `l` in thumbnails | Move across; `Enter` and `Backspace` change folder |
 | `Home` `End` or `g` `G`      | First, last                          |
 | `Space`                      | Select                               |
+| `Shift` with a key that moves | Select from where you started to the cursor |
+| `Ctrl+A` `Ctrl+I`            | Select all, invert the selection     |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
 | `F2`                         | Rename                               |
 | `Ctrl+Shift+N`               | New folder                           |
