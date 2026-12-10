@@ -296,7 +296,10 @@ impl Estiba {
     /// Notices that the scan was replaced or changed underneath, and looks
     /// through it again. What a deletion took away leaves the list at once.
     fn sync_suggestions(&mut self, cx: &mut Context<Self>) {
-        let stamp = self.scan.as_ref().map(|scan| scan.finished);
+        // What a running scan has found so far is not whole, so nothing is
+        // suggested from it.
+        let settled = self.scan.as_ref().filter(|_| !self.scan_is_live());
+        let stamp = settled.map(|scan| scan.finished);
         if stamp != self.cleanup.scan_stamp {
             self.cleanup.scan_stamp = stamp;
             self.cleanup.seen_generation = self.scan_generation;
@@ -312,6 +315,9 @@ impl Estiba {
     }
 
     fn find_suggestions(&mut self, cx: &mut Context<Self>) {
+        if self.scan_is_live() {
+            return;
+        }
         let Some(scan) = self.scan.clone() else {
             return;
         };

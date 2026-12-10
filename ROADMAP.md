@@ -69,7 +69,7 @@ Everything WizTree does:
 - [x] Folder sizes in the browse columns after a scan
 - [x] Size on disk next to logical size; hard links counted once
 - [x] Zoom the treemap into a folder
-- [ ] Live results while a scan is running
+- [x] Live results while a scan is running
 - [x] Export to CSV, in the columns WizTree uses
 - [x] Save and reopen a scan
 - [x] Filter the scan by name, extension, size or age, and see the map follow

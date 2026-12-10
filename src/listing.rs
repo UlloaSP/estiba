@@ -6,6 +6,7 @@ use std::{
     io,
     os::windows::ffi::OsStrExt,
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -30,7 +31,7 @@ const TO_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 const BUFFER_BYTES: usize = 64 * 1024;
 
 pub struct Item {
-    pub name: Box<str>,
+    pub name: Arc<str>,
     pub is_dir: bool,
     pub size: u64,
     /// The space the file takes on disk. Less than `size` when it is

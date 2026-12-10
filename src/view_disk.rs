@@ -57,14 +57,36 @@ fn small_cell(text: impl Into<SharedString>, width: f32, color: u32) -> gpui::Di
         .child(text.into())
 }
 
+fn found_so_far(scanning: &crate::app::Scanning) -> String {
+    let files = scanning.progress.files.load(Ordering::Relaxed);
+    let bytes = scanning.progress.bytes.load(Ordering::Relaxed);
+    match scanning.expected {
+        Some(expected) => format!(
+            "{} of {} found in {}",
+            format_size(bytes),
+            format_size(expected),
+            files::plural(files, "file", "files")
+        ),
+        None => format!(
+            "{} found in {}",
+            format_size(bytes),
+            files::plural(files, "file", "files")
+        ),
+    }
+}
+
 impl Estiba {
     pub fn render_disk(&self, width: f32, short: bool, cx: &mut Context<Self>) -> AnyElement {
         let narrow = width < 1200.;
         // Wide enough for the tree to give a column to the space on disk.
         let roomy = width >= 1440.;
-        if let Some(scanning) = &self.scanning {
-            return self.render_scanning(scanning, cx).into_any_element();
-        }
+        let live = match &self.scanning {
+            Some(scanning) if scanning.before.is_none() => {
+                return self.render_scanning(scanning, cx).into_any_element();
+            }
+            Some(scanning) => Some(self.live_row(scanning, cx)),
+            None => None,
+        };
         let (Some(whole), Some(scan)) = (self.scan.clone(), self.shown_scan()) else {
             return self.render_scan_chooser(cx).into_any_element();
         };
@@ -163,11 +185,7 @@ impl Estiba {
                 )
                 .h(px(26.))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.scan = None;
-                    this.disk.filtered = None;
-                    this.rows.clear();
-                    this.scan_generation += 1;
-                    this.rebuild_mark_index();
+                    this.close_scan();
                     cx.notify();
                 })),
             );
@@ -178,7 +196,7 @@ impl Estiba {
             .size_full()
             .flex()
             .flex_col()
-            .child(scan_row)
+            .child(live.unwrap_or(scan_row))
             .child(
                 div()
                     .flex_1()
@@ -1047,12 +1065,49 @@ impl Estiba {
             )
     }
 
+    /// The line above the tree while it shows what a running scan has found.
+    fn live_row(&self, scanning: &crate::app::Scanning, cx: &mut Context<Self>) -> gpui::Div {
+        let bytes = scanning.progress.bytes.load(Ordering::Relaxed);
+        let fraction = scanning
+            .expected
+            .filter(|&expected| expected > 0)
+            .map(|expected| (bytes as f32 / expected as f32).min(1.));
+        let place = match scanning.root.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => scanning.root.display().to_string(),
+        };
+        div()
+            .h(px(40.))
+            .px(px(12.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .border_b_1()
+            .border_color(c(LINE))
+            .child(
+                clipped(format!("Scanning {place}. {}.", found_so_far(scanning)))
+                    .flex_1()
+                    .text_color(c(TEXT_2)),
+            )
+            .when_some(fraction, |row, fraction| {
+                row.child(meter(fraction, 160., 4., BONE, METER_TRACK))
+            })
+            .child(
+                button("stop-scan", "Stop", ButtonKind::Plain, false)
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.stop_scan();
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn render_scanning(
         &self,
         scanning: &crate::app::Scanning,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let files = scanning.progress.files.load(Ordering::Relaxed);
         let bytes = scanning.progress.bytes.load(Ordering::Relaxed);
         let current = scanning
             .progress
@@ -1079,19 +1134,7 @@ impl Estiba {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Scanning {}", scanning.root.display())),
             )
-            .child(div().text_color(c(TEXT_2)).child(match scanning.expected {
-                Some(expected) => format!(
-                    "{} of {} found in {}",
-                    format_size(bytes),
-                    format_size(expected),
-                    files::plural(files, "file", "files")
-                ),
-                None => format!(
-                    "{} found in {}",
-                    format_size(bytes),
-                    files::plural(files, "file", "files")
-                ),
-            }))
+            .child(div().text_color(c(TEXT_2)).child(found_so_far(scanning)))
             .when_some(fraction, |view, fraction| {
                 view.child(meter(fraction, 320., 4., BONE, METER_TRACK))
             })
