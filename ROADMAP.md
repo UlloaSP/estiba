@@ -50,7 +50,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Video with scrubbing
 - [x] PDF
 - [ ] Hex view for anything else
-- [ ] Full-window viewer: zoom, rotate, next and previous, slideshow
+- [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [ ] Archive contents, fonts, Markdown rendered, Office documents
 - [ ] Checksums (SHA-256, MD5) on request
@@ -110,6 +110,7 @@ And what it does not:
 ## Distribution
 
 - [x] Nightly and stable releases from CI, x64 and arm64
-- [ ] Installer and winget package
+- [x] Installer
+- [ ] winget package: the manifest is written with each stable release, and has still to be sent
 - [x] Updates inside the app: found, downloaded and checked in the background, installed with one restart; stable or nightly
 - [ ] Signed binaries

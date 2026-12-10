@@ -24,7 +24,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 ## What you get
 
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too. When another program adds, changes or removes a file, the folder shows it by itself.
-- **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
+- **Previews.** Images and text show next to the list, and code comes in colour. `F` gives a picture the whole window: zoom with the wheel or `+` and `-`, drag it around, turn it, go through the folder's pictures with the arrows, or let a slideshow do it. `M` and `Delete` work there too, so you can clear out a folder of photos without leaving it. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. A fast scan of an NTFS drive reads its file table instead of opening every folder. Windows asks for administrator rights for that, and only then. Once it is done it keeps up with the disk: what other programs write, grow or delete shows in a second or two, with no new scan. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
@@ -45,7 +45,9 @@ Estiba is early. Archives opened as folders are not there yet. Neither are drag 
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases) and run it. There is nothing to install: the `.exe` is the whole app, and the `.zip` holds the same exe with this readme and the licence. Each release has a build for x64 and one for ARM64.
+Download the installer from [Releases](https://github.com/UlloaSP/estiba/releases), the file that ends in `-setup.exe`, and run it. It installs for you alone, so it asks for no administrator rights. It puts Estiba in the Start menu, and Windows Settings can remove it again. The builds are not signed yet, so Windows may say it does not know who made them.
+
+If you would rather install nothing, take the plain `.exe` from the same release: it is the whole app. The `.zip` holds that exe with this readme and the licence. Each release has all three for x64 and for ARM64.
 
 After that, Estiba keeps itself up to date. It looks for a newer release when it starts and every two hours, downloads it in the background, and checks it against the release's checksums. Then **Restart to update** shows in the title bar. One click swaps the exe and brings back your tabs and your deletion list. Until you click, nothing changes.
 
@@ -92,6 +94,11 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `S` `Shift+S`                | Next sort order, reverse it          |
 | `Shift+F10`                  | Menu for the item under the cursor   |
 | `P`                          | Play or pause the music or video     |
+| `F`                          | Give the picture the whole window; `F` or `Esc` to go back |
+| `←` `→`, `Home` `End` in a picture | Previous, next, first, last. The arrows move a picture that is larger than the window, and `PageUp` `PageDown` still change picture |
+| `+` `-` `0` `1` in a picture | Zoom in, out, fit the window, real size |
+| `R` `Shift+R` in a picture   | Turn right, left. The file is not changed |
+| `P` in a picture             | Start or stop the slideshow          |
 | `,` `.`                      | Back, forward: 10 seconds or one page |
 | `-` `+`                      | Volume                               |
 | `M`                          | Mark or unmark for deletion          |

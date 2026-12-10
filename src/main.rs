@@ -19,6 +19,7 @@ mod media;
 mod mft;
 mod ops;
 mod pdf;
+mod photo;
 mod picture;
 mod places;
 mod query;
@@ -39,6 +40,8 @@ mod view_disk;
 mod view_jump;
 mod view_queue;
 mod view_shell;
+mod view_viewer;
+mod viewer;
 mod watch;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
