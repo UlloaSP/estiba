@@ -4,17 +4,18 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
-    HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, fill, img, point, prelude::FluentBuilder, px,
-    relative, size, uniform_list,
+    HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, canvas, div, fill, img,
+    point, prelude::FluentBuilder, px, relative, size, uniform_list,
 };
 
 use crate::{
     app::{Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, SortKey, format_duration, format_size, format_time},
+    syntax,
     theme::*,
-    ui::{ButtonKind, button, clipped, editing, icon},
+    ui::{ButtonKind, button, clipped, editing, icon, icon_button},
     view_shell::share_meter,
 };
 
@@ -509,6 +510,14 @@ impl Estiba {
                 }
             }
         }
+        let pdf = self.pdf.as_ref().filter(|pdf| pdf.path == entry.path);
+        if let Some(pdf) = pdf.filter(|pdf| pdf.pages > 0) {
+            facts.push(("Pages", files::format_count(pdf.pages as u64)));
+            facts.push((
+                "Paper",
+                format!("{} \u{d7} {} mm", pdf.paper.0.round(), pdf.paper.1.round()),
+            ));
+        }
         if let Some(size) = size {
             facts.push((
                 "Size",
@@ -588,15 +597,11 @@ impl Estiba {
                         .min_h(px(120.))
                         .rounded(px(4.))
                         .bg(c(CHROME))
+                        .relative()
                         .overflow_hidden()
-                        .child(
-                            img(entry.path.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
-                                .with_fallback(|| {
-                                    message("This image could not be decoded.").into_any_element()
-                                }),
-                        ),
+                        .child(whole(img(entry.path.clone())).with_fallback(|| {
+                            message("This image could not be decoded.").into_any_element()
+                        })),
                 )
                 .child(title)
                 .child(fact_list)
@@ -708,6 +713,7 @@ impl Estiba {
                                 .min_h(px(120.))
                                 .rounded(px(4.))
                                 .bg(c(CHROME))
+                                .relative()
                                 .overflow_hidden()
                                 .when(ready, |picture| picture.cursor_pointer())
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -715,9 +721,7 @@ impl Estiba {
                                     cx.notify();
                                 }))
                                 .when_some(media.picture.clone(), |area, picture| {
-                                    area.child(
-                                        img(picture).size_full().object_fit(ObjectFit::Contain),
-                                    )
+                                    area.child(whole(img(picture)))
                                 }),
                         )
                         .child(
@@ -794,8 +798,68 @@ impl Estiba {
                         .into_any_element()
                 }
             }
-            Preview::Text { lines, truncated } => {
+            Preview::Pdf => {
+                let Some(pdf) = pdf else {
+                    return frame.into_any_element();
+                };
+                if let Some(reason) = pdf.failed {
+                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                }
+                let turn = |id: &'static str, glyph: &'static str, by: i32, enabled: bool| {
+                    icon_button(id, glyph, enabled).when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.turn_page(by);
+                            cx.notify();
+                        }))
+                    })
+                };
+                frame
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(120.))
+                            .rounded(px(4.))
+                            .bg(c(CHROME))
+                            .relative()
+                            .overflow_hidden()
+                            .when_some(pdf.picture.clone(), |area, picture| {
+                                area.child(whole(img(picture)))
+                            }),
+                    )
+                    .when(pdf.pages > 1, |frame| {
+                        frame.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(turn("pdf-back", "icons/arrow-left.svg", -1, pdf.page > 0))
+                                .child(turn(
+                                    "pdf-forward",
+                                    "icons/arrow-right.svg",
+                                    1,
+                                    pdf.page + 1 < pdf.pages,
+                                ))
+                                .child(div().pl(px(4.)).text_color(c(TEXT_2)).child(format!(
+                                    "Page {} of {}",
+                                    pdf.page + 1,
+                                    pdf.pages
+                                ))),
+                        )
+                    })
+                    .child(title)
+                    .child(fact_list)
+                    .child(actions)
+                    .into_any_element()
+            }
+            Preview::Text {
+                lines,
+                spans,
+                language,
+                truncated,
+            } => {
                 let lines = lines.clone();
+                let spans = spans.clone();
                 let count = lines.len();
                 frame
                     .child(title)
@@ -807,7 +871,8 @@ impl Estiba {
                             .line_height(px(16.))
                             .text_color(c(TEXT_3))
                             .child(format!(
-                                "{}, modified {}",
+                                "{}{}, modified {}",
+                                language.map(|name| format!("{name}, ")).unwrap_or_default(),
                                 size.map(format_size).unwrap_or_default(),
                                 format_time(entry.modified)
                             ))
@@ -851,7 +916,10 @@ impl Estiba {
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .whitespace_nowrap()
-                                                            .child(lines[index].clone()),
+                                                            .child(code_line(
+                                                                lines[index].clone(),
+                                                                spans.get(index),
+                                                            )),
                                                     ),
                                             )
                                         })
@@ -1215,6 +1283,35 @@ fn audio_heading(entry: &Entry, media: &Media) -> impl IntoElement {
 
 /// What the preview shows for a file it cannot draw: its icon, its name, why
 /// there is nothing more, and what is known about it.
+/// A picture shown whole inside the area around it. It lies over the area
+/// and not in its flow, where a tall picture would push the area taller
+/// than the column and lose its lower part.
+fn whole(picture: gpui::Img) -> gpui::Img {
+    picture
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+}
+
+/// A line of code with its tokens in their colours.
+fn code_line(line: SharedString, spans: Option<&Vec<syntax::Span>>) -> StyledText {
+    let colours = spans.into_iter().flatten().map(|(range, kind)| {
+        let colour = match kind {
+            syntax::Kind::Keyword => CODE_KEYWORD,
+            syntax::Kind::Type => CODE_TYPE,
+            syntax::Kind::Str => CODE_STRING,
+            syntax::Kind::Comment => CODE_COMMENT,
+            syntax::Kind::Number => CODE_NUMBER,
+            syntax::Kind::Function => CODE_FUNCTION,
+            syntax::Kind::Macro => CODE_MACRO,
+        };
+        (range.clone(), HighlightStyle::color(c(colour)))
+    });
+    StyledText::new(line).with_highlights(colours)
+}
+
 fn nothing_to_show(
     frame: gpui::Div,
     entry: &Entry,

@@ -21,9 +21,10 @@ use crate::{
     cleanup::Cleanup,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
-    media, ops,
+    media, ops, pdf,
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
+    syntax,
     theme::Category,
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
@@ -45,11 +46,30 @@ pub enum Preview {
     Image,
     /// Audio or video. What plays it is in [`Estiba::media`].
     Media,
+    /// A page of a PDF. Which one, and its picture, are in [`Estiba::pdf`].
+    Pdf,
     Text {
         lines: Rc<Vec<SharedString>>,
+        /// What to colour in each line.
+        spans: Rc<Vec<Vec<syntax::Span>>>,
+        language: Option<&'static str>,
         truncated: bool,
     },
     Other,
+}
+
+/// The PDF under the cursor, and the page of it that is on show.
+pub struct Pdf {
+    pub path: PathBuf,
+    /// The page asked for, from zero.
+    pub page: u32,
+    /// The page the picture shows. A new one takes a moment to draw.
+    pub shown: Option<u32>,
+    pub pages: u32,
+    /// Width and height of the paper, in millimetres.
+    pub paper: (f32, f32),
+    pub picture: Option<Arc<RenderImage>>,
+    pub failed: Option<&'static str>,
 }
 
 /// The audio or video file under the cursor, and what is known about it.
@@ -73,6 +93,9 @@ pub enum Slider {
 }
 
 const SEEK_STEP: f64 = 10.;
+/// The longer side of a page of a PDF, in pixels: enough to read it in a
+/// large window.
+const PDF_LONG_SIDE: u32 = 1600;
 const VOLUME_STEP: f64 = 0.1;
 
 pub struct Tab {
@@ -494,6 +517,9 @@ pub struct Estiba {
     pub volume: f64,
     /// What `M` in the volume control goes back to.
     volume_before_mute: f64,
+    pub pdf: Option<Pdf>,
+    /// A page is being drawn. One at a time: the cursor can run past many.
+    pdf_drawing: bool,
     /// Pictures GPUI still holds a texture for, to be let go on the next draw.
     old_pictures: Vec<Arc<RenderImage>>,
 
@@ -567,6 +593,8 @@ impl Estiba {
             media: None,
             volume: settings.volume.clamp(0., 1.),
             volume_before_mute: 1.,
+            pdf: None,
+            pdf_drawing: false,
             old_pictures: Vec::new(),
             clipboard: None,
             job: None,
@@ -771,12 +799,31 @@ impl Estiba {
                 },
             },
             Some(entry) if is_previewable_image(&entry.name) => Preview::Image,
+            Some(entry) if has_extension(&entry.name, "pdf") => Preview::Pdf,
             Some(entry) => match entry.category {
                 Category::Video | Category::Audio => Preview::Media,
                 Category::Archives | Category::Apps => Preview::Other,
-                _ => read_text_preview(&entry.path).unwrap_or(Preview::Other),
+                _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Other),
             },
         };
+        let document = match (&tab.preview, tab.current()) {
+            (Preview::Pdf, Some(entry)) => Some(entry.path.clone()),
+            _ => None,
+        };
+        if document.as_ref() != self.pdf.as_ref().map(|pdf| &pdf.path) {
+            let old = self.pdf.take().and_then(|pdf| pdf.picture);
+            self.old_pictures.extend(old);
+            self.pdf = document.map(|path| Pdf {
+                path,
+                page: 0,
+                shown: None,
+                pages: 0,
+                paper: (0., 0.),
+                picture: None,
+                failed: None,
+            });
+        }
+        let tab = &self.tabs[self.active];
         let playable = match (&tab.preview, tab.current()) {
             (Preview::Media, Some(entry)) => Some((entry.path.clone(), entry.category)),
             _ => None,
@@ -811,6 +858,69 @@ impl Estiba {
     fn release_media(&mut self) {
         if let Some(player) = self.close_media() {
             player.release();
+        }
+    }
+
+    /// Run before every frame. Draws the page that was asked for, in the
+    /// background, unless it is the one on show.
+    pub fn sync_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(pdf) = &self.pdf else {
+            return;
+        };
+        if self.pdf_drawing || pdf.failed.is_some() || pdf.shown == Some(pdf.page) {
+            return;
+        }
+        self.pdf_drawing = true;
+        let (path, page) = (pdf.path.clone(), pdf.page);
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let drawn = cx
+                .background_spawn(async move {
+                    pdf::render(&target, page, PDF_LONG_SIDE).map(|page| {
+                        let picture =
+                            image::RgbaImage::from_raw(page.width, page.height, page.bgra).map(
+                                |pixels| {
+                                    Arc::new(RenderImage::new(smallvec::smallvec![
+                                        image::Frame::new(pixels)
+                                    ]))
+                                },
+                            );
+                        (page.pages, page.index, page.paper, picture)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pdf_drawing = false;
+                if let Some(pdf) = &mut this.pdf
+                    && pdf.path == path
+                {
+                    match drawn {
+                        Ok((pages, index, paper, Some(picture))) => {
+                            // Asked for a page past the end, it draws the last.
+                            if pdf.page == page {
+                                pdf.page = index;
+                            }
+                            pdf.pages = pages;
+                            pdf.paper = paper;
+                            pdf.shown = Some(index);
+                            this.old_pictures.extend(pdf.picture.replace(picture));
+                        }
+                        Ok(_) => pdf.failed = Some(pdf::UNREADABLE),
+                        Err(why) => pdf.failed = Some(why),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Goes `by` pages forward in the PDF on show, or back. Before the first
+    /// page is drawn the length is not known, and drawing settles it.
+    pub fn turn_page(&mut self, by: i32) {
+        if let Some(pdf) = &mut self.pdf {
+            let last = pdf.pages.checked_sub(1).unwrap_or(u32::MAX);
+            pdf.page = pdf.page.saturating_add_signed(by).min(last);
         }
     }
 
@@ -2569,6 +2679,8 @@ impl Estiba {
             "+" | "=" if self.media.is_some() => {
                 self.set_volume(self.volume + VOLUME_STEP, true, cx);
             }
+            "," if self.pdf.is_some() => self.turn_page(-1),
+            "." if self.pdf.is_some() => self.turn_page(1),
             "s" if shift => self.set_sort(self.sort, cx),
             "s" => {
                 let position = SortKey::ALL
@@ -2901,7 +3013,12 @@ fn is_previewable_image(name: &str) -> bool {
     )
 }
 
-fn read_text_preview(path: &Path) -> Option<Preview> {
+fn has_extension(name: &str, wanted: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
+}
+
+fn read_text_preview(path: &Path, name: &str) -> Option<Preview> {
     use std::io::Read;
     let mut buffer = Vec::with_capacity(TEXT_PREVIEW_BYTES);
     fs::File::open(path)
@@ -2921,8 +3038,12 @@ fn read_text_preview(path: &Path) -> Option<Preview> {
         .collect();
     let truncated = cut || lines.len() > TEXT_PREVIEW_LINES;
     lines.truncate(TEXT_PREVIEW_LINES);
+    let language = syntax::language(name);
+    let spans = language.map_or_else(Vec::new, |language| language.highlight(&lines));
     Some(Preview::Text {
         lines: Rc::new(lines),
+        spans: Rc::new(spans),
+        language: language.map(|language| language.name),
         truncated,
     })
 }

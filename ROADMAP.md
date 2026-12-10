@@ -44,11 +44,11 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Images (png, jpeg, gif, webp, bmp, tiff, ico, svg)
 - [x] Text and code
 - [x] Folder summary: contents, size, split by file type, largest children
-- [ ] Syntax highlighting
+- [x] Syntax highlighting
 - [ ] More image formats (avif, heic, raw)
 - [x] Audio with waveform and tags
 - [x] Video with scrubbing
-- [ ] PDF
+- [x] PDF
 - [ ] Hex view for anything else
 - [ ] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)

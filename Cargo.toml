@@ -23,6 +23,8 @@ smallvec = "1.16.6"
 trash = "5.4.0"
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
 windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",

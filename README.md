@@ -24,7 +24,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 ## What you get
 
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too.
-- **Previews.** Images and text show next to the list. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
+- **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture.
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
@@ -34,7 +34,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
-Estiba is early. PDF previews are not there yet. Neither are copy and paste with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
+Estiba is early. Copy and paste with other apps is not there yet. Neither are archives opened as folders, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
@@ -77,7 +77,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `S` `Shift+S`                | Next sort order, reverse it          |
 | `Shift+F10`                  | Menu for the item under the cursor   |
 | `P`                          | Play or pause the music or video     |
-| `,` `.`                      | Back, forward 10 seconds             |
+| `,` `.`                      | Back, forward: 10 seconds or one page |
 | `-` `+`                      | Volume                               |
 | `M`                          | Mark or unmark for deletion          |
 | `Delete`                     | Move to the Recycle Bin              |
