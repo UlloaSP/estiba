@@ -23,7 +23,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 
 ## What you get
 
-- **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too.
+- **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too. When another program adds, changes or removes a file, the folder shows it by itself.
 - **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
