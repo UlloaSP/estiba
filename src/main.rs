@@ -8,6 +8,7 @@ mod cleanup;
 mod disk;
 mod export;
 mod files;
+mod listing;
 mod media;
 mod ops;
 mod picture;
