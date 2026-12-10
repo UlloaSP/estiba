@@ -29,6 +29,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
+- **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
 - **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 

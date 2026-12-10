@@ -24,6 +24,7 @@ impl Render for Estiba {
         let narrow = width < 1200.;
         let short = f32::from(window.viewport_size().height) < 720.;
         self.sync_disk(cx);
+        self.sync_cleanup(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(narrow, short, cx).into_any_element(),
@@ -1147,129 +1148,6 @@ impl Estiba {
                             ),
                     ),
             )
-    }
-
-    fn render_confirm(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(confirm) = &self.confirm else {
-            return div().into_any_element();
-        };
-        let count = confirm.paths.len();
-        let title = if count == 1 {
-            "Delete 1 item permanently?".to_string()
-        } else {
-            format!("Delete {count} items permanently?")
-        };
-        let delete_label = if confirm.total > 0 {
-            format!("Delete {} permanently", format_size(confirm.total))
-        } else {
-            "Delete permanently".to_string()
-        };
-        let paths = confirm.paths.iter().take(5).map(|path| {
-            clipped(path.display().to_string())
-                .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(c(TEXT_2))
-        });
-
-        div()
-            .id("scrim")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(scrim())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .id("confirm")
-                    .occlude()
-                    .w(px(520.))
-                    .p(px(20.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .rounded(px(6.))
-                    .bg(c(DECK))
-                    .border_1()
-                    .border_color(c(DANGER))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .line_height(px(22.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(TEXT_2))
-                            .child("These files skip the Recycle Bin and cannot be restored."),
-                    )
-                    .child(
-                        div()
-                            .p(px(10.))
-                            .flex()
-                            .flex_col()
-                            .rounded(px(4.))
-                            .bg(c(CHROME))
-                            .children(paths)
-                            .when(count > 5, |list| {
-                                list.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(c(TEXT_3))
-                                        .child(format!("and {} more", count - 5)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                button(
-                                    "confirm-cancel",
-                                    "Cancel",
-                                    ButtonKind::Plain,
-                                    !confirm.on_delete_button,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _: &ClickEvent, _, cx| {
-                                        this.confirm = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                button(
-                                    "confirm-delete",
-                                    delete_label,
-                                    ButtonKind::DangerFill,
-                                    confirm.on_delete_button,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _: &ClickEvent, _, cx| {
-                                        if let Some(confirm) = this.confirm.take() {
-                                            this.delete(confirm.paths, true, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 }
 

@@ -3,6 +3,8 @@
 
 mod app;
 mod assets;
+mod caution;
+mod cleanup;
 mod disk;
 mod export;
 mod files;
