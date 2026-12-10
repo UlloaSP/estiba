@@ -20,7 +20,7 @@ use crate::{
     caution::Caution,
     cleanup::Cleanup,
     deleted,
-    disk::DiskView,
+    disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
     scan::{self, Progress, Scan},
@@ -2782,8 +2782,23 @@ impl Estiba {
                 };
                 let free = this.space_under(&root).map_or(0, |(free, _)| free);
                 forget(&mut scan, &scanning.gone);
-                if scanning.before.is_some() {
+                // The scan this one replaces is what it is compared with,
+                // unless the user is already comparing with another. A scan
+                // too short for a first look replaces the one still on show.
+                let replaced = match &scanning.before {
+                    Some(before) => before.scan.clone(),
+                    None => this.scan.clone(),
+                }
+                .filter(|before| disk::same_place(&before.root, &scan.root));
+                let again = replaced.is_some();
+                if let Some(before) = replaced
+                    && !this.disk.comparing
+                {
+                    this.disk.earlier = Some(before);
+                }
+                if scanning.before.is_some() || again {
                     this.scan_free = free;
+                    this.disk.opened_from = None;
                     this.replace_scan(scan);
                     this.refresh_sizes();
                 } else {
@@ -2889,6 +2904,13 @@ impl Estiba {
         self.scan = scan;
         self.disk.opened_from = opened_from;
         self.disk.filtered = None;
+        let earlier = self.disk.earlier.as_ref().map(|earlier| &earlier.root);
+        let same = self.scan.as_ref().map(|scan| &scan.root).zip(earlier);
+        if !same.is_some_and(|(now, then)| disk::same_place(now, then)) {
+            self.disk.earlier = None;
+            self.disk.comparing = false;
+        }
+        self.forget_changes();
         self.scan_generation += 1;
         self.expanded = HashSet::from([scan::ROOT]);
         self.disk_cursor = 0;
@@ -2915,14 +2937,29 @@ impl Estiba {
         let Some(scan) = self.shown_scan() else {
             return;
         };
+        // While two scans are compared, what grew the most comes first.
+        let changes = self.changes();
+        let mut rows = Vec::new();
         let mut pending = vec![(scan::ROOT, 0u16)];
         while let Some((node, depth)) = pending.pop() {
-            self.rows.push((node, depth));
-            if self.expanded.contains(&node) {
-                let children = &scan.node(node).children;
-                pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+            rows.push((node, depth));
+            if !self.expanded.contains(&node) {
+                continue;
             }
+            let children = &scan.node(node).children;
+            let Some(changes) = changes else {
+                pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+                continue;
+            };
+            // Reversed first, so that what changed the same stays by size.
+            let mut children: Vec<u32> = children.iter().rev().copied().collect();
+            children.sort_by_cached_key(|&child| {
+                let was = changes.get(child as usize).copied().flatten();
+                disk::growth(scan.node(child).size, was)
+            });
+            pending.extend(children.into_iter().map(|child| (child, depth + 1)));
         }
+        self.rows = rows;
         self.disk_cursor = selected
             .and_then(|node| self.rows.iter().position(|&(row, _)| row == node))
             .unwrap_or(0)

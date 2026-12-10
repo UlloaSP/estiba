@@ -78,11 +78,11 @@ Everything WizTree does:
 - [x] Every file in one list sorted by size, not only the largest few
 - [x] Scan several drives into one map
 - [x] Treemap saved as an image
+- [x] Compare two scans to see what grew
 
 And what it does not:
 
 - [ ] Live updates from the change journal, so a scan never goes stale
-- [ ] Compare two scans to see what grew
 - [ ] Duplicate finder
 
 ## Clearing out
