@@ -19,6 +19,7 @@ use gpui::{
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
+    deleted,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
     media, ops, pdf,
@@ -1473,14 +1474,18 @@ impl Estiba {
         cx.spawn(async move |this, cx| {
             let (failures, gone) = cx
                 .background_spawn(async move {
+                    let mut before: Vec<deleted::Item> =
+                        paths.iter().map(|path| deleted::measure(path)).collect();
                     let failures = delete_paths(&paths, permanently);
-                    let gone: Vec<PathBuf> =
-                        paths.into_iter().filter(|path| !path.exists()).collect();
-                    (failures, gone)
+                    before.retain(|item| !item.path.exists());
+                    (failures, before)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let logged = gone.clone();
+                let gone: Vec<PathBuf> = gone.into_iter().map(|item| item.path).collect();
                 this.finish_delete(&gone, failures, permanently);
+                this.log_deletion(started, permanently, logged, cx);
                 if !permanently && !gone.is_empty() {
                     this.undo.push(Undo::Recycle {
                         paths: gone,
@@ -1998,10 +2003,17 @@ impl Estiba {
             return;
         };
         self.release_media();
+        let recycled_at = match &step {
+            Undo::Recycle { at, .. } => Some(*at),
+            _ => None,
+        };
         cx.spawn(async move |this, cx| {
             let (change, notice) = cx.background_spawn(async move { undo_step(step) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.notice = Some(notice.into());
+                if let Some(at) = recycled_at {
+                    this.unlog_restored(at, change.appeared.clone(), cx);
+                }
                 this.files_changed(change, cx);
                 cx.notify();
             });
