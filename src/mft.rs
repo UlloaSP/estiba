@@ -121,6 +121,12 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
+/// The letters of a name as NTFS stores them.
+fn utf16(bytes: &[u8]) -> impl Iterator<Item = u16> {
+    let (units, _) = bytes.as_chunks::<2>();
+    units.iter().map(|&unit| u16::from_le_bytes(unit))
+}
+
 /// The sizes everything else on the drive is counted in.
 #[derive(Debug, PartialEq)]
 struct Geometry {
@@ -247,10 +253,7 @@ impl<'a> Attribute<'a> {
         let Some(stored) = self.bytes.get(at..at + usize::from(units) * 2) else {
             return false;
         };
-        let stored = stored
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
-        stored.eq(name.encode_utf16())
+        utf16(stored).eq(name.encode_utf16())
     }
 
     /// What it holds, when that is kept inside the record.
@@ -368,10 +371,7 @@ fn read_record(record: &[u8], number: u64) -> Option<Seen> {
                     continue;
                 };
                 if kind != DOS_NAME {
-                    let name: Vec<u16> = name
-                        .chunks_exact(2)
-                        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-                        .collect();
+                    let name: Vec<u16> = utf16(name).collect();
                     seen.names.push((folder, String::from_utf16_lossy(&name)));
                 }
             }
@@ -1123,14 +1123,16 @@ impl Pipe {
             Err(error) if error.code() == ERROR_IO_PENDING.to_hresult() => true,
             Err(error) => return Err(error.into()),
         };
-        while pending {
+        let woke = loop {
+            if !pending {
+                break WAIT_OBJECT_0;
+            }
             let woke = unsafe { WaitForMultipleObjects(&[self.done.0, reader.0], false, 200) };
-            if woke == WAIT_OBJECT_0 {
-                break;
+            if woke != WAIT_TIMEOUT || cancel.load(Ordering::Relaxed) {
+                break woke;
             }
-            if woke == WAIT_TIMEOUT && !cancel.load(Ordering::Relaxed) {
-                continue;
-            }
+        };
+        if woke != WAIT_OBJECT_0 {
             // Windows writes to `waiting` until the wait is called off.
             let mut moved = 0;
             unsafe {
