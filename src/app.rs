@@ -22,7 +22,7 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    media, ops, pdf,
+    instance, media, ops, pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -267,6 +267,16 @@ impl Tab {
 
     /// What the cursor is on, or was on when the folder was last read: a
     /// tab that has not come to the front yet has read nothing.
+    /// Whether this is the folder the pane with the keys is in. Windows does
+    /// not tell `d:\photos` from `D:\Photos`.
+    pub fn shows(&self, folder: &Path) -> bool {
+        self.dir == folder
+            || self
+                .dir
+                .as_os_str()
+                .eq_ignore_ascii_case(folder.as_os_str())
+    }
+
     pub fn cursor_path(&self) -> Option<PathBuf> {
         self.current()
             .map(|entry| entry.path.clone())
@@ -710,6 +720,19 @@ const UPDATE_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Tells a restarted Estiba to pick up the session its predecessor saved.
 const RESTORE_FLAG: &str = "--restore-session";
 
+/// What Estiba was started with: whether it takes the place of a copy that
+/// restarted itself, and the folder to open.
+pub fn started_with() -> (bool, Option<PathBuf>) {
+    let argument = std::env::args_os().nth(1);
+    let restarted = argument.as_ref().is_some_and(|flag| flag == RESTORE_FLAG);
+    // A copy that is already running does not share this one's folder, so a
+    // relative path is settled here.
+    let asked = argument
+        .and_then(|path| std::path::absolute(path).ok())
+        .filter(|path| path.is_dir());
+    (restarted, asked)
+}
+
 #[derive(Default)]
 pub struct TileCache {
     pub key: (u32, u32, u64),
@@ -802,13 +825,11 @@ const TEXT_PREVIEW_LINES: usize = 400;
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let argument = std::env::args_os().nth(1);
-        let restarted = argument.as_ref().is_some_and(|flag| flag == RESTORE_FLAG);
+        let (restarted, asked) = started_with();
         let mut session = Session::load();
         if !restarted {
             session.marks.clear();
         }
-        let asked = argument.map(PathBuf::from).filter(|path| path.is_dir());
         let (mut tabs, active) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
         let settings = Settings::load();
@@ -941,10 +962,7 @@ impl Estiba {
             tabs.push(tab);
         }
         if let Some(asked) = asked {
-            let same = |tab: &Tab| {
-                tab.dir.as_os_str().eq_ignore_ascii_case(asked.as_os_str()) || tab.dir == asked
-            };
-            match tabs.iter().position(same) {
+            match tabs.iter().position(|tab| tab.shows(&asked)) {
                 Some(open) => active = open,
                 None => {
                     active = tabs.len();
@@ -2041,6 +2059,51 @@ impl Estiba {
             self.active = index;
             self.reload_tab(None);
         }
+    }
+
+    /// Does what the copies of Estiba started after this one were asked to
+    /// do. They have left: this one comes to the front in their place.
+    pub fn hear_other_copies(
+        &mut self,
+        others: instance::Listener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let asked = others.next().await;
+                let heard = this.update_in(cx, |this, window, cx| {
+                    this.open_from_elsewhere(asked);
+                    window.activate_window();
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A folder opens in a tab in front: its own if it has one, a new one at
+    /// the end if not. A question about a deletion does not stay up over a
+    /// folder it was not asked in.
+    fn open_from_elsewhere(&mut self, folder: Option<PathBuf>) {
+        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+            return;
+        };
+        self.confirm = None;
+        self.menu = None;
+        self.mode = Mode::Browse;
+        self.input = None;
+        let open = self.tabs.iter().position(|tab| tab.shows(&folder));
+        let index = open.unwrap_or_else(|| {
+            let mut tab = Tab::new(folder);
+            tab.layout = self.tab().layout;
+            self.tabs.push(tab);
+            self.tabs.len() - 1
+        });
+        self.select_tab(index);
     }
 
     /// The pane on one side when the tab shows two, and whether it has the
