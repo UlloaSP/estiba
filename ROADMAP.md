@@ -94,7 +94,7 @@ And what it does not:
 - [x] Warnings for system and in-use files
 - [x] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
 - [x] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
-- [ ] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
+- [x] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
 - [ ] A log of what was deleted and how much it freed
 
 ## The app itself

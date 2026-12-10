@@ -1,19 +1,22 @@
 //! Clearing out beyond the list of marks: the warnings an item carries, the
-//! look at the disk that finds them before anything is deleted, and the
-//! suggestions a scan gives.
+//! look at the disk that finds them before anything is deleted, the
+//! suggestions a scan gives, and what Windows itself is holding.
 
 use std::{
     collections::{HashMap, HashSet},
+    env,
     path::{Path, PathBuf},
+    process::Command,
     time::SystemTime,
 };
 
-use gpui::{AppContext as _, Context, ScrollStrategy, UniformListScrollHandle};
+use gpui::{AppContext as _, ClipboardItem, Context, ScrollStrategy, UniformListScrollHandle};
 
 use crate::{
     app::{Checked, Confirm, Estiba, Mark, Mode},
     caution::{self, Caution},
     files,
+    held::{self, Held},
     suggest::{self, Kind, Suggestion},
 };
 
@@ -195,17 +198,30 @@ pub enum Page {
     #[default]
     Marked,
     Suggestions,
+    Windows,
 }
 
 impl Page {
-    pub const ALL: [Page; 2] = [Page::Marked, Page::Suggestions];
+    pub const ALL: [Page; 3] = [Page::Marked, Page::Suggestions, Page::Windows];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Marked => "Marked",
             Page::Suggestions => "Suggestions",
+            Page::Windows => "Held by Windows",
         }
     }
+}
+
+/// What Windows is holding, as the page shows it.
+#[derive(Default)]
+pub struct HeldList {
+    pub items: Vec<Held>,
+    pub cursor: usize,
+    /// True until every folder is added up.
+    pub looking: bool,
+    /// Which look is the current one. Older ones are dropped.
+    run: u64,
 }
 
 /// The suggestions of one kind, largest first.
@@ -242,6 +258,7 @@ pub struct Cleanup {
     /// The scan and the generation the suggestions were last matched to.
     scan_stamp: Option<SystemTime>,
     seen_generation: u64,
+    pub held: HeldList,
 }
 
 impl Estiba {
@@ -424,9 +441,153 @@ impl Estiba {
             .scroll_to_item(self.cleanup.cursor, ScrollStrategy::Top);
     }
 
-    pub fn set_page(&mut self, page: Page) {
+    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.cleanup.page = page;
         self.input = None;
+        if page == Page::Windows && !self.cleanup.held.looking {
+            self.look_at_held(cx);
+        }
+    }
+
+    /// Finds what Windows is holding, then adds up its folders one by one.
+    /// The sizes of an earlier look stay on show until the new ones come.
+    pub fn look_at_held(&mut self, cx: &mut Context<Self>) {
+        self.cleanup.held.run += 1;
+        self.cleanup.held.looking = true;
+        let run = self.cleanup.held.run;
+        let drives: Vec<PathBuf> = self
+            .drives
+            .iter()
+            .filter(|drive| !drive.removable)
+            .map(|drive| drive.root.clone())
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let windows = env::var_os("SystemRoot").map(PathBuf::from);
+                    held::find(&drives, windows.as_deref())
+                })
+                .await;
+            let folders: Vec<PathBuf> = found
+                .iter()
+                .filter(|item| item.size == held::Size::Measuring)
+                .map(|item| item.path.clone())
+                .collect();
+            let mut current = this
+                .update(cx, |this, cx| {
+                    let list = &mut this.cleanup.held;
+                    if list.run != run {
+                        return false;
+                    }
+                    let before = std::mem::take(&mut list.items);
+                    list.items = found;
+                    for item in &mut list.items {
+                        if item.size == held::Size::Measuring
+                            && let Some(earlier) = before.iter().find(|old| old.path == item.path)
+                        {
+                            item.size = earlier.size;
+                        }
+                    }
+                    list.cursor = list.cursor.min(list.items.len().saturating_sub(1));
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            for folder in folders {
+                if !current {
+                    return;
+                }
+                let target = folder.clone();
+                let size = cx
+                    .background_spawn(async move { held::measure(&target) })
+                    .await;
+                current = this
+                    .update(cx, |this, cx| {
+                        let list = &mut this.cleanup.held;
+                        if list.run != run {
+                            return false;
+                        }
+                        if let Some(item) = list.items.iter_mut().find(|item| item.path == folder) {
+                            item.size = size;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.cleanup.held.run == run {
+                    this.cleanup.held.looking = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Does what the button of a row says. None of them deletes: each one
+    /// opens the place where Windows gives the space back, or copies the
+    /// command that does.
+    pub fn run_held_action(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.cleanup.held.items.get(index) else {
+            return;
+        };
+        self.cleanup.held.cursor = index;
+        match item.kind.action() {
+            held::Action::Copy(command) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
+                self.notice = Some(
+                    format!("Copied {command}. Paste it in a terminal opened as administrator.")
+                        .into(),
+                );
+            }
+            held::Action::Open(page) => cx.open_url(page),
+            held::Action::Run(program) => {
+                cx.spawn(async move |this, cx| {
+                    let started = cx
+                        .background_spawn(async move {
+                            let folder = env::var_os("SystemRoot").map(PathBuf::from)?;
+                            Command::new(folder.join("System32").join(program))
+                                .spawn()
+                                .ok()
+                        })
+                        .await;
+                    if started.is_none() {
+                        let _ = this.update(cx, |this, cx| {
+                            this.notice = Some(format!("Could not open {program}.").into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn held_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        let last = self.cleanup.held.items.len().saturating_sub(1);
+        let cursor = self.cleanup.held.cursor;
+        match key {
+            "escape" => self.set_mode(Mode::Browse),
+            "down" | "j" => self.cleanup.held.cursor = (cursor + 1).min(last),
+            "up" | "k" => self.cleanup.held.cursor = cursor.saturating_sub(1),
+            "g" if shift => self.cleanup.held.cursor = last,
+            "end" => self.cleanup.held.cursor = last,
+            "home" | "g" => self.cleanup.held.cursor = 0,
+            "enter" => self.run_held_action(cursor, cx),
+            "f5" => self.look_at_held(cx),
+            _ => {}
+        }
+    }
+
+    /// How much of what Windows holds could be added up.
+    pub fn held_total(&self) -> u64 {
+        self.cleanup
+            .held
+            .items
+            .iter()
+            .map(|item| item.size.known())
+            .sum()
     }
 
     /// How many items of a group are on the deletion list.
@@ -544,13 +705,17 @@ impl Estiba {
                 .position(|&page| page == self.cleanup.page)
                 .unwrap_or(0);
             let next = if shift { at + pages.len() - 1 } else { at + 1 } % pages.len();
-            self.set_page(pages[next]);
+            self.set_page(pages[next], cx);
             return true;
         }
         match self.cleanup.page {
             Page::Marked => false,
             Page::Suggestions => {
                 self.suggestions_key(key, shift, cx);
+                true
+            }
+            Page::Windows => {
+                self.held_key(key, shift, cx);
                 true
             }
         }
@@ -626,8 +791,29 @@ impl Estiba {
                 ("M", "Add to the list"),
                 ("A", "Add the group"),
                 ("Enter", "Show in browse"),
-                ("Tab", "Marked"),
+                ("Tab", "Held by Windows"),
             ],
+            Page::Windows => {
+                let held = &self.cleanup.held;
+                match held.items.get(held.cursor).map(|item| item.kind.action()) {
+                    Some(held::Action::Copy(_)) => &[
+                        ("Enter", "Copy the command"),
+                        ("F5", "Look again"),
+                        ("Tab", "Marked"),
+                    ],
+                    Some(held::Action::Open(_)) => &[
+                        ("Enter", "Open Storage settings"),
+                        ("F5", "Look again"),
+                        ("Tab", "Marked"),
+                    ],
+                    Some(held::Action::Run(_)) => &[
+                        ("Enter", "Open the setting"),
+                        ("F5", "Look again"),
+                        ("Tab", "Marked"),
+                    ],
+                    None => &[("F5", "Look again"), ("Tab", "Marked")],
+                }
+            }
         }
     }
 
@@ -641,6 +827,22 @@ impl Estiba {
                     "{}, {}",
                     files::plural(count as u64, "suggestion", "suggestions"),
                     files::format_size(size)
+                )
+            }
+            Page::Windows => {
+                let held = &self.cleanup.held;
+                if held.items.is_empty() {
+                    return String::new();
+                }
+                format!(
+                    "{}, {}{}",
+                    files::plural(held.items.len() as u64, "item", "items"),
+                    files::format_size(self.held_total()),
+                    if held.looking {
+                        ", still measuring"
+                    } else {
+                        ""
+                    }
                 )
             }
         }
