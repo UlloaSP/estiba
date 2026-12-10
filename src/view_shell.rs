@@ -75,6 +75,9 @@ impl Render for Estiba {
             .when(self.clash.is_some(), |root| {
                 root.child(self.render_clash(cx))
             })
+            .when(self.bulk.is_some(), |root| {
+                root.child(self.render_bulk_rename(cx))
+            })
     }
 }
 
@@ -674,7 +677,7 @@ impl Estiba {
                 ("Esc", "Select nothing"),
                 ("M", "Mark for deletion"),
                 ("Ctrl+C", "Copy"),
-                ("/", "Filter"),
+                ("F2", "Rename"),
             ],
             Mode::Browse if tab.layout == Layout::Grid => &[
                 ("Enter", "Open"),

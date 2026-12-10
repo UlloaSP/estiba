@@ -130,6 +130,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
+- **Renaming several** is a dialog, opened by F2 or the menu with more than one entry selected: 560px, "Rename 13 items", then two fields in Mono on `hold`, 30px, the one with the keys bordered `bone`. "Find" is the text to replace; left empty, the second field is the whole new name and its label reads "New name" instead of "Replace with". A file keeps its extension when the whole name is written. `*` stands for the name as it is and a run of `#` for the place in the list. Under a one-line reminder of those two, the names in Mono 12px on `chrome`: old in `text-2`, an arrow, new in `text`, or `text-3` when it does not change. Eight show, then "and 5 more". A name that cannot be given is `danger` and goes to the top, the line beside the buttons says why, and Rename is at 45% until none is left. Tab changes field, Enter renames, Esc or a click outside closes.
 - **Selecting with the mouse**: a click takes the cursor and lets the selection go. Shift+click selects from the last click to this one. Ctrl+click adds one entry or takes it out. A drag over the list draws a box, `select` at 40% with a 1px `select-2` border, and selects every row or thumbnail it touches; with Ctrl held it adds to what was selected. Past the top or the bottom the list scrolls under it. A click on empty space lets the selection go.
 - **A cut item** stays in its row at 45% opacity until it is pasted, whether it was cut here or in another program. Copy, cut and paste go through the Windows clipboard, so they work to and from Explorer.
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB", a pause button and a ×. Esc stops it. It is never a dialog. A paused one reads "Paused: 1.2 GB of 2.8 GB", its meter turns `text-3` and the button becomes play. With more than one, the text ends in "2 more in the list."
@@ -256,7 +257,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Enter | — | Show item in browse | Move to Recycle Bin |
 | / | Filter this folder as you type | Filter tree | Filter list |
 | Ctrl+L, Alt+D | Edit path | Edit path | — |
-| F2 | Rename | — | — |
+| F2 | Rename the cursor entry in its row, or everything selected in a dialog | — | — |
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
 | Alt+← / Alt+→ | Back, forward | | |
