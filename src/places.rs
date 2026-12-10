@@ -1,5 +1,5 @@
 //! The folders the user has been in, each with how often and when, the
-//! latest first. Without GPUI.
+//! latest first, and which of them answer a few typed letters. Without GPUI.
 
 use std::{
     path::{Path, PathBuf},
@@ -8,8 +8,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-/// How many folders are remembered. The one left alone longest goes first.
+/// How many folders are remembered. Past that, the one that weighs least
+/// is let go.
 const KEPT: usize = 500;
+
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
+const WEEK: u64 = 7 * DAY;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Visit {
@@ -18,6 +23,62 @@ pub struct Visit {
     pub visits: u32,
     /// When the last time was, in seconds since 1970.
     pub last: u64,
+}
+
+impl Visit {
+    /// How much the folder is used: every visit counts, and for more the
+    /// more recent the last one is. This is how zoxide weighs a folder.
+    pub fn weight(&self, now: u64) -> f32 {
+        let age = now.saturating_sub(self.last);
+        let recency = match age {
+            _ if age < HOUR => 4.,
+            _ if age < DAY => 2.,
+            _ if age < WEEK => 0.5,
+            _ => 0.25,
+        };
+        self.visits as f32 * recency
+    }
+}
+
+/// How well a folder answers the words that were typed, in small letters,
+/// or `None` when it does not. The last word has to be in the folder's own
+/// name, or in the name it goes by in the rail, and the ones before it in
+/// the path of the folder it is in, in the order typed. A name that is the word counts for most, then one
+/// that starts with it, then one with a word that does.
+pub fn answers(words: &[String], path: &Path, label: &str) -> Option<f32> {
+    let (last, before) = words.split_last()?;
+    let name = name_of(path).to_lowercase();
+    let label = label.to_lowercase();
+    let fit = |name: &str| -> Option<f32> {
+        let at = name.find(last.as_str())?;
+        Some(if name == last {
+            4.
+        } else if at == 0 {
+            3.
+        } else if name[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| !before.is_alphanumeric())
+        {
+            2.
+        } else {
+            1.
+        })
+    };
+    let fit = match (fit(&name), fit(&label)) {
+        (Some(a), Some(b)) => a.max(b),
+        (a, b) => a.or(b)?,
+    };
+    let way = path
+        .parent()
+        .map(|parent| parent.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut rest = way.as_str();
+    for word in before {
+        let at = rest.find(word.as_str())?;
+        rest = &rest[at + word.len()..];
+    }
+    Some(fit)
 }
 
 /// The folders the user stopped in, the latest first.
@@ -87,7 +148,19 @@ impl Visited {
                 last: at,
             },
         );
-        self.folders.truncate(KEPT);
+        if self.folders.len() > KEPT {
+            let lightest = self
+                .folders
+                .iter()
+                .enumerate()
+                .skip(1)
+                .rev()
+                .min_by(|(_, a), (_, b)| a.weight(at).total_cmp(&b.weight(at)))
+                .map(|(index, _)| index);
+            if let Some(lightest) = lightest {
+                self.folders.remove(lightest);
+            }
+        }
     }
 
     /// Returns whether it was there.
@@ -139,17 +212,70 @@ mod tests {
     }
 
     #[test]
-    fn only_so_many_folders_are_kept() {
+    fn past_the_limit_the_folder_that_weighs_least_goes() {
         let mut visited = Visited::default();
+        // An old folder that was visited often outweighs newer ones seen once.
+        for _ in 0..40 {
+            visited.record(Path::new(r"C:\often"), 0);
+        }
         for index in 0..KEPT + 20 {
-            visited.record(&PathBuf::from(format!(r"C:\{index}")), index as u64);
+            visited.record(
+                &PathBuf::from(format!(r"C:\{index}")),
+                2 * WEEK + index as u64,
+            );
         }
         assert_eq!(visited.folders.len(), KEPT);
         assert_eq!(
             visited.folders[0].path,
             PathBuf::from(format!(r"C:\{}", KEPT + 19))
         );
-        assert_eq!(visited.folders[KEPT - 1].path, PathBuf::from(r"C:\20"));
+        let kept = |name: &str| {
+            visited
+                .folders
+                .iter()
+                .any(|visit| visit.path == Path::new(name))
+        };
+        assert!(kept(r"C:\often"));
+        assert!(!kept(r"C:\0") && !kept(r"C:\20") && kept(r"C:\21"));
+    }
+
+    #[test]
+    fn a_folder_weighs_more_the_more_and_the_later_it_was_visited() {
+        let visit = |visits, last| Visit {
+            path: PathBuf::new(),
+            visits,
+            last,
+        };
+        let now = 10 * WEEK;
+        assert_eq!(visit(3, now - 60).weight(now), 12.);
+        assert_eq!(visit(3, now - 2 * HOUR).weight(now), 6.);
+        assert_eq!(visit(3, now - 2 * DAY).weight(now), 1.5);
+        assert_eq!(visit(3, now - 2 * WEEK).weight(now), 0.75);
+        // A clock that went back does not make a visit old.
+        assert_eq!(visit(1, now + 60).weight(now), 4.);
+    }
+
+    #[test]
+    fn typed_words_find_a_folder_by_its_name_and_what_it_is_in() {
+        let words = |text: &str| -> Vec<String> {
+            text.split_whitespace().map(str::to_lowercase).collect()
+        };
+        let path = Path::new(r"D:\Work\estiba\design-notes");
+        let fit = |text: &str| answers(&words(text), path, "design-notes");
+        assert_eq!(fit("design-notes"), Some(4.));
+        assert_eq!(fit("DES"), Some(3.));
+        assert_eq!(fit("notes"), Some(2.));
+        assert_eq!(fit("sign"), Some(1.));
+        // The last word is for the name, the ones before for the way there.
+        assert_eq!(fit("estiba"), None);
+        assert_eq!(fit("work est des"), Some(3.));
+        assert_eq!(fit("est work des"), None);
+        assert_eq!(fit("des notes"), None);
+        assert_eq!(fit(""), None);
+        // A bookmark answers to the name the rail gives it.
+        let home = Path::new(r"C:\Users\someone");
+        assert_eq!(answers(&words("home"), home, "Home"), Some(4.));
+        assert_eq!(answers(&words("some"), home, "Home"), Some(3.));
     }
 
     #[test]

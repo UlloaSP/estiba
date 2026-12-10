@@ -1,5 +1,6 @@
 //! The user's own bookmarks, the count of where they stop, and the list of
-//! folders to go to: the recent ones and the bookmarks.
+//! folders to go to: the recent ones and the bookmarks, or the ones that
+//! answer what is typed.
 
 use std::{
     path::{Path, PathBuf},
@@ -18,7 +19,8 @@ use crate::{
 /// they only pass through on the way down a drive do not.
 const STAY: Duration = Duration::from_millis(1500);
 
-/// How many recent folders the rail shows, and how many the list does.
+/// How many recent folders the rail shows, and how many folders the list
+/// does: the recent ones, or the ones that answer what is typed.
 pub const RECENT_IN_RAIL: usize = 5;
 const RECENT_IN_LIST: usize = 50;
 
@@ -52,6 +54,8 @@ pub struct Place {
 
 /// The list of folders to go to, open over the window.
 pub struct PlaceList {
+    /// What was typed to narrow the list. The caret stays at its end.
+    pub query: String,
     pub places: Vec<Place>,
     pub cursor: usize,
     pub scroll: UniformListScrollHandle,
@@ -169,41 +173,90 @@ impl Estiba {
             .filter(|path| !self.is_bookmarked(path) && !self.is_fixed_bookmark(path))
     }
 
-    /// The recent folders, then the bookmarks in the order of the rail. The
-    /// open folder is not among the recent ones: nobody goes to where they
-    /// already are.
-    fn places_to_go(&self) -> Vec<Place> {
-        let here = &self.tab().dir;
-        let recent = self
-            .recent_folders()
-            .filter(|path| !places::same(path, here))
-            .take(RECENT_IN_LIST)
-            .map(|path| Place {
-                path: path.clone(),
-                label: places::name_of(path),
-                icon: "icons/clock.svg",
-                kind: PlaceKind::Recent,
-            });
-        let fixed = self.bookmarks.iter().map(|bookmark| Place {
+    fn fixed_places(&self) -> impl Iterator<Item = Place> {
+        self.bookmarks.iter().map(|bookmark| Place {
             path: bookmark.path.clone(),
             label: bookmark.label.to_string(),
             icon: bookmark.icon,
             kind: PlaceKind::Fixed,
-        });
-        let own = self.places.own.iter().map(|path| Place {
+        })
+    }
+
+    fn own_places(&self) -> impl Iterator<Item = Place> {
+        self.places.own.iter().map(|path| Place {
             path: path.clone(),
             label: places::name_of(path),
             icon: "icons/star.svg",
             kind: PlaceKind::Own,
+        })
+    }
+
+    /// With nothing typed, the recent folders, then the bookmarks in the
+    /// order of the rail. With something typed, every folder the user has
+    /// been in and every bookmark that answers it, the best first. The open
+    /// folder is left out: nobody goes to where they already are.
+    fn places_to_go(&self, query: &str) -> Vec<Place> {
+        let here = &self.tab().dir;
+        let recent = |path: &PathBuf| Place {
+            path: path.clone(),
+            label: places::name_of(path),
+            icon: "icons/clock.svg",
+            kind: PlaceKind::Recent,
+        };
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return self
+                .recent_folders()
+                .filter(|path| !places::same(path, here))
+                .take(RECENT_IN_LIST)
+                .map(recent)
+                .chain(self.fixed_places())
+                .chain(self.own_places())
+                .collect();
+        }
+
+        // A folder is as good as it fits what was typed, times how much
+        // it is used. A bookmark counts as used even when it never was.
+        let now = places::now();
+        let visited = &self.places.visited.folders;
+        let bookmarks = self.fixed_places().chain(self.own_places()).map(|place| {
+            let weight = visited
+                .iter()
+                .find(|visit| places::same(&visit.path, &place.path))
+                .map_or(0., |visit| visit.weight(now));
+            (place, weight + 1.)
         });
-        recent.chain(fixed).chain(own).collect()
+        let rest = visited
+            .iter()
+            .filter(|visit| {
+                !self.is_bookmarked(&visit.path) && !self.is_fixed_bookmark(&visit.path)
+            })
+            .map(|visit| (recent(&visit.path), visit.weight(now)));
+        let mut found: Vec<(f32, Place)> = bookmarks
+            .chain(rest)
+            .filter(|(place, _)| !places::same(&place.path, here))
+            .filter_map(|(place, weight)| {
+                let fit = places::answers(&words, &place.path, &place.label)?;
+                Some((fit * weight, place))
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.label.to_lowercase().cmp(&b.1.label.to_lowercase()))
+        });
+        found
+            .into_iter()
+            .take(RECENT_IN_LIST)
+            .map(|(_, place)| place)
+            .collect()
     }
 
     pub fn toggle_places(&mut self) {
         self.places.list = match self.places.list {
             Some(_) => None,
             None => Some(PlaceList {
-                places: self.places_to_go(),
+                query: String::new(),
+                places: self.places_to_go(""),
                 cursor: 0,
                 scroll: UniformListScrollHandle::new(),
             }),
@@ -236,6 +289,7 @@ impl Estiba {
             return;
         };
         let path = place.path.clone();
+        let query = list.query.clone();
         match place.kind {
             PlaceKind::Recent => {
                 self.places.visited.forget(&path);
@@ -250,19 +304,29 @@ impl Estiba {
                 return;
             }
         }
-        let places = self.places_to_go();
+        let places = self.places_to_go(&query);
         if let Some(list) = &mut self.places.list {
             list.cursor = list.cursor.min(places.len().saturating_sub(1));
             list.places = places;
         }
     }
 
-    pub fn places_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+    /// The keys of the list. The arrows and the page keys move, and
+    /// anything that types narrows the list to what answers it.
+    pub fn places_key(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        control: bool,
+        plain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(list) = &mut self.places.list else {
             return;
         };
         let last = list.places.len().saturating_sub(1);
         let cursor = list.cursor;
+        let before = list.query.len();
         match key {
             "escape" => self.places.list = None,
             "g" if control => self.places.list = None,
@@ -279,7 +343,38 @@ impl Estiba {
                 }
             }
             "delete" => self.forget_place(cursor, cx),
-            _ => {}
+            "backspace" if control => {
+                let kept = list.query.trim_end();
+                let cut = kept.rfind(' ').map_or(0, |space| space + 1);
+                list.query.truncate(cut);
+            }
+            "backspace" => {
+                list.query.pop();
+            }
+            "v" if control => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    list.query.push_str(text.lines().next().unwrap_or(""));
+                }
+            }
+            _ => {
+                if plain
+                    && let Some(typed) = typed
+                    && !typed.chars().any(char::is_control)
+                {
+                    list.query.push_str(typed);
+                }
+            }
+        }
+        let Some(list) = &self.places.list else {
+            return;
+        };
+        if list.query.len() != before {
+            let query = list.query.clone();
+            let places = self.places_to_go(&query);
+            if let Some(list) = &mut self.places.list {
+                list.places = places;
+                list.cursor = 0;
+            }
         }
         if let Some(list) = &self.places.list {
             list.scroll.scroll_to_item(list.cursor, ScrollStrategy::Top);

@@ -4285,7 +4285,7 @@ impl Estiba {
             return;
         }
         if self.places.list.is_some() {
-            self.places_key(key, modifiers.control, cx);
+            self.places_key(key, typed, typing_control, plain, cx);
             return;
         }
         if self.queue_panel.is_some() {
