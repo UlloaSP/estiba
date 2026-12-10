@@ -19,7 +19,7 @@ use gpui::{
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
-    deleted,
+    clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
@@ -438,10 +438,13 @@ impl Input {
     }
 }
 
-/// What Ctrl+V will put into the folder you are in.
+/// What Ctrl+V will put into the folder you are in: the files on the
+/// Windows clipboard, whichever program put them there.
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+    /// Estiba put them there, so Esc may take them off again.
+    pub own: bool,
 }
 
 /// A copy or a move that is under way.
@@ -692,6 +695,9 @@ pub struct Estiba {
     pub sort: SortKey,
     pub sort_descending: bool,
     pub clipboard: Option<Clip>,
+    /// The state of the Windows clipboard when `clipboard` was last read
+    /// from it or written to it.
+    clipboard_seen: u32,
     pub job: Option<Job>,
     pub menu: Option<Menu>,
     undo: Vec<Undo>,
@@ -802,6 +808,7 @@ impl Estiba {
             watching: Vec::new(),
             unwatched: HashSet::new(),
             clipboard: None,
+            clipboard_seen: 0,
             job: None,
             menu: None,
             undo: Vec::new(),
@@ -2214,12 +2221,21 @@ impl Estiba {
             }
             tab.selected.clear();
         });
+        self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
+            let before = clip.paths.len();
             clip.paths
                 .retain(|path| !change.gone.iter().any(|gone| path.starts_with(gone)));
+            // What is gone cannot be pasted, here or anywhere else. The
+            // list another program wrote is only ever emptied, since it may
+            // hold more than names.
             if clip.paths.is_empty() {
+                clip::clear();
                 self.clipboard = None;
+            } else if clip.own && clip.paths.len() < before {
+                clip::write(&clip.paths, clip.cut);
             }
+            self.clipboard_seen = clip::sequence();
         }
 
         let mut measure = Vec::new();
@@ -2291,24 +2307,51 @@ impl Estiba {
         if paths.is_empty() {
             return;
         }
+        if !clip::write(&paths, cut) {
+            self.notice = Some("Another program is using the clipboard. Try once more.".into());
+            return;
+        }
+        self.clipboard_seen = clip::sequence();
         self.notice = Some(
             format!(
-                "{} ready to {}. Ctrl+V puts {} in the folder you are in.",
+                "{} ready to {}. Ctrl+V pastes {} here or in another program.",
                 files::plural(paths.len() as u64, "item", "items"),
                 if cut { "move" } else { "copy" },
                 if paths.len() == 1 { "it" } else { "them" },
             )
             .into(),
         );
-        self.clipboard = Some(Clip { paths, cut });
+        self.clipboard = Some(Clip {
+            paths,
+            cut,
+            own: true,
+        });
+    }
+
+    /// Looks at the Windows clipboard again when it has changed, so that
+    /// what another program copied or cut can be pasted here.
+    pub fn sync_clipboard(&mut self) {
+        let sequence = clip::sequence();
+        if sequence == self.clipboard_seen {
+            return;
+        }
+        self.clipboard_seen = sequence;
+        self.clipboard = clip::read().map(|files| Clip {
+            paths: files.paths,
+            cut: files.cut,
+            own: false,
+        });
     }
 
     /// Copies or moves what Ctrl+C or Ctrl+X took into the folder of the
     /// active tab, in the background.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        self.sync_clipboard();
         let Some(clip) = &self.clipboard else {
-            self.notice =
-                Some("Nothing to paste. Copy with Ctrl+C or cut with Ctrl+X first.".into());
+            self.notice = Some(
+                "No files to paste. Copy with Ctrl+C or cut with Ctrl+X first, here or in another program."
+                    .into(),
+            );
             return;
         };
         let kind = if clip.cut {
@@ -3705,7 +3748,12 @@ impl Estiba {
                     }
                 } else if self.job.is_some() {
                     self.cancel_job();
-                } else if self.clipboard.take().is_none() {
+                } else if self.clipboard.as_ref().is_some_and(|clip| clip.own) {
+                    clip::clear();
+                    self.clipboard = None;
+                    self.clipboard_seen = clip::sequence();
+                    self.notice = None;
+                } else {
                     self.notice = None;
                 }
             }
