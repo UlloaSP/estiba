@@ -12,6 +12,8 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, Layout, format_size},
+    jump::RECENT_IN_RAIL,
+    places,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -29,6 +31,7 @@ impl Render for Estiba {
         self.fit_panes(width);
         self.sync_watches(cx);
         self.sync_session(cx);
+        self.sync_visits(cx);
         self.sync_clipboard();
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
@@ -68,6 +71,9 @@ impl Render for Estiba {
             })
             .when(self.queue_panel.is_some(), |root| {
                 root.child(self.render_queue(cx))
+            })
+            .when(self.places.recent.is_some(), |root| {
+                root.child(self.render_recent(window, cx))
             })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
@@ -253,7 +259,7 @@ impl Estiba {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
                 let mut chain = files::ancestors(&tab.dir);
-                let room = width - if narrow { 700. } else { 780. };
+                let room = width - if narrow { 766. } else { 846. };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
                 let mut first_shown = chain.len() - 1;
@@ -369,6 +375,8 @@ impl Estiba {
         };
 
         let can_go_up = tab.dir.parent().is_some();
+        let bookmarked = self.is_bookmarked(&tab.dir);
+        let fixed = self.is_fixed_bookmark(&tab.dir);
         div()
             .h(px(TOOLBAR_H))
             .px(px(8.))
@@ -404,9 +412,31 @@ impl Estiba {
                             this.go_parent();
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .child(
+                        icon_button("recent", "icons/history.svg", true)
+                            .when(self.places.recent.is_some(), |button| {
+                                button.bg(c(RAISED))
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_recent();
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(path_field)
+            .child(
+                icon_button("bookmark", "icons/star.svg", !fixed)
+                    .when(bookmarked, |button| {
+                        button
+                            .bg(c(RAISED))
+                            .child(icon("icons/star.svg", 16., TEXT).absolute())
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_bookmark(cx);
+                        cx.notify();
+                    })),
+            )
             .child(filter_field)
             .child(
                 div()
@@ -566,6 +596,70 @@ impl Estiba {
                 .when(!narrow, |row| row.child(clipped(bookmark.label)))
         });
 
+        let place = |id: (&'static str, usize), glyph: &'static str, path: &std::path::Path| {
+            let current = places::same(dir, path);
+            let go = path.to_path_buf();
+            div()
+                .id(id)
+                .mx(px(4.))
+                .px(px(8.))
+                .h(px(ROW_H))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(narrow, |row| row.justify_center())
+                .when(current, |row| row.bg(c(TRAIL)))
+                .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.go_to_place(go.clone(), cx);
+                    cx.notify();
+                }))
+                .child(icon(glyph, 16., TEXT_2))
+                .when(!narrow, |row| {
+                    row.child(clipped(places::name_of(path)).flex_1())
+                })
+        };
+        let own = self.places.own.iter().enumerate().map(|(index, path)| {
+            let group = gpui::SharedString::from(format!("own-bookmark-{index}"));
+            place(("own-bookmark", index), "icons/star.svg", path)
+                .group(group.clone())
+                .when(!narrow, |row| {
+                    row.child(
+                        div()
+                            .id(("remove-bookmark", index))
+                            .size(px(18.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .hover(|style| style.bg(c(RAISED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_bookmark(index, cx);
+                                cx.notify();
+                            }))
+                            .child(icon("icons/x.svg", 12., TEXT_2)),
+                    )
+                })
+        });
+        // Without their names the recent folders all look the same, so the
+        // narrow rail leaves them to the list.
+        let recent: Vec<_> = self
+            .places
+            .visited
+            .folders
+            .iter()
+            .take(if narrow { 0 } else { RECENT_IN_RAIL })
+            .enumerate()
+            .map(|(index, visit)| place(("recent-place", index), "icons/folder.svg", &visit.path))
+            .collect();
+
         div()
             .id("rail")
             .w(px(if narrow { 52. } else { RAIL_W }))
@@ -585,6 +679,10 @@ impl Estiba {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
             .children(bookmarks)
+            .children(own)
+            .when(!recent.is_empty(), |rail| {
+                rail.child(heading("Recent")).children(recent)
+            })
     }
 
     fn render_status(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -626,6 +724,11 @@ impl Estiba {
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
         let hints: &[(&str, &str)] = match self.mode {
+            _ if self.places.recent.is_some() => &[
+                ("Enter", "Go there"),
+                ("Delete", "Forget it"),
+                ("Esc", "Close"),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", "Stop"),
                 ("Ctrl+J", "Copies"),
@@ -696,6 +799,8 @@ impl Estiba {
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),
+                ("Ctrl+P", "Recent folders"),
+                ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
             ],
             Mode::Disk if self.choosing_scan() => &[
