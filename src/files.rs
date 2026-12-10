@@ -229,6 +229,19 @@ pub fn drives() -> Vec<Drive> {
 }
 
 /// Free and total bytes of the volume that holds `path`.
+/// What to call a scanned place in a sentence: the folder's own name, the
+/// drive, or all of them for the empty path.
+pub fn place_name(root: &Path) -> String {
+    if root.as_os_str().is_empty() {
+        return "all drives".into();
+    }
+    match root.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => root.display().to_string(),
+    }
+}
+
+/// Free and total bytes of the volume `path` is on.
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     let path_wide = wide(path.as_os_str());
     let mut free = 0u64;
