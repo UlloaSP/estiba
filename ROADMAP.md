@@ -67,7 +67,7 @@ Everything WizTree does:
 - [x] Largest files list
 - [x] Free space shown in the map
 - [x] Folder sizes in the browse columns after a scan
-- [ ] Size on disk next to logical size; hard links counted once
+- [x] Size on disk next to logical size; hard links counted once
 - [x] Zoom the treemap into a folder
 - [ ] Live results while a scan is running
 - [x] Export to CSV, in the columns WizTree uses

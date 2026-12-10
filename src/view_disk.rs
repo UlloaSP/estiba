@@ -58,7 +58,10 @@ fn small_cell(text: impl Into<SharedString>, width: f32, color: u32) -> gpui::Di
 }
 
 impl Estiba {
-    pub fn render_disk(&self, narrow: bool, short: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_disk(&self, width: f32, short: bool, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = width < 1200.;
+        // Wide enough for the tree to give a column to the space on disk.
+        let roomy = width >= 1440.;
         if let Some(scanning) = &self.scanning {
             return self.render_scanning(scanning, cx).into_any_element();
         }
@@ -86,7 +89,11 @@ impl Estiba {
                 format_size(whole.total())
             )
         } else {
-            format!("{} in {place}", format_size(scan.total()))
+            format!(
+                "{} in {place}, {} on disk",
+                format_size(scan.total()),
+                format_size(scan.node(scan::ROOT).allocated)
+            )
         };
         if self.scan_free > 0 && !narrowed {
             summary.push_str(&format!(", {} free", format_size(self.scan_free)));
@@ -177,7 +184,7 @@ impl Estiba {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.render_tree(&scan, narrow, cx))
+                    .child(self.render_tree(&scan, narrow, roomy, cx))
                     .child(
                         div()
                             .flex_1()
@@ -220,6 +227,7 @@ impl Estiba {
         &self,
         scan: &Arc<Scan>,
         narrow: bool,
+        roomy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let header = div()
@@ -238,6 +246,7 @@ impl Estiba {
             .child(div().flex_1().child("Name"))
             .child(column_label("Of parent", 86.))
             .child(column_label("Size", 64.))
+            .when(roomy, |header| header.child(column_label("On disk", 64.)))
             .when(!narrow, |header| header.child(column_label("Files", 64.)));
 
         let scan = scan.clone();
@@ -375,10 +384,25 @@ impl Estiba {
                                     secondary,
                                 ))
                                 .child(small_cell(
-                                    format_size(info.size),
+                                    if info.linked {
+                                        "link".to_string()
+                                    } else {
+                                        format_size(info.size)
+                                    },
                                     64.,
                                     if marked { danger } else { secondary },
                                 ))
+                                .when(roomy, |row| {
+                                    row.child(small_cell(
+                                        if info.linked {
+                                            String::new()
+                                        } else {
+                                            format_size(info.allocated)
+                                        },
+                                        64.,
+                                        secondary,
+                                    ))
+                                })
                                 .when(!narrow, |row| {
                                     row.child(small_cell(
                                         if info.is_dir {
@@ -400,7 +424,13 @@ impl Estiba {
         .min_h_0();
 
         div()
-            .w(px(if narrow { 340. } else { 520. }))
+            .w(px(if narrow {
+                340.
+            } else if roomy {
+                590.
+            } else {
+                520.
+            }))
             .h_full()
             .flex()
             .flex_none()
@@ -711,7 +741,15 @@ impl Estiba {
                 } else {
                     0.
                 };
-                let mut facts = vec![format_size(info.size), format!("{share:.1}% of the whole")];
+                let mut facts = if info.linked {
+                    vec!["Hard link to a file counted under another name".to_string()]
+                } else {
+                    vec![
+                        format_size(info.size),
+                        format!("{} on disk", format_size(info.allocated)),
+                        format!("{share:.1}% of the whole"),
+                    ]
+                };
                 if info.is_dir {
                     facts.push(files::plural(info.files, "file", "files"));
                 }
@@ -984,7 +1022,11 @@ impl Estiba {
                                             row.child(icon("icons/trash-2.svg", 12., danger))
                                         })
                                         .child(small_cell(
-                                            format_size(info.size),
+                                            if info.linked {
+                                                "link".to_string()
+                                            } else {
+                                                format_size(info.size)
+                                            },
                                             64.,
                                             if marked {
                                                 danger

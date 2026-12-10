@@ -134,7 +134,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
-- Disk usage: tree 520px (340px under 1200px wide; Files and Modified columns hidden). Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
+- Disk usage: tree 520px (340px under 1200px wide, without the Files column; 590px from 1440px wide, with an "On disk" column after Size). A second name for a hard-linked file shows "link" in place of a size. Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
 
 ## Disk usage and browsing
 

@@ -1,7 +1,8 @@
 //! Measuring a drive or folder.
 //!
 //! This is the folder-by-folder scanner: it walks the tree on every core and
-//! works on any file system without special rights. Reading the NTFS file
+//! works on any file system without special rights. A file with several hard
+//! links is counted under the first of its names that the walk meets. Reading the NTFS file
 //! table directly is faster and is tracked in ROADMAP.md.
 
 use std::{
