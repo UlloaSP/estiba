@@ -29,6 +29,7 @@ impl Render for Estiba {
         self.sync_pdf(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
+        self.sync_clipboard();
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
@@ -614,6 +615,7 @@ impl Estiba {
             Mode::Deletion => left.push(self.cleanup_summary()),
         }
 
+        let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
         let hints: &[(&str, &str)] = match self.mode {
             Mode::Browse if self.job.is_some() => &[
                 ("Esc", "Cancel"),
@@ -643,7 +645,7 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
-            Mode::Browse if self.tab().other.is_some() && self.clipboard.is_none() => &[
+            Mode::Browse if self.tab().other.is_some() && !own_clip => &[
                 ("Tab", "Other pane"),
                 ("Ctrl+Shift+C", "Copy across"),
                 ("Ctrl+Shift+X", "Move across"),
@@ -651,12 +653,20 @@ impl Estiba {
                 ("M", "Mark for deletion"),
                 ("/", "Filter"),
             ],
-            Mode::Browse if self.clipboard.is_some() => &[
+            Mode::Browse if own_clip => &[
                 ("Ctrl+V", "Paste"),
                 ("Esc", "Forget"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse if !tab.selected.is_empty() => &[
+                ("Ctrl+A", "Select all"),
+                ("Ctrl+I", "Invert"),
+                ("Esc", "Select nothing"),
+                ("M", "Mark for deletion"),
+                ("Ctrl+C", "Copy"),
                 ("/", "Filter"),
             ],
             Mode::Browse if tab.layout == Layout::Grid => &[
@@ -692,6 +702,16 @@ impl Estiba {
                 ("Tab", "Next list"),
                 ("Enter", "Show in browse"),
             ],
+            Mode::Disk if self.compared_with().is_some() => &[
+                ("C", "Stop comparing"),
+                ("Shift+C", "Compare with another scan"),
+                ("M", "Mark for deletion"),
+                ("Z", "Zoom the map"),
+                ("/", "Filter"),
+                ("Tab", "Next list"),
+                ("Enter", "Show in browse"),
+                ("F5", "Rescan"),
+            ],
             Mode::Disk => &[
                 ("M", "Mark for deletion"),
                 ("Z", "Zoom the map"),
@@ -699,6 +719,7 @@ impl Estiba {
                 ("Tab", "Next list"),
                 ("Enter", "Show in browse"),
                 ("A", "By age"),
+                ("C", "Compare"),
                 ("Ctrl+S", "Export"),
                 ("F5", "Rescan"),
             ],

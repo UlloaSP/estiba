@@ -1,14 +1,15 @@
 //! Clearing out beyond the list of marks: the warnings an item carries, the
 //! look at the disk that finds them before anything is deleted, the
-//! suggestions a scan gives, what Windows itself is holding, and the log of
-//! what was deleted.
+//! suggestions a scan gives, the files with the same content, what Windows
+//! itself is holding, and the log of what was deleted.
 
 use std::{
     collections::{HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     process::Command,
-    time::SystemTime,
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, SystemTime},
 };
 
 use gpui::{AppContext as _, ClipboardItem, Context, ScrollStrategy, UniformListScrollHandle};
@@ -17,8 +18,9 @@ use crate::{
     app::{Checked, Confirm, Estiba, Mark, Mode},
     caution::{self, Caution},
     deleted::{self, Entry},
-    files,
+    duplicates, files,
     held::{self, Held},
+    scan::Scan,
     settings,
     suggest::{self, Kind, Suggestion},
 };
@@ -28,6 +30,7 @@ impl Estiba {
     /// and starts the look for warnings that an open dialog is waiting for.
     pub fn sync_cleanup(&mut self, cx: &mut Context<Self>) {
         self.sync_suggestions(cx);
+        self.sync_dupes(cx);
         self.load_log(cx);
         let Some(confirm) = &mut self.confirm else {
             return;
@@ -202,17 +205,25 @@ pub enum Page {
     #[default]
     Marked,
     Suggestions,
+    Duplicates,
     Windows,
     Log,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::Marked, Page::Suggestions, Page::Windows, Page::Log];
+    pub const ALL: [Page; 5] = [
+        Page::Marked,
+        Page::Suggestions,
+        Page::Duplicates,
+        Page::Windows,
+        Page::Log,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Marked => "Marked",
             Page::Suggestions => "Suggestions",
+            Page::Duplicates => "Duplicates",
             Page::Windows => "Held by Windows",
             Page::Log => "Log",
         }
@@ -288,6 +299,7 @@ pub struct Cleanup {
     /// The scan and the generation the suggestions were last matched to.
     scan_stamp: Option<SystemTime>,
     seen_generation: u64,
+    pub dupes: Dupes,
     pub held: HeldList,
     pub log: Log,
 }
@@ -671,9 +683,28 @@ impl Estiba {
     }
 
     /// Adds suggestions to the deletion list with the sizes the scan gave
-    /// them. As with any mark, a folder absorbs the marks inside it and
-    /// nothing is marked inside a marked folder.
+    /// them.
     fn mark_suggestions(&mut self, items: Vec<Suggestion>, cx: &mut Context<Self>) {
+        let marks = items
+            .into_iter()
+            .map(|item| Mark {
+                name: item.name.to_string().into(),
+                path: item.path,
+                is_dir: item.is_dir,
+                size: Some(item.size),
+                files: item.files,
+                modified: item.modified,
+                keep: true,
+                cautions: Vec::new(),
+            })
+            .collect();
+        self.add_marks(marks, cx);
+    }
+
+    /// Adds to the deletion list what a page found. As with any mark, a
+    /// folder absorbs the marks inside it and nothing is marked inside a
+    /// marked folder.
+    fn add_marks(&mut self, marks: Vec<Mark>, cx: &mut Context<Self>) {
         let mut folders: HashSet<PathBuf> = self
             .marks
             .iter()
@@ -682,19 +713,19 @@ impl Estiba {
             .collect();
         let already = folders.len();
         let mut added = Vec::new();
-        for item in items {
-            let inside_a_mark = item
+        for mark in marks {
+            let inside_a_mark = mark
                 .path
                 .ancestors()
                 .skip(1)
                 .any(|above| folders.contains(above));
-            if self.marked_paths.contains(&item.path) || inside_a_mark {
+            if self.marked_paths.contains(&mark.path) || inside_a_mark {
                 continue;
             }
-            if item.is_dir {
-                folders.insert(item.path.clone());
+            if mark.is_dir {
+                folders.insert(mark.path.clone());
             }
-            added.push(item);
+            added.push(mark);
         }
         if folders.len() > already {
             self.marks.retain(|mark| {
@@ -705,17 +736,8 @@ impl Estiba {
                     .any(|above| folders.contains(above))
             });
         }
-        let paths: Vec<PathBuf> = added.iter().map(|item| item.path.clone()).collect();
-        self.marks.extend(added.into_iter().map(|item| Mark {
-            name: item.name.to_string().into(),
-            path: item.path,
-            is_dir: item.is_dir,
-            size: Some(item.size),
-            files: item.files,
-            modified: item.modified,
-            keep: true,
-            cautions: Vec::new(),
-        }));
+        let paths: Vec<PathBuf> = added.iter().map(|mark| mark.path.clone()).collect();
+        self.marks.extend(added);
         self.rebuild_mark_index();
         self.inspect_marks(paths, cx);
     }
@@ -725,6 +747,11 @@ impl Estiba {
             return;
         };
         let path = self.cleanup.groups[group].items[item].path.clone();
+        self.show_in_browse(path);
+    }
+
+    /// Goes to the folder of `path` in Browse, with the cursor on it.
+    fn show_in_browse(&mut self, path: PathBuf) {
         self.mode = Mode::Browse;
         match path.parent() {
             Some(parent) => self.navigate(parent.to_path_buf(), Some(path)),
@@ -749,6 +776,10 @@ impl Estiba {
             Page::Marked => false,
             Page::Suggestions => {
                 self.suggestions_key(key, shift, cx);
+                true
+            }
+            Page::Duplicates => {
+                self.dupes_key(key, shift, cx);
                 true
             }
             Page::Windows => {
@@ -832,8 +863,9 @@ impl Estiba {
                 ("M", "Add to the list"),
                 ("A", "Add the group"),
                 ("Enter", "Show in browse"),
-                ("Tab", "Held by Windows"),
+                ("Tab", "Duplicates"),
             ],
+            Page::Duplicates => self.dupes_hints(),
             Page::Windows => {
                 let held = &self.cleanup.held;
                 match held.items.get(held.cursor).map(|item| item.kind.action()) {
@@ -875,6 +907,17 @@ impl Estiba {
                     files::format_size(size)
                 )
             }
+            Page::Duplicates => {
+                let (count, extra) = self.dupes_total();
+                if count == 0 {
+                    return String::new();
+                }
+                format!(
+                    "{}, {} in extra copies",
+                    files::plural(count as u64, "group", "groups"),
+                    files::format_size(extra)
+                )
+            }
             Page::Windows => {
                 let held = &self.cleanup.held;
                 if held.items.is_empty() {
@@ -913,6 +956,549 @@ impl Estiba {
             .fold((0, 0), |(count, size), group| {
                 (count + group.items.len(), size + group.size)
             })
+    }
+}
+
+// ---- Duplicates ---------------------------------------------------------------
+
+/// A row of the duplicates list: a group's heading, or one of its copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DupeRow {
+    Group(usize),
+    Copy(usize, usize),
+}
+
+/// Where the search for duplicates stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Search {
+    #[default]
+    NotRun,
+    Running,
+    Stopped,
+    Done,
+}
+
+/// Drops the copies that are no longer in the scan, and the groups left with
+/// fewer than two.
+fn still_there(scan: &Scan, groups: &mut Vec<duplicates::Group>) {
+    for group in groups.iter_mut() {
+        group.copies.retain(|copy| scan.is_attached(copy.node));
+    }
+    groups.retain(|group| group.copies.len() > 1);
+}
+
+/// The files with the same content, as the page shows them.
+#[derive(Default)]
+pub struct Dupes {
+    /// The group whose extra copies take most comes first.
+    pub groups: Vec<duplicates::Group>,
+    /// Groups opened or closed by hand. The others are open when short.
+    opened: HashMap<u32, bool>,
+    pub rows: Vec<DupeRow>,
+    pub cursor: usize,
+    pub scroll: UniformListScrollHandle,
+    pub search: Search,
+    /// How many files have the size of another, and what they hold: the
+    /// most a search reads.
+    pub candidates: Option<(u64, u64)>,
+    /// The generation of the scan they are being counted for, meanwhile.
+    counting: Option<u64>,
+    /// Set while files are read.
+    pub progress: Option<Arc<duplicates::Progress>>,
+    /// How many files the last search dealt with.
+    pub compared: u64,
+    /// The scan and the generation the groups were last matched to.
+    scan_stamp: Option<SystemTime>,
+    seen_generation: u64,
+}
+
+impl Estiba {
+    /// The scan a search may read from. What a running scan has found so
+    /// far is not whole, so nothing is compared in it.
+    fn dupes_scan(&self) -> Option<&Arc<Scan>> {
+        self.scan.as_ref().filter(|_| !self.scan_is_live())
+    }
+
+    /// Notices that the scan was replaced or changed underneath. A new scan
+    /// starts from nothing. What a deletion took away leaves the groups at
+    /// once, and a group left with one file is no longer one.
+    fn sync_dupes(&mut self, cx: &mut Context<Self>) {
+        let stamp = self.dupes_scan().map(|scan| scan.finished);
+        if stamp != self.cleanup.dupes.scan_stamp {
+            self.stop_dupes();
+            self.cleanup.dupes = Dupes {
+                scan_stamp: stamp,
+                seen_generation: self.scan_generation,
+                ..Dupes::default()
+            };
+        } else if self.cleanup.dupes.seen_generation != self.scan_generation {
+            self.cleanup.dupes.seen_generation = self.scan_generation;
+            self.cleanup.dupes.candidates = None;
+            self.prune_dupes();
+        }
+        let generation = self.scan_generation;
+        if self.cleanup.page == Page::Duplicates
+            && self.cleanup.dupes.candidates.is_none()
+            && self.cleanup.dupes.counting != Some(generation)
+            && let Some(scan) = self.dupes_scan().cloned()
+        {
+            // A scan can change by itself every few seconds, and going
+            // through its files is too long for the window to wait on.
+            self.cleanup.dupes.counting = Some(generation);
+            cx.spawn(async move |this, cx| {
+                let counted = cx
+                    .background_spawn(async move {
+                        let candidates = duplicates::candidates(&scan);
+                        (candidates.files, candidates.bytes)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let dupes = &mut this.cleanup.dupes;
+                    if dupes.counting == Some(generation) {
+                        dupes.counting = None;
+                        if this.scan_generation == generation {
+                            this.cleanup.dupes.candidates = Some(counted);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Reads the files of the scan that have the size of another, in the
+    /// background, and takes in the groups as they are found.
+    pub fn start_dupes(&mut self, cx: &mut Context<Self>) {
+        let Some(scan) = self.dupes_scan().cloned() else {
+            return;
+        };
+        self.stop_dupes();
+        let progress = Arc::new(duplicates::Progress::default());
+        let dupes = &mut self.cleanup.dupes;
+        dupes.groups.clear();
+        dupes.rows.clear();
+        dupes.cursor = 0;
+        dupes.compared = 0;
+        dupes.search = Search::Running;
+        dupes.progress = Some(progress.clone());
+
+        let ticker = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        let current = this.dupes_run_is(&ticker);
+                        if current {
+                            this.take_dupes(&ticker);
+                            cx.notify();
+                        }
+                        current
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let worker = progress.clone();
+            cx.background_spawn(async move {
+                let candidates = duplicates::candidates(&scan);
+                duplicates::find(&scan, &candidates, &worker);
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.dupes_run_is(&progress) {
+                    return;
+                }
+                this.take_dupes(&progress);
+                let dupes = &mut this.cleanup.dupes;
+                dupes.compared = progress.files.load(Ordering::Relaxed);
+                dupes.search = if progress.stop.load(Ordering::Relaxed) {
+                    Search::Stopped
+                } else {
+                    Search::Done
+                };
+                dupes.progress = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dupes_run_is(&self, progress: &Arc<duplicates::Progress>) -> bool {
+        self.cleanup
+            .dupes
+            .progress
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(running, progress))
+    }
+
+    /// Asks a running search to end. It keeps what it found.
+    pub fn stop_dupes(&mut self) {
+        if let Some(progress) = &self.cleanup.dupes.progress {
+            progress.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The scan the groups were found in. Their copies are nodes of it, so
+    /// they mean nothing in a scan that took its place: that one is noticed
+    /// before the next frame, and the page starts over.
+    fn scan_of_dupes(&self) -> Option<Arc<Scan>> {
+        self.dupes_scan()
+            .filter(|scan| Some(scan.finished) == self.cleanup.dupes.scan_stamp)
+            .cloned()
+    }
+
+    /// Takes in the groups a search found since the last look.
+    fn take_dupes(&mut self, progress: &duplicates::Progress) {
+        let mut found = progress.take_found();
+        if found.is_empty() {
+            return;
+        }
+        let Some(scan) = self.scan_of_dupes() else {
+            return;
+        };
+        // What was deleted while the search ran is still in the scan the
+        // search reads.
+        still_there(&scan, &mut found);
+        // A cursor that was not moved stays at the top, on the group that
+        // gives back most, and does not follow the first one found.
+        let place = (self.cleanup.dupes.cursor > 0)
+            .then(|| self.dupes_cursor_place())
+            .flatten();
+        self.cleanup.dupes.groups.extend(found);
+        self.order_dupes(place);
+    }
+
+    /// Lets go of what a deletion took out of the scan.
+    fn prune_dupes(&mut self) {
+        let Some(scan) = self.scan_of_dupes() else {
+            return;
+        };
+        let place = self.dupes_cursor_place();
+        still_there(&scan, &mut self.cleanup.dupes.groups);
+        self.order_dupes(place);
+    }
+
+    /// Puts the group whose extra copies take most first, and the cursor
+    /// back on what it was on.
+    fn order_dupes(&mut self, place: Option<(u32, Option<u32>)>) {
+        self.cleanup
+            .dupes
+            .groups
+            .sort_by_key(|group| (std::cmp::Reverse(group.extra()), group.id));
+        self.rebuild_dupe_rows();
+
+        let dupes = &mut self.cleanup.dupes;
+        let found = place.and_then(|(id, node)| {
+            let on_copy = dupes.rows.iter().position(|row| match *row {
+                DupeRow::Copy(group, copy) => {
+                    dupes.groups[group].id == id
+                        && node == Some(dupes.groups[group].copies[copy].node)
+                }
+                DupeRow::Group(_) => false,
+            });
+            on_copy.or_else(|| {
+                dupes.rows.iter().position(
+                    |row| matches!(*row, DupeRow::Group(group) if dupes.groups[group].id == id),
+                )
+            })
+        });
+        dupes.cursor = found
+            .unwrap_or(dupes.cursor)
+            .min(dupes.rows.len().saturating_sub(1));
+    }
+
+    /// The group under the cursor, and the copy when the cursor is on one.
+    fn dupes_cursor_place(&self) -> Option<(u32, Option<u32>)> {
+        let dupes = &self.cleanup.dupes;
+        match *dupes.rows.get(dupes.cursor)? {
+            DupeRow::Group(group) => Some((dupes.groups[group].id, None)),
+            DupeRow::Copy(group, copy) => {
+                let group = &dupes.groups[group];
+                Some((group.id, Some(group.copies[copy].node)))
+            }
+        }
+    }
+
+    pub fn dupe_group_is_open(&self, group: &duplicates::Group) -> bool {
+        self.cleanup
+            .dupes
+            .opened
+            .get(&group.id)
+            .copied()
+            .unwrap_or(group.copies.len() <= OPEN_UP_TO)
+    }
+
+    fn rebuild_dupe_rows(&mut self) {
+        let mut rows = Vec::new();
+        for (index, group) in self.cleanup.dupes.groups.iter().enumerate() {
+            rows.push(DupeRow::Group(index));
+            if self.dupe_group_is_open(group) {
+                rows.extend((0..group.copies.len()).map(|copy| DupeRow::Copy(index, copy)));
+            }
+        }
+        let dupes = &mut self.cleanup.dupes;
+        dupes.rows = rows;
+        dupes.cursor = dupes.cursor.min(dupes.rows.len().saturating_sub(1));
+    }
+
+    pub fn set_dupe_group_open(&mut self, group: usize, open: bool) {
+        let Some(id) = self.cleanup.dupes.groups.get(group).map(|group| group.id) else {
+            return;
+        };
+        self.cleanup.dupes.opened.insert(id, open);
+        self.rebuild_dupe_rows();
+        if let Some(position) = self
+            .cleanup
+            .dupes
+            .rows
+            .iter()
+            .position(|row| *row == DupeRow::Group(group))
+        {
+            self.cleanup.dupes.cursor = position;
+        }
+    }
+
+    pub fn toggle_dupe_group_open(&mut self, group: usize) {
+        if let Some(open) = self
+            .cleanup
+            .dupes
+            .groups
+            .get(group)
+            .map(|group| self.dupe_group_is_open(group))
+        {
+            self.set_dupe_group_open(group, !open);
+        }
+    }
+
+    pub fn set_dupes_cursor(&mut self, position: usize) {
+        let dupes = &mut self.cleanup.dupes;
+        dupes.cursor = position.min(dupes.rows.len().saturating_sub(1));
+        dupes
+            .scroll
+            .scroll_to_item(dupes.cursor, ScrollStrategy::Top);
+    }
+
+    /// Whether a deletion of the list as it is would take `path`: it is
+    /// marked, or a folder above it is.
+    pub fn is_on_the_list(&self, path: &Path) -> bool {
+        path.ancestors().any(|above| self.is_marked(above))
+    }
+
+    /// How many copies of a group are on the deletion list.
+    pub fn marked_in_dupes(&self, group: &duplicates::Group) -> usize {
+        group
+            .copies
+            .iter()
+            .filter(|copy| self.is_on_the_list(&copy.path))
+            .count()
+    }
+
+    fn mark_of_copy(group: &duplicates::Group, copy: &duplicates::Dupe) -> Mark {
+        Mark {
+            name: name_of(&copy.path).into(),
+            path: copy.path.clone(),
+            is_dir: false,
+            size: Some(group.size),
+            files: 1,
+            modified: copy.modified,
+            keep: true,
+            cautions: Vec::new(),
+        }
+    }
+
+    /// Marks or unmarks one copy, and says whether it did. The last copy
+    /// that is not on the list cannot be marked from here: one has to stay.
+    pub fn toggle_dupe(&mut self, row: usize, cx: &mut Context<Self>) -> bool {
+        let Some(DupeRow::Copy(group, copy)) = self.cleanup.dupes.rows.get(row).copied() else {
+            return false;
+        };
+        let group = &self.cleanup.dupes.groups[group];
+        let copy = &group.copies[copy];
+        if self.is_marked(&copy.path) {
+            let path = copy.path.clone();
+            self.marks.retain(|mark| mark.path != path);
+            self.rebuild_mark_index();
+            return true;
+        }
+        if self.is_on_the_list(&copy.path) {
+            self.notice = Some("It is inside a folder that is on the list.".into());
+            return false;
+        }
+        let others_staying = group
+            .copies
+            .iter()
+            .filter(|other| other.node != copy.node && !self.is_on_the_list(&other.path))
+            .count();
+        if others_staying == 0 {
+            self.notice = Some("One copy has to stay. Take another one off the list first.".into());
+            return false;
+        }
+        let mark = Self::mark_of_copy(group, copy);
+        self.add_marks(vec![mark], cx);
+        true
+    }
+
+    /// Marks every copy of a group but one: the first that is not on the
+    /// list, which is the oldest. When only one is left out already, it
+    /// takes the group's copies off the list.
+    pub fn toggle_dupe_group_marks(&mut self, group: usize, cx: &mut Context<Self>) {
+        let Some(group) = self.cleanup.dupes.groups.get(group) else {
+            return;
+        };
+        let staying: Vec<&duplicates::Dupe> = group
+            .copies
+            .iter()
+            .filter(|copy| !self.is_on_the_list(&copy.path))
+            .collect();
+        if staying.len() > 1 {
+            let marks = staying[1..]
+                .iter()
+                .map(|copy| Self::mark_of_copy(group, copy))
+                .collect();
+            self.add_marks(marks, cx);
+        } else {
+            let paths: HashSet<PathBuf> =
+                group.copies.iter().map(|copy| copy.path.clone()).collect();
+            self.marks.retain(|mark| !paths.contains(&mark.path));
+            self.rebuild_mark_index();
+        }
+    }
+
+    pub fn show_dupe_in_browse(&mut self, row: usize) {
+        if let Some(DupeRow::Copy(group, copy)) = self.cleanup.dupes.rows.get(row).copied() {
+            let path = self.cleanup.dupes.groups[group].copies[copy].path.clone();
+            self.show_in_browse(path);
+        }
+    }
+
+    fn dupes_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        let cursor = self.cleanup.dupes.cursor;
+        let row = self.cleanup.dupes.rows.get(cursor).copied();
+        let running = self.cleanup.dupes.search == Search::Running;
+        match key {
+            "escape" if running => self.stop_dupes(),
+            "escape" => self.set_mode(Mode::Browse),
+            "f5" => self.start_dupes(cx),
+            "enter" if self.scan.is_none() => self.set_mode(Mode::Disk),
+            "enter" if row.is_none() && self.cleanup.dupes.search == Search::NotRun => {
+                if !matches!(self.cleanup.dupes.candidates, Some((0, _))) {
+                    self.start_dupes(cx);
+                }
+            }
+            "down" | "j" => self.set_dupes_cursor(cursor + 1),
+            "up" | "k" => self.set_dupes_cursor(cursor.saturating_sub(1)),
+            "pagedown" => self.set_dupes_cursor(cursor + 12),
+            "pageup" => self.set_dupes_cursor(cursor.saturating_sub(12)),
+            "g" if shift => self.set_dupes_cursor(usize::MAX),
+            "end" => self.set_dupes_cursor(usize::MAX),
+            "home" | "g" => self.set_dupes_cursor(0),
+            "m" | "space" => match row {
+                Some(DupeRow::Copy(..)) => {
+                    if self.toggle_dupe(cursor, cx) {
+                        self.set_dupes_cursor(cursor + 1);
+                    }
+                }
+                Some(DupeRow::Group(group)) => self.toggle_dupe_group_marks(group, cx),
+                None => {}
+            },
+            "a" => {
+                if let Some(DupeRow::Group(group) | DupeRow::Copy(group, _)) = row {
+                    self.toggle_dupe_group_marks(group, cx);
+                }
+            }
+            "right" | "l" => {
+                if let Some(DupeRow::Group(group)) = row {
+                    if self.dupe_group_is_open(&self.cleanup.dupes.groups[group]) {
+                        self.set_dupes_cursor(cursor + 1);
+                    } else {
+                        self.set_dupe_group_open(group, true);
+                    }
+                }
+            }
+            "left" | "h" | "backspace" => match row {
+                Some(DupeRow::Group(group)) => self.set_dupe_group_open(group, false),
+                Some(DupeRow::Copy(group, _)) => {
+                    if let Some(heading) = self
+                        .cleanup
+                        .dupes
+                        .rows
+                        .iter()
+                        .position(|row| *row == DupeRow::Group(group))
+                    {
+                        self.set_dupes_cursor(heading);
+                    }
+                }
+                None => {}
+            },
+            "enter" => match row {
+                Some(DupeRow::Group(group)) => self.toggle_dupe_group_open(group),
+                Some(DupeRow::Copy(..)) => self.show_dupe_in_browse(cursor),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn dupes_hints(&self) -> &'static [(&'static str, &'static str)] {
+        let dupes = &self.cleanup.dupes;
+        let running = dupes.search == Search::Running;
+        match dupes.rows.get(dupes.cursor) {
+            Some(DupeRow::Copy(..)) if running => &[
+                ("Esc", "Stop"),
+                ("M", "Add to the list"),
+                ("A", "All but one"),
+                ("Tab", "Held by Windows"),
+            ],
+            Some(DupeRow::Group(_)) if running => &[
+                ("Esc", "Stop"),
+                ("M", "All but one"),
+                ("Enter", "Open or close"),
+                ("Tab", "Held by Windows"),
+            ],
+            Some(DupeRow::Copy(..)) => &[
+                ("M", "Add to the list"),
+                ("A", "All but one"),
+                ("Enter", "Show in browse"),
+                ("F5", "Look again"),
+                ("Tab", "Held by Windows"),
+            ],
+            Some(DupeRow::Group(_)) => &[
+                ("M", "All but one"),
+                ("Enter", "Open or close"),
+                ("F5", "Look again"),
+                ("Tab", "Held by Windows"),
+            ],
+            None if running => &[("Esc", "Stop"), ("Tab", "Held by Windows")],
+            None if self.scan.is_none() && self.scanning.is_none() => {
+                &[("Enter", "Go to disk usage"), ("Tab", "Held by Windows")]
+            }
+            None if self.dupes_scan().is_none() => &[("Tab", "Held by Windows")],
+            None => match (dupes.search, dupes.candidates) {
+                (Search::NotRun, Some((0, _))) => &[("Tab", "Held by Windows")],
+                (Search::NotRun, _) => {
+                    &[("Enter", "Look for duplicates"), ("Tab", "Held by Windows")]
+                }
+                _ => &[("F5", "Look again"), ("Tab", "Held by Windows")],
+            },
+        }
+    }
+
+    /// How many groups there are and what their extra copies take.
+    pub fn dupes_total(&self) -> (usize, u64) {
+        let groups = &self.cleanup.dupes.groups;
+        (
+            groups.len(),
+            groups.iter().map(duplicates::Group::extra).sum(),
+        )
     }
 }
 

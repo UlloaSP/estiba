@@ -12,15 +12,15 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, KeyDownEvent, RenderImage, ScrollStrategy, SharedString,
-    Task, UniformListScrollHandle, Window,
+    AppContext as _, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, point, px,
 };
 
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
-    deleted,
-    disk::DiskView,
+    clip, deleted,
+    disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
     scan::{self, Progress, Scan},
@@ -116,15 +116,31 @@ const WATCH_SETTLE: Duration = Duration::from_millis(200);
 /// A scan takes in what changed on disk this long after it hears of it, and
 /// later when taking in the last changes was slow.
 const SCAN_SETTLE: Duration = Duration::from_secs(1);
-/// How many times a change waits for a background task to let go of the
-/// scan, before the scan is copied to take it in. Half a minute in all.
-const SCAN_BUSY_WAITS: u32 = 150;
 
 /// A drive that is listened to, and the task that takes in what it reports.
 struct Watched {
     watcher: Watcher,
     _reader: Task<()>,
     _scan_reader: Task<()>,
+}
+
+/// How far the pointer moves before a press becomes a box.
+const BAND_SLACK: f32 = 4.;
+
+/// A box dragged over a pane, which selects what it touches.
+pub struct Band {
+    pub left: bool,
+    /// Where the drag began: across and down from the first entry of the
+    /// list, however far the list is scrolled.
+    pub from: (f32, f32),
+    /// Where the pointer is, in the window.
+    pub to: (f32, f32),
+    /// What stays selected whatever the box touches: with Ctrl held, what
+    /// was selected before.
+    kept: HashSet<PathBuf>,
+    /// The pointer has gone far enough to mean a box, not a click.
+    pub drawn: bool,
+    on_entry: bool,
 }
 
 struct Thumb {
@@ -144,6 +160,8 @@ pub struct Tab {
     pub folder_total: u64,
     pub cursor: usize,
     pub selected: HashSet<PathBuf>,
+    /// Where a range being selected starts, as a place in `view`.
+    anchor: Option<usize>,
     pub parent: Rc<Vec<Entry>>,
     pub parent_cursor: Option<usize>,
     pub back: Vec<PathBuf>,
@@ -176,6 +194,7 @@ impl Tab {
             folder_total: 0,
             cursor: 0,
             selected: HashSet::new(),
+            anchor: None,
             parent: Rc::new(Vec::new()),
             parent_cursor: None,
             back: Vec::new(),
@@ -264,6 +283,50 @@ impl Tab {
                 .sort_by(|&a, &b| files::compare_entries(key, descending, row(a), row(b)));
         }
         self.cursor = self.cursor.min(self.view.len().saturating_sub(1));
+        self.anchor = None;
+    }
+
+    /// Where the list is in the window, as it was last drawn: its left, its
+    /// top and its bottom, and how far it is scrolled, which is negative.
+    pub fn list_frame(&self) -> (f32, f32, f32, f32) {
+        let handle = &self.scroll.0.borrow().base_handle;
+        let bounds = handle.bounds();
+        (
+            bounds.left().into(),
+            bounds.top().into(),
+            bounds.bottom().into(),
+            handle.offset().y.into(),
+        )
+    }
+
+    /// The places in `view` that a box touches. Its corners are across and
+    /// down from the first entry of the list, in a pane `width` wide.
+    fn touched(&self, width: f32, a: (f32, f32), b: (f32, f32)) -> Vec<usize> {
+        // The first and the last of the lines or columns a stretch covers.
+        let span = |from: f32, to: f32, size: f32, count: usize| {
+            let (low, high) = (from.min(to), from.max(to));
+            let first = (low / size).floor().max(0.) as usize;
+            (high >= 0. && first < count).then(|| first..=((high / size) as usize).min(count - 1))
+        };
+        let (line, columns) = if self.layout == Layout::Grid {
+            let tile = (width - 2. * GRID_PAD) / self.across as f32;
+            let columns = span(a.0 - GRID_PAD, b.0 - GRID_PAD, tile, self.across);
+            (GRID_ROW_H, columns)
+        } else {
+            (ROW_H, Some(0..=0))
+        };
+        let lines = span(a.1, b.1, line, self.view.len().div_ceil(self.across));
+        let (Some(lines), Some(columns)) = (lines, columns) else {
+            return Vec::new();
+        };
+        lines
+            .flat_map(|line| {
+                columns
+                    .clone()
+                    .map(move |column| line * self.across + column)
+            })
+            .filter(|&place| place < self.view.len())
+            .collect()
     }
 
     fn put_cursor_on(&mut self, path: &Path) {
@@ -370,10 +433,13 @@ impl Input {
     }
 }
 
-/// What Ctrl+V will put into the folder you are in.
+/// What Ctrl+V will put into the folder you are in: the files on the
+/// Windows clipboard, whichever program put them there.
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+    /// Estiba put them there, so Esc may take them off again.
+    pub own: bool,
 }
 
 /// A copy or a move that is under way.
@@ -429,6 +495,9 @@ pub enum Action {
     DeleteForever,
     Undo,
     Reveal,
+    SelectAll,
+    /// Selects what is not selected, and lets go of what is.
+    Invert,
 }
 
 impl Action {
@@ -447,6 +516,8 @@ impl Action {
             Action::DeleteForever => "Delete permanently",
             Action::Undo => "Undo",
             Action::Reveal => "Show in Explorer",
+            Action::SelectAll => "Select all",
+            Action::Invert => "Invert selection",
         }
     }
 
@@ -465,6 +536,8 @@ impl Action {
             Action::DeleteForever => "Shift+Del",
             Action::Undo => "Ctrl+Z",
             Action::Reveal => "",
+            Action::SelectAll => "Ctrl+A",
+            Action::Invert => "Ctrl+I",
         }
     }
 }
@@ -477,7 +550,7 @@ pub struct Menu {
     pub focused: usize,
 }
 
-const MENU: [Option<Action>; 17] = [
+const MENU: [Option<Action>; 20] = [
     Some(Action::Open),
     Some(Action::Reveal),
     None,
@@ -489,6 +562,9 @@ const MENU: [Option<Action>; 17] = [
     None,
     Some(Action::Rename),
     Some(Action::NewFolder),
+    None,
+    Some(Action::SelectAll),
+    Some(Action::Invert),
     None,
     Some(Action::Mark),
     Some(Action::Recycle),
@@ -614,6 +690,9 @@ pub struct Estiba {
     pub sort: SortKey,
     pub sort_descending: bool,
     pub clipboard: Option<Clip>,
+    /// The state of the Windows clipboard when `clipboard` was last read
+    /// from it or written to it.
+    clipboard_seen: u32,
     pub job: Option<Job>,
     pub menu: Option<Menu>,
     undo: Vec<Undo>,
@@ -622,6 +701,10 @@ pub struct Estiba {
     pub volume: f64,
     /// What `M` in the volume control goes back to.
     volume_before_mute: f64,
+    pub band: Option<Band>,
+    /// A box has just been let go, and the click that comes with letting go
+    /// is not one.
+    band_ended: bool,
     pub pdf: Option<Pdf>,
     /// A page is being drawn. One at a time: the cursor can run past many.
     pdf_drawing: bool,
@@ -710,6 +793,8 @@ impl Estiba {
             media: None,
             volume: settings.volume.clamp(0., 1.),
             volume_before_mute: 1.,
+            band: None,
+            band_ended: false,
             pdf: None,
             pdf_drawing: false,
             old_pictures: Vec::new(),
@@ -720,6 +805,7 @@ impl Estiba {
             watching: Vec::new(),
             unwatched: HashSet::new(),
             clipboard: None,
+            clipboard_seen: 0,
             job: None,
             menu: None,
             undo: Vec::new(),
@@ -912,11 +998,13 @@ impl Estiba {
                         .background_spawn(async move { measure_changes(heard.paths) })
                         .await;
                     let mut measured = Some(measured);
-                    let mut waits = 0;
+                    // A scan that a background task is reading would have
+                    // to be copied whole to be changed. The change waits
+                    // until the task lets go.
                     let began = loop {
                         let began = Instant::now();
                         let taken = this.update(cx, |this, cx| {
-                            if this.scan_is_lent() && waits < SCAN_BUSY_WAITS {
+                            if this.scan_is_lent() {
                                 return false;
                             }
                             this.scan_changed(&place, measured.take().unwrap_or_default(), missed);
@@ -925,10 +1013,7 @@ impl Estiba {
                         });
                         match taken {
                             Ok(true) => break began,
-                            Ok(false) => {
-                                waits += 1;
-                                cx.background_executor().timer(WATCH_SETTLE).await;
-                            }
+                            Ok(false) => cx.background_executor().timer(WATCH_SETTLE).await,
                             Err(_) => return,
                         }
                     };
@@ -1688,6 +1773,129 @@ impl Estiba {
         }
     }
 
+    /// Selects what lies between two places in the list, and nothing else.
+    /// The first is where a longer or shorter range starts from next time.
+    fn select_range(&mut self, from: usize, to: usize) {
+        let tab = &mut self.tabs[self.active];
+        let (first, last) = (from.min(to), from.max(to));
+        tab.selected = tab
+            .view
+            .iter()
+            .skip(first)
+            .take(last - first + 1)
+            .map(|&index| tab.entries[index].path.clone())
+            .collect();
+        tab.anchor = Some(from);
+    }
+
+    /// A click on an entry: it gets the cursor and what was selected is let
+    /// go. With Shift it selects from the last such click to here, and with
+    /// Ctrl it adds the entry to the selection or takes it out.
+    pub fn click_entry(
+        &mut self,
+        left: bool,
+        place: usize,
+        modifiers: Modifiers,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let boxed = self.band.as_ref().is_some_and(|band| band.drawn);
+        if std::mem::take(&mut self.band_ended) || boxed {
+            return;
+        }
+        self.input = None;
+        self.focus_pane(left);
+        let tab = self.tab();
+        let from = tab.anchor.unwrap_or(tab.cursor);
+        self.set_cursor(place);
+        if modifiers.shift {
+            self.select_range(from, place);
+        } else if modifiers.control {
+            self.toggle_selected(place);
+            self.tab_mut().anchor = Some(place);
+        } else {
+            let tab = self.tab_mut();
+            tab.selected.clear();
+            tab.anchor = Some(place);
+            if count >= 2 {
+                self.open_current(cx);
+            }
+        }
+    }
+
+    /// A press in the pane with the keys, which a drag turns into a box.
+    pub fn start_band(&mut self, left: bool, x: f32, y: f32, keep: bool) {
+        self.band_ended = false;
+        if self.input.is_some() {
+            return;
+        }
+        let width = self.pane_width(left);
+        let tab = self.tab();
+        let (list_left, list_top, _, scrolled) = tab.list_frame();
+        let from = (x - list_left, y - list_top - scrolled);
+        self.band = Some(Band {
+            left,
+            from,
+            to: (x, y),
+            kept: if keep {
+                tab.selected.clone()
+            } else {
+                HashSet::new()
+            },
+            drawn: false,
+            on_entry: !tab.touched(width, from, from).is_empty(),
+        });
+    }
+
+    /// The pointer has moved with the button down: the box follows it and
+    /// selects what it touches. Past the top or the bottom of the list, the
+    /// list moves too.
+    pub fn drag_band(&mut self, x: f32, y: f32) {
+        let Some(left) = self.band.as_ref().map(|band| band.left) else {
+            return;
+        };
+        let width = self.pane_width(left);
+        let tab = &mut self.tabs[self.active];
+        let Some(band) = &mut self.band else {
+            return;
+        };
+        band.to = (x, y);
+        let (list_left, list_top, list_bottom, mut scrolled) = tab.list_frame();
+        let far = |to: (f32, f32)| (to.0 - band.from.0).abs().max((to.1 - band.from.1).abs());
+        if !band.drawn && far((x - list_left, y - list_top - scrolled)) < BAND_SLACK {
+            return;
+        }
+        band.drawn = true;
+        if y < list_top || y > list_bottom {
+            let handle = &tab.scroll.0.borrow().base_handle;
+            let step = if y < list_top { ROW_H } else { -ROW_H };
+            let furthest = -f32::from(handle.max_offset().y);
+            scrolled = (scrolled + step).clamp(furthest.min(0.), 0.);
+            handle.set_offset(point(handle.offset().x, px(scrolled)));
+        }
+        let to = (x - list_left, y - list_top - scrolled);
+        let mut selected = band.kept.clone();
+        selected.extend(
+            tab.touched(width, band.from, to)
+                .into_iter()
+                .map(|place| tab.entries[tab.view[place]].path.clone()),
+        );
+        tab.selected = selected;
+    }
+
+    /// The button is up. A press that never became a box, on no entry, lets
+    /// the selection go.
+    pub fn end_band(&mut self) {
+        let Some(band) = self.band.take() else {
+            return;
+        };
+        if band.drawn {
+            self.band_ended = true;
+        } else if !band.on_entry {
+            self.tab_mut().selected = band.kept;
+        }
+    }
+
     /// The selection, or the item under the cursor when nothing is selected.
     fn targets(&self) -> Vec<Entry> {
         let tab = self.tab();
@@ -2111,12 +2319,21 @@ impl Estiba {
             }
             tab.selected.clear();
         });
+        self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
+            let before = clip.paths.len();
             clip.paths
                 .retain(|path| !change.gone.iter().any(|gone| path.starts_with(gone)));
+            // What is gone cannot be pasted, here or anywhere else. The
+            // list another program wrote is only ever emptied, since it may
+            // hold more than names.
             if clip.paths.is_empty() {
+                clip::clear();
                 self.clipboard = None;
+            } else if clip.own && clip.paths.len() < before {
+                clip::write(&clip.paths, clip.cut);
             }
+            self.clipboard_seen = clip::sequence();
         }
 
         let mut measure = Vec::new();
@@ -2188,24 +2405,51 @@ impl Estiba {
         if paths.is_empty() {
             return;
         }
+        if !clip::write(&paths, cut) {
+            self.notice = Some("Another program is using the clipboard. Try once more.".into());
+            return;
+        }
+        self.clipboard_seen = clip::sequence();
         self.notice = Some(
             format!(
-                "{} ready to {}. Ctrl+V puts {} in the folder you are in.",
+                "{} ready to {}. Ctrl+V pastes {} here or in another program.",
                 files::plural(paths.len() as u64, "item", "items"),
                 if cut { "move" } else { "copy" },
                 if paths.len() == 1 { "it" } else { "them" },
             )
             .into(),
         );
-        self.clipboard = Some(Clip { paths, cut });
+        self.clipboard = Some(Clip {
+            paths,
+            cut,
+            own: true,
+        });
+    }
+
+    /// Looks at the Windows clipboard again when it has changed, so that
+    /// what another program copied or cut can be pasted here.
+    pub fn sync_clipboard(&mut self) {
+        let sequence = clip::sequence();
+        if sequence == self.clipboard_seen {
+            return;
+        }
+        self.clipboard_seen = sequence;
+        self.clipboard = clip::read().map(|files| Clip {
+            paths: files.paths,
+            cut: files.cut,
+            own: false,
+        });
     }
 
     /// Copies or moves what Ctrl+C or Ctrl+X took into the folder of the
     /// active tab, in the background.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        self.sync_clipboard();
         let Some(clip) = &self.clipboard else {
-            self.notice =
-                Some("Nothing to paste. Copy with Ctrl+C or cut with Ctrl+X first.".into());
+            self.notice = Some(
+                "No files to paste. Copy with Ctrl+C or cut with Ctrl+X first, here or in another program."
+                    .into(),
+            );
             return;
         };
         let kind = if clip.cut {
@@ -2542,6 +2786,16 @@ impl Estiba {
                     self.transfer(kind, sources, folder, cx);
                 }
             }
+            Action::SelectAll | Action::Invert => {
+                let tab = &mut self.tabs[self.active];
+                tab.selected = tab
+                    .view
+                    .iter()
+                    .map(|&index| &tab.entries[index].path)
+                    .filter(|path| action == Action::SelectAll || !tab.selected.contains(*path))
+                    .cloned()
+                    .collect();
+            }
             Action::Rename => self.start_rename(),
             Action::NewFolder => self.new_folder(cx),
             Action::Undo => self.undo(cx),
@@ -2734,8 +2988,23 @@ impl Estiba {
                 let free = this.space_under(&root).map_or(0, |(free, _)| free);
                 forget(&mut scan, &scanning.gone);
                 this.disk.missed = false;
-                if scanning.before.is_some() {
+                // The scan this one replaces is what it is compared with,
+                // unless the user is already comparing with another. A scan
+                // too short for a first look replaces the one still on show.
+                let replaced = match &scanning.before {
+                    Some(before) => before.scan.clone(),
+                    None => this.scan.clone(),
+                }
+                .filter(|before| disk::same_place(&before.root, &scan.root));
+                let again = replaced.is_some();
+                if let Some(before) = replaced
+                    && !this.disk.comparing
+                {
+                    this.disk.earlier = Some(before);
+                }
+                if scanning.before.is_some() || again {
                     this.scan_free = free;
+                    this.disk.opened_from = None;
                     this.replace_scan(scan);
                     this.refresh_sizes();
                 } else {
@@ -2842,6 +3111,13 @@ impl Estiba {
         self.disk.opened_from = opened_from;
         self.disk.filtered = None;
         self.disk.missed = false;
+        let earlier = self.disk.earlier.as_ref().map(|earlier| &earlier.root);
+        let same = self.scan.as_ref().map(|scan| &scan.root).zip(earlier);
+        if !same.is_some_and(|(now, then)| disk::same_place(now, then)) {
+            self.disk.earlier = None;
+            self.disk.comparing = false;
+        }
+        self.forget_changes();
         self.scan_generation += 1;
         self.expanded = HashSet::from([scan::ROOT]);
         self.disk_cursor = 0;
@@ -2868,14 +3144,29 @@ impl Estiba {
         let Some(scan) = self.shown_scan() else {
             return;
         };
+        // While two scans are compared, what grew the most comes first.
+        let changes = self.changes();
+        let mut rows = Vec::new();
         let mut pending = vec![(scan::ROOT, 0u16)];
         while let Some((node, depth)) = pending.pop() {
-            self.rows.push((node, depth));
-            if self.expanded.contains(&node) {
-                let children = &scan.node(node).children;
-                pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+            rows.push((node, depth));
+            if !self.expanded.contains(&node) {
+                continue;
             }
+            let children = &scan.node(node).children;
+            let Some(changes) = changes else {
+                pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+                continue;
+            };
+            // Reversed first, so that what changed the same stays by size.
+            let mut children: Vec<u32> = children.iter().rev().copied().collect();
+            children.sort_by_cached_key(|&child| {
+                let was = changes.get(child as usize).copied().flatten();
+                disk::growth(scan.node(child).size, was)
+            });
+            pending.extend(children.into_iter().map(|child| (child, depth + 1)));
         }
+        self.rows = rows;
         self.disk_cursor = selected
             .and_then(|node| self.rows.iter().position(|&(row, _)| row == node))
             .unwrap_or(0)
@@ -3422,14 +3713,8 @@ impl Estiba {
                     self.refresh_drives();
                     self.reload_tab(None);
                 }
-                "a" if self.mode == Mode::Browse => {
-                    let tab = &mut self.tabs[self.active];
-                    tab.selected = tab
-                        .view
-                        .iter()
-                        .map(|&index| tab.entries[index].path.clone())
-                        .collect();
-                }
+                "a" if self.mode == Mode::Browse => self.run_action(Action::SelectAll, cx),
+                "i" if self.mode == Mode::Browse => self.run_action(Action::Invert, cx),
                 "c" if modifiers.shift && self.mode == Mode::Browse => {
                     self.run_action(Action::CopyAcross, cx);
                 }
@@ -3492,6 +3777,18 @@ impl Estiba {
             self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
             return;
         }
+        // With Shift, a key that moves the cursor selects from where the
+        // first such key found it to where this one leaves it.
+        let moves = matches!(key, "down" | "up" | "pagedown" | "pageup" | "home" | "end")
+            || (grid && matches!(key, "left" | "right"));
+        if shift && moves {
+            let tab = self.tab();
+            let from = tab.anchor.unwrap_or(tab.cursor);
+            self.browse_key(key, typed, false, window, cx);
+            self.select_range(from, self.tab().cursor);
+            return;
+        }
+        self.tab_mut().anchor = None;
         match key {
             "f10" if shift => self.open_menu_at_cursor(window),
             "apps" | "menu" => self.open_menu_at_cursor(window),
@@ -3519,25 +3816,10 @@ impl Estiba {
             "v" => self.set_layout(self.tab().layout.next(), cx),
             // Thumbnails run both ways, so the arrows move among them and
             // only Enter and Backspace change folder.
-            "down" | "up" | "left" | "right" if grid && shift => {
-                let cursor = self.tab().cursor;
-                self.toggle_selected(cursor);
-                self.move_cursor(match key {
-                    "down" => across,
-                    "up" => -across,
-                    "right" => 1,
-                    _ => -1,
-                });
-            }
             "down" | "j" if grid => self.move_cursor(across),
             "up" | "k" if grid => self.move_cursor(-across),
             "right" | "l" if grid => self.move_cursor(1),
             "left" | "h" if grid => self.move_cursor(-1),
-            "down" | "up" if shift => {
-                let cursor = self.tab().cursor;
-                self.toggle_selected(cursor);
-                self.move_cursor(if key == "down" { 1 } else { -1 });
-            }
             "down" | "j" => self.move_cursor(1),
             "up" | "k" => self.move_cursor(-1),
             "pagedown" => self.move_cursor(page.max(1)),
@@ -3570,7 +3852,12 @@ impl Estiba {
                     }
                 } else if self.job.is_some() {
                     self.cancel_job();
-                } else if self.clipboard.take().is_none() {
+                } else if self.clipboard.as_ref().is_some_and(|clip| clip.own) {
+                    clip::clear();
+                    self.clipboard = None;
+                    self.clipboard_seen = clip::sequence();
+                    self.notice = None;
+                } else {
                     self.notice = None;
                 }
             }
@@ -4150,6 +4437,34 @@ mod tests {
             tab.other
                 .as_ref()
                 .is_some_and(|other| other.other.is_none())
+        );
+    }
+
+    #[test]
+    fn a_box_touches_the_rows_and_the_thumbnails_under_it() {
+        let mut tab = Tab::new(PathBuf::from("folder"));
+        tab.view = (0..10).collect();
+        let (a, b) = ((40., ROW_H * 1.5), (5., ROW_H * 3.2));
+        assert_eq!(tab.touched(300., a, b), vec![1, 2, 3]);
+        assert_eq!(tab.touched(300., b, a), vec![1, 2, 3]);
+        let row = |line: f32| (0., ROW_H * line);
+        assert_eq!(tab.touched(300., row(8.5), row(40.)), vec![8, 9]);
+        assert_eq!(tab.touched(300., row(-2.), row(0.5)), vec![0]);
+        assert!(tab.touched(300., row(10.5), row(12.)).is_empty());
+        assert!(tab.touched(300., row(-2.), row(-0.1)).is_empty());
+
+        tab.layout = Layout::Grid;
+        tab.across = 4;
+        let width = 4. * GRID_TILE_W + 2. * GRID_PAD;
+        let tile = |column: f32, line: f32| (GRID_PAD + GRID_TILE_W * column, GRID_ROW_H * line);
+        assert_eq!(
+            tab.touched(width, tile(1.5, 0.5), tile(2.5, 1.5)),
+            vec![1, 2, 5, 6]
+        );
+        // The last line has two thumbnails.
+        assert_eq!(
+            tab.touched(width, tile(0.5, 2.5), tile(3.5, 2.5)),
+            vec![8, 9]
         );
     }
 }

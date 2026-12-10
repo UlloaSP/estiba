@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::{
     app::{Estiba, TileCache},
-    disk::{FILES_SHOWN, Pane},
+    disk::{self, FILES_SHOWN, Pane},
     files::{self, format_count, format_size},
     query::Query,
     scan::{self, Scan},
@@ -117,7 +117,9 @@ impl Estiba {
         if self.scan_free > 0 && !narrowed {
             summary.push_str(&format!(", {} free", format_size(self.scan_free)));
         }
+        let earlier = self.compared_with().filter(|_| !nothing);
         match &self.disk.opened_from {
+            _ if earlier.is_some() => {}
             Some(file) => summary.push_str(&format!(
                 ". Opened from {}, scanned on {}.",
                 file.file_name().unwrap_or_default().to_string_lossy(),
@@ -134,12 +136,30 @@ impl Estiba {
                 scan.elapsed.as_secs_f32()
             )),
         }
-        if scan.unreadable > 0 {
+        if scan.unreadable > 0 && earlier.is_none() {
             summary.push_str(&format!(
                 " {} could not be opened.",
                 files::plural(scan.unreadable, "folder", "folders")
             ));
         }
+        if let Some(earlier) = earlier {
+            let then = DateTime::<Local>::from(earlier.finished);
+            let when = if then.date_naive() == Local::now().date_naive() {
+                then.format("at %H:%M")
+            } else {
+                then.format("on %Y-%m-%d")
+            };
+            let was = self.changes().and_then(|sizes| sizes.first().copied());
+            summary.push_str(&match was.map(|was| disk::growth(scan.total(), was)) {
+                None => format!(". Comparing with the scan made {when}."),
+                Some(0) => format!(", the same as {when}."),
+                Some(gained) if gained > 0 => {
+                    format!(", {} more than {when}.", format_size(gained as u64))
+                }
+                Some(lost) => format!(", {} less than {when}.", format_size(lost.unsigned_abs())),
+            });
+        }
+        let comparing = earlier.is_some();
         let root = scan.root.clone();
         let scan_row = div()
             .h(px(40.))
@@ -151,22 +171,60 @@ impl Estiba {
             .border_b_1()
             .border_color(c(LINE))
             .child(clipped(summary).flex_1().text_color(c(TEXT_2)))
-            .child(
-                button("export-scan", "Export CSV", ButtonKind::Plain, false)
+            .when(comparing, |row| {
+                row.child(
+                    button(
+                        "compare-other",
+                        if narrow {
+                            "Other scan"
+                        } else {
+                            "Compare with another"
+                        },
+                        ButtonKind::Plain,
+                        false,
+                    )
                     .h(px(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.export_scan(cx);
+                        this.toggle_compare(true, cx);
                         cx.notify();
                     })),
-            )
+                )
+            })
             .child(
-                button("save-map", "Save picture", ButtonKind::Plain, false)
-                    .h(px(26.))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.save_map_picture(cx);
-                        cx.notify();
-                    })),
+                button(
+                    "compare",
+                    if comparing {
+                        "Stop comparing"
+                    } else {
+                        "Compare"
+                    },
+                    ButtonKind::Plain,
+                    false,
+                )
+                .h(px(26.))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_compare(false, cx);
+                    cx.notify();
+                })),
             )
+            .when(!comparing, |row| {
+                row.child(
+                    button("export-scan", "Export CSV", ButtonKind::Plain, false)
+                        .h(px(26.))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.export_scan(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("save-map", "Save picture", ButtonKind::Plain, false)
+                        .h(px(26.))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.save_map_picture(cx);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 button("rescan", "Rescan", ButtonKind::Plain, false)
                     .h(px(26.))
@@ -251,6 +309,7 @@ impl Estiba {
         roomy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let comparing = self.compared_with().is_some();
         let header = div()
             .h(px(28.))
             .pl(px(12.))
@@ -265,7 +324,10 @@ impl Estiba {
             .line_height(px(16.))
             .text_color(c(TEXT_3))
             .child(div().flex_1().child("Name"))
-            .child(column_label("Of parent", 86.))
+            .child(column_label(
+                if comparing { "Change" } else { "Of parent" },
+                86.,
+            ))
             .child(column_label("Size", 64.))
             .when(roomy, |header| header.child(column_label("On disk", 64.)))
             .when(!narrow, |header| header.child(column_label("Files", 64.)));
@@ -384,26 +446,42 @@ impl Estiba {
                                 .when(marked, |row| {
                                     row.child(icon("icons/trash-2.svg", 12., danger))
                                 })
-                                .child(meter(
-                                    share,
-                                    40.,
-                                    4.,
-                                    fill,
-                                    if on_bone {
-                                        METER_TRACK_ON_BONE
-                                    } else {
-                                        METER_TRACK
-                                    },
-                                ))
-                                .child(small_cell(
-                                    if share >= 0.9995 {
-                                        "100%".to_string()
-                                    } else {
-                                        format!("{:.1}%", share * 100.)
-                                    },
-                                    40.,
-                                    secondary,
-                                ))
+                                .when(comparing, |row| {
+                                    let was = this
+                                        .changes()
+                                        .map(|sizes| sizes.get(node as usize).copied().flatten());
+                                    let grew =
+                                        was.is_some_and(|was| disk::growth(info.size, was) > 0);
+                                    row.child(small_cell(
+                                        was.map_or_else(String::new, |was| {
+                                            disk::change_label(info.size, was)
+                                        }),
+                                        86.,
+                                        if grew { text } else { secondary },
+                                    ))
+                                })
+                                .when(!comparing, |row| {
+                                    row.child(meter(
+                                        share,
+                                        40.,
+                                        4.,
+                                        fill,
+                                        if on_bone {
+                                            METER_TRACK_ON_BONE
+                                        } else {
+                                            METER_TRACK
+                                        },
+                                    ))
+                                    .child(small_cell(
+                                        if share >= 0.9995 {
+                                            "100%".to_string()
+                                        } else {
+                                            format!("{:.1}%", share * 100.)
+                                        },
+                                        40.,
+                                        secondary,
+                                    ))
+                                })
                                 .child(small_cell(
                                     if info.linked {
                                         "link".to_string()
@@ -773,6 +851,19 @@ impl Estiba {
                 };
                 if info.is_dir {
                     facts.push(files::plural(info.files, "file", "files"));
+                }
+                if let Some(sizes) = self.changes() {
+                    let was = sizes.get(node as usize).copied().flatten();
+                    match (was, disk::growth(info.size, was)) {
+                        (None, _) => facts.push("new".to_string()),
+                        (_, 0) => {}
+                        (_, gained) if gained > 0 => {
+                            facts.push(format!("{} more", format_size(gained as u64)))
+                        }
+                        (_, lost) => {
+                            facts.push(format!("{} less", format_size(lost.unsigned_abs())))
+                        }
+                    }
                 }
                 (scan.path_of(node).display().to_string(), facts)
             }

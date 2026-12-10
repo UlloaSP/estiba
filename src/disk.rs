@@ -82,6 +82,22 @@ pub fn age_bands(scan: &Scan, now: SystemTime) -> Vec<AgeBand> {
     bands
 }
 
+/// How many bytes a node gained since the earlier scan, given what it
+/// measured there. What was not there gained all it has.
+pub fn growth(size: u64, was: Option<u64>) -> i64 {
+    size as i64 - was.unwrap_or(0) as i64
+}
+
+/// The change as the tree shows it. Nothing for what stayed the same.
+pub fn change_label(size: u64, was: Option<u64>) -> String {
+    match (was, growth(size, was)) {
+        (None, _) => "new".into(),
+        (_, 0) => String::new(),
+        (_, gained) if gained > 0 => format!("+{}", format_size(gained as u64)),
+        (_, lost) => format!("\u{2212}{}", format_size(lost.unsigned_abs())),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pane {
     #[default]
@@ -112,6 +128,16 @@ pub struct DiskView {
     /// True when the disk changed faster than the scan could follow, so
     /// that some of its numbers may be old.
     pub missed: bool,
+    /// An earlier scan of the same place, to compare this one with.
+    pub earlier: Option<Arc<Scan>>,
+    /// Whether the tree shows what changed since `earlier`.
+    pub comparing: bool,
+    /// What each node of the shown scan measured in `earlier`, once counted.
+    changes: Option<Vec<Option<u64>>>,
+    /// Which count of `changes` is the current one, and the last one asked
+    /// for. The first moves whenever the shown scan numbers its nodes anew.
+    compare_run: u64,
+    compare_asked: Option<u64>,
     pub types_cursor: usize,
     pub files_cursor: usize,
     pub types_scroll: UniformListScrollHandle,
@@ -140,6 +166,11 @@ impl Default for DiskView {
             ages_of: (0, 0),
             opened_from: None,
             missed: false,
+            earlier: None,
+            comparing: false,
+            changes: None,
+            compare_run: 0,
+            compare_asked: None,
             types_cursor: 0,
             files_cursor: 0,
             types_scroll: UniformListScrollHandle::new(),
@@ -197,12 +228,19 @@ impl Estiba {
                 self.disk = DiskView {
                     revision: self.disk.revision + 1,
                     by_age: self.disk.by_age,
+                    compare_run: self.disk.compare_run + 1,
                     ..DiskView::default()
                 };
             }
             return;
         };
         self.sync_filter(&scan, cx);
+        if self.changes_wanted()
+            && self.disk.changes.is_none()
+            && self.disk.compare_asked != Some(self.disk.compare_run)
+        {
+            self.count_changes(cx);
+        }
         if self.disk.by_age
             && let Some(shown) = self.shown_scan()
         {
@@ -269,6 +307,7 @@ impl Estiba {
         self.disk.files_cursor = 0;
         self.disk.revision += 1;
         self.hover_node = None;
+        self.forget_changes();
         self.rows.clear();
         self.rebuild_rows();
         if let Some(node) = places.cursor.and_then(|path| scan.find(&path))
@@ -302,6 +341,136 @@ impl Estiba {
         self.restore_places(places);
         (self.disk.types_cursor, self.disk.files_cursor) = lists;
         self.hover_node = hover.and_then(|path| self.scan.as_ref()?.find(&path));
+    }
+
+    /// True while there is an earlier scan to compare with and the user asked
+    /// for it. A scan that is still running is not compared: it would show
+    /// everything it has not reached yet as lost.
+    fn changes_wanted(&self) -> bool {
+        self.disk.comparing && self.disk.earlier.is_some() && !self.scan_is_live()
+    }
+
+    /// What each node of the shown scan measured in the earlier one, when
+    /// the two are being compared and that has been counted.
+    pub fn changes(&self) -> Option<&[Option<u64>]> {
+        self.disk
+            .changes
+            .as_deref()
+            .filter(|_| self.changes_wanted())
+    }
+
+    /// The earlier scan, while this one is being compared with it.
+    pub fn compared_with(&self) -> Option<&Arc<Scan>> {
+        self.disk.earlier.as_ref().filter(|_| self.changes_wanted())
+    }
+
+    /// Drops what was counted for a scan whose nodes are no longer the ones
+    /// on show.
+    pub fn forget_changes(&mut self) {
+        self.disk.changes = None;
+        self.disk.compare_run += 1;
+    }
+
+    fn count_changes(&mut self, cx: &mut Context<Self>) {
+        let (Some(shown), Some(earlier)) = (self.shown_scan(), self.disk.earlier.clone()) else {
+            return;
+        };
+        let run = self.disk.compare_run;
+        self.disk.compare_asked = Some(run);
+        // Under a filter, the earlier scan is narrowed the same way first.
+        let query = self
+            .disk
+            .filtered
+            .is_some()
+            .then(|| Query::parse(&self.disk.filter));
+        cx.spawn(async move |this, cx| {
+            let sizes = cx
+                .background_spawn(async move {
+                    match query {
+                        Some(query) => shown.sizes_in(&earlier.filtered(&query, SystemTime::now())),
+                        None => shown.sizes_in(&earlier),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.disk.compare_run != run {
+                    return;
+                }
+                this.disk.changes = Some(sizes);
+                this.rebuild_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Turns the comparison with the earlier scan on or off. Without an
+    /// earlier scan, or when asked to `choose`, it asks for a saved one.
+    pub fn toggle_compare(&mut self, choose: bool, cx: &mut Context<Self>) {
+        if self.scan_is_live() {
+            self.notice = Some("The scan is still running. Compare it when it is done.".into());
+        } else if choose || self.disk.earlier.is_none() {
+            self.choose_earlier_scan(cx);
+        } else {
+            self.disk.comparing = !self.disk.comparing;
+            self.rebuild_rows();
+        }
+    }
+
+    /// Asks for a table of an earlier scan of the same place, and compares
+    /// the scan on show with it.
+    fn choose_earlier_scan(&mut self, cx: &mut Context<Self>) {
+        if self.scan.is_none() {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Compare with".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = file_name(&path);
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(format!("Opening {name}.").into());
+                cx.notify();
+            });
+            let read = cx.background_spawn(async move { read_saved(&path) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = match read {
+                    Ok(earlier) => this.compare_with(earlier, &name).err().map(Into::into),
+                    Err(problem) => Some(problem.into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Compares the scan on show with `earlier`, read from the file `name`.
+    /// Says why not when the two are not of the same place.
+    fn compare_with(&mut self, earlier: Scan, name: &str) -> Result<(), String> {
+        let Some(scan) = &self.scan else {
+            return Ok(());
+        };
+        if !same_place(&scan.root, &earlier.root) {
+            return Err(format!(
+                "{name} is a scan of {}, and this one is of {}.",
+                files::place_name(&earlier.root),
+                files::place_name(&scan.root)
+            ));
+        }
+        self.disk.earlier = Some(Arc::new(earlier));
+        self.disk.comparing = true;
+        self.forget_changes();
+        self.rebuild_rows();
+        Ok(())
     }
 
     /// Narrows the scan to `filter`, or shows all of it again when the text
@@ -492,6 +661,10 @@ impl Estiba {
             }
             "a" => {
                 self.show_ages(!self.disk.by_age);
+                return true;
+            }
+            "c" => {
+                self.toggle_compare(shift, cx);
                 return true;
             }
             "escape" => {
@@ -716,16 +889,7 @@ impl Estiba {
             });
             let source = path.clone();
             let read = cx
-                .background_spawn(async move {
-                    let file = File::open(&source).map_err(|error| {
-                        format!("{} could not be opened: {error}.", file_name(&source))
-                    })?;
-                    let written = file
-                        .metadata()
-                        .and_then(|meta| meta.modified())
-                        .unwrap_or_else(|_| SystemTime::now());
-                    export::read_csv(BufReader::new(file), written)
-                })
+                .background_spawn(async move { read_saved(&source) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match read {
@@ -742,6 +906,22 @@ impl Estiba {
         })
         .detach();
     }
+}
+
+/// Reads a table written by `export_scan` or by WizTree.
+fn read_saved(path: &Path) -> Result<Scan, String> {
+    let file = File::open(path)
+        .map_err(|error| format!("{} could not be opened: {error}.", file_name(path)))?;
+    let written = file
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .unwrap_or_else(|_| SystemTime::now());
+    export::read_csv(BufReader::new(file), written)
+}
+
+/// Whether two scans measured the same drive or folder.
+pub fn same_place(one: &Path, other: &Path) -> bool {
+    one.as_os_str().eq_ignore_ascii_case(other.as_os_str())
 }
 
 fn file_name(path: &Path) -> String {

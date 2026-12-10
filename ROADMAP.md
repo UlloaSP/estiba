@@ -14,9 +14,9 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Sort by name, size, date or type
 - [x] Details view with date, type and size columns; thumbnail grid for photo folders
 - [x] Folders refresh by themselves when their contents change
-- [ ] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
+- [x] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
 - [x] Copy, move, rename, new folder, with undo
-- [ ] Copy and paste to and from Windows Explorer and other apps
+- [x] Copy and paste to and from Windows Explorer and other apps
 - [x] Progress and cancel for long copies and moves
 - [ ] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [ ] Bulk rename
@@ -78,12 +78,12 @@ Everything WizTree does:
 - [x] Every file in one list sorted by size, not only the largest few
 - [x] Scan several drives into one map
 - [x] Treemap saved as an image
-- [x] Live updates as files change, so a scan does not go stale
 
 And what it does not:
 
-- [ ] Compare two scans to see what grew
-- [ ] Duplicate finder
+- [x] Live updates as files change, so a scan does not go stale
+- [x] Compare two scans to see what grew
+- [x] Duplicate finder
 
 ## Clearing out
 

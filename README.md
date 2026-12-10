@@ -25,20 +25,22 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too. When another program adds, changes or removes a file, the folder shows it by itself.
 - **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
-- **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Once it is done it keeps up with the disk: what other programs write, grow or delete shows in a second or two, with no new scan. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture.
+- **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Once it is done it keeps up with the disk: what other programs write, grow or delete shows in a second or two, with no new scan. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
-- **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
+- **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
+- **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. What you copy or cut here pastes in Explorer and in other programs, and what you copy or cut there pastes here. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
-- **What Windows is holding.** A third page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
+- **Duplicates.** The next page finds the files of a scan that have the same content. It compares sizes first, which the scan already knows, and reads only the files that share one. Each group says how much its extra copies take, and the groups that give back most come first. `M` adds a copy to the list and `A` adds all but one. One copy of a group always stays. Files under 64 KB are left out, and two names of one file (a hard link) are not two copies.
+- **What Windows is holding.** Another page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
 - **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
-Estiba is early. Copy and paste with other apps is not there yet. Neither are archives opened as folders, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
+Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
@@ -75,6 +77,8 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `←` `→` `h` `l` in thumbnails | Move across; `Enter` and `Backspace` change folder |
 | `Home` `End` or `g` `G`      | First, last                          |
 | `Space`                      | Select                               |
+| `Shift` with a key that moves | Select from where you started to the cursor |
+| `Ctrl+A` `Ctrl+I`            | Select all, invert the selection     |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
 | `F2`                         | Rename                               |
 | `Ctrl+Shift+N`               | New folder                           |
@@ -94,17 +98,18 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `/`                          | Filter the folder, or the scan       |
 | `Tab` `Shift+Tab`            | Next list or page, previous          |
 | `Z` `Shift+Z`                | Zoom the map into the folder, out    |
-| `A`                          | File types or ages; add a group      |
+| `A`                          | File types or ages; add a group, or every copy but one |
 | `Ctrl+S` `Ctrl+Shift+S`      | Export the scan, save the map        |
+| `C` `Shift+C`                | Compare with the scan before, or with a saved one |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
 | `Ctrl+L`                     | Type a path                          |
 | `Ctrl+H`                     | Show or hide hidden files            |
 | `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
 | `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
 | `Alt+←` `Alt+→`              | Back, forward                        |
-| `F5`                         | Refresh, or rescan in disk usage     |
+| `F5`                         | Refresh, rescan in disk usage, or look for duplicates again |
 | `Enter`, a letter, `Ctrl+A`  | Scan the open folder, that drive, every drive |
-| `Esc`                        | Back out, or stop a running scan     |
+| `Esc`                        | Back out, or stop a running scan or search |
 | `Ctrl+,`                     | Version and updates                  |
 
 ## "Why another file explorer?"

@@ -1,15 +1,16 @@
 //! The pages of the deletion list mode beyond the list itself: what a scan
-//! suggests clearing, what Windows is holding, and the log of what was
-//! deleted.
+//! suggests clearing, the files with the same content, what Windows is
+//! holding, and the log of what was deleted.
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
+    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::{
     app::{Estiba, Mode},
-    cleanup::{LogRow, Page, Row, name_of},
+    cleanup::{DupeRow, LogRow, Page, Row, Search, name_of},
+    duplicates,
     files::{self, format_clock, format_count, format_date, format_size, format_time},
     held::Size,
     theme::*,
@@ -23,11 +24,13 @@ impl Estiba {
     pub fn render_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (suggested, suggested_size) = self.suggested_total();
         let held = self.held_total();
+        let (_, extra) = self.dupes_total();
         let segments = Page::ALL.into_iter().enumerate().map(|(index, page)| {
             let on = self.cleanup.page == page;
             let count = match page {
                 Page::Marked if !self.marks.is_empty() => Some(self.marks.len().to_string()),
                 Page::Suggestions if suggested > 0 => Some(format_size(suggested_size)),
+                Page::Duplicates if extra > 0 => Some(format_size(extra)),
                 Page::Windows if held > 0 => Some(format_size(held)),
                 _ => None,
             };
@@ -66,6 +69,26 @@ impl Estiba {
                 scan.root.display(),
                 format_clock(scan.finished)
             ),
+            (Page::Duplicates, Some(scan)) if !self.cleanup.dupes.rows.is_empty() => {
+                let dupes = &self.cleanup.dupes;
+                match dupes.search {
+                    Search::Running => self.dupes_progress(),
+                    Search::Stopped => match dupes.candidates {
+                        Some((all, _)) => format!(
+                            "Stopped after {} of {}",
+                            format_count(dupes.compared),
+                            files::plural(all, "file", "files")
+                        ),
+                        None => "Stopped".to_string(),
+                    },
+                    _ => format!(
+                        "{} compared, from the scan of {} at {}",
+                        files::plural(dupes.compared, "file", "files"),
+                        files::place_name(&scan.root),
+                        format_clock(scan.finished)
+                    ),
+                }
+            }
             (Page::Windows, _) => {
                 "Estiba does not delete these. Each one says how Windows gives the space back."
                     .to_string()
@@ -101,6 +124,10 @@ impl Estiba {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(c(TEXT_2)),
+            )
+            .when(
+                self.cleanup.page == Page::Duplicates && !self.cleanup.dupes.rows.is_empty(),
+                |row| row.child(self.render_dupes_button(cx)),
             )
     }
 
@@ -953,5 +980,470 @@ impl Estiba {
                         "What went to the Recycle Bin frees its space when the bin is emptied. The log keeps the newest 500 deletions.",
                     ),
             )
+    }
+}
+
+const SAME_SIZE_FLOOR: &str = "64 KB";
+
+fn small_button(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(24.))
+        .px(px(10.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(c(LINE_2))
+        .bg(c(RAISED))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .hover(|style| style.bg(c(RAISED_HOVER)))
+        .child(label)
+}
+
+impl Estiba {
+    /// How far a running search is: files dealt with, and what was read.
+    fn dupes_progress(&self) -> String {
+        let dupes = &self.cleanup.dupes;
+        let Some(progress) = &dupes.progress else {
+            return String::new();
+        };
+        let done = progress.files.load(std::sync::atomic::Ordering::Relaxed);
+        let read = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        match dupes.candidates {
+            Some((all, _)) => format!(
+                "{} of {} compared, {} read",
+                format_count(done),
+                files::plural(all, "file", "files"),
+                format_size(read)
+            ),
+            None => format!("{} read", format_size(read)),
+        }
+    }
+
+    /// Stops a running search, or starts one again.
+    fn render_dupes_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.cleanup.dupes.search == Search::Running {
+            small_button("dupes-stop", "Stop")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.stop_dupes();
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            small_button("dupes-again", "Look again")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.start_dupes(cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        }
+    }
+
+    pub fn render_dupes(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.cleanup.dupes.rows.is_empty() {
+            return self.render_no_dupes(cx);
+        }
+        let list = uniform_list(
+            "duplicates",
+            self.cleanup.dupes.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| match this.cleanup.dupes.rows[index] {
+                        DupeRow::Group(group) => this.render_dupe_group(index, group, cx),
+                        DupeRow::Copy(group, copy) => this.render_dupe_copy(index, group, copy, cx),
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.cleanup.dupes.scroll)
+        .flex_1()
+        .min_h_0();
+
+        div()
+            .size_full()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_dupe_group(&self, index: usize, group: usize, cx: &mut Context<Self>) -> AnyElement {
+        let info: &duplicates::Group = &self.cleanup.dupes.groups[group];
+        let on_bone = index == self.cleanup.dupes.cursor;
+        let open = self.dupe_group_is_open(info);
+        let marked = self.marked_in_dupes(info);
+        let staying = info.copies.len() - marked;
+        let name = name_of(&info.copies[0].path);
+        let category = Category::from_name(&name);
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+        let danger = if on_bone { DANGER_ON_BONE } else { DANGER };
+
+        list_item(
+            div()
+                .id(("dupe-group", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_dupe_group_open(group);
+                    cx.notify();
+                }))
+                .child(icon(
+                    if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    },
+                    12.,
+                    secondary,
+                ))
+                .child(icon(
+                    category.icon(),
+                    16.,
+                    if on_bone { ON_BONE } else { category.color() },
+                ))
+                .child(
+                    clipped(name)
+                        .flex_initial()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(c(secondary))
+                        .child(format!(
+                            "{} copies, {} each",
+                            info.copies.len(),
+                            format_size(info.size)
+                        )),
+                )
+                .child(div().flex_1())
+                .when(marked > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(c(danger))
+                            .child(if staying == 0 {
+                                "No copy stays".to_string()
+                            } else {
+                                format!("{marked} on the list")
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .w(px(104.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} extra", format_size(info.extra()))),
+                )
+                .child(
+                    div()
+                        .id(("dupe-group-add", index))
+                        .w(px(84.))
+                        .h(px(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(c(LINE_2))
+                        .bg(c(RAISED))
+                        .text_size(px(12.))
+                        .text_color(c(TEXT))
+                        .hover(|style| style.bg(c(RAISED_HOVER)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cleanup.dupes.cursor = index;
+                            this.toggle_dupe_group_marks(group, cx);
+                            cx.notify();
+                        }))
+                        .child(if staying > 1 {
+                            "All but one"
+                        } else {
+                            "Off the list"
+                        }),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_dupe_copy(
+        &self,
+        index: usize,
+        group: usize,
+        copy: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let copy = &self.cleanup.dupes.groups[group].copies[copy];
+        let on_bone = index == self.cleanup.dupes.cursor;
+        let marked = self.is_on_the_list(&copy.path);
+        let text = if on_bone { ON_BONE } else { TEXT };
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+        let tertiary = if on_bone { ON_BONE_2 } else { TEXT_3 };
+        let danger = if on_bone { DANGER_ON_BONE } else { DANGER };
+        let button_hover = if on_bone { METER_TRACK_ON_BONE } else { RAISED };
+        let location = copy
+            .path
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        let row_button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id((id, index))
+                .size(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .hover(move |style| style.bg(c(button_hover)))
+                .child(icon(glyph, 14., secondary))
+        };
+
+        list_item(
+            div()
+                .id(("dupe", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(26.))
+                .pr(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(text))
+                .when(on_bone, |row| row.bg(c(BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.cleanup.dupes.cursor = index;
+                    cx.notify();
+                }))
+                .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
+                    gutter.child(icon("icons/trash-2.svg", 12., danger))
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(clipped(name_of(&copy.path)).line_height(px(17.)))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
+                                .text_size(px(12.))
+                                .line_height(px(15.))
+                                .text_color(c(tertiary))
+                                .child(location),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(128.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .text_size(px(12.))
+                        .text_color(c(if marked { danger } else { secondary }))
+                        .child(format_time(copy.modified)),
+                )
+                .child(
+                    row_button("dupe-show", "icons/folder-open.svg").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.show_dupe_in_browse(index);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    row_button(
+                        "dupe-add",
+                        if marked {
+                            "icons/x.svg"
+                        } else {
+                            "icons/plus.svg"
+                        },
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cleanup.dupes.cursor = index;
+                            this.toggle_dupe(index, cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_no_dupes(&self, cx: &mut Context<Self>) -> AnyElement {
+        enum Next {
+            Nothing,
+            Scan,
+            Look,
+            Stop,
+            Again,
+        }
+        let dupes = &self.cleanup.dupes;
+        let scan = self.scan.as_ref().filter(|_| !self.scan_is_live());
+        let (title, detail, next): (&str, String, Next) = match (scan, dupes.search) {
+            (None, _) if self.scanning.is_some() => (
+                "Scanning",
+                "Duplicates can be looked for when the scan ends.".to_string(),
+                Next::Nothing,
+            ),
+            (None, _) => (
+                "Duplicates are found in a scan",
+                "Scan a drive or a folder. Estiba then reads the files that have the size of another one, and lists the ones with the same content.".to_string(),
+                Next::Scan,
+            ),
+            (Some(_), Search::Running) => (
+                "Reading files",
+                format!(
+                    "{}. Groups show here as they are found.",
+                    self.dupes_progress()
+                ),
+                Next::Stop,
+            ),
+            (Some(_), Search::Done) => (
+                "No duplicates",
+                format!(
+                    "None of the {} that have the size of another one has the same content.",
+                    files::plural(dupes.compared, "file", "files")
+                ),
+                Next::Again,
+            ),
+            (Some(_), Search::Stopped) => (
+                "Stopped",
+                format!(
+                    "Nothing was found in the {} dealt with so far.",
+                    files::plural(dupes.compared, "file", "files")
+                ),
+                Next::Again,
+            ),
+            (Some(scan), Search::NotRun) => match dupes.candidates {
+                Some((0, _)) => (
+                    "No two files have the same size",
+                    format!(
+                        "The scan of {} holds no two files of {SAME_SIZE_FLOOR} or more with the same size, so none is a copy of another.",
+                        files::place_name(&scan.root)
+                    ),
+                    Next::Nothing,
+                ),
+                Some((count, bytes)) => (
+                    "Look for files with the same content",
+                    format!(
+                        "{} of {SAME_SIZE_FLOOR} or more have the size of another one, {} in all. Estiba reads them to tell which are the same. Nothing is marked until you say so.",
+                        files::plural(count, "file", "files"),
+                        format_size(bytes)
+                    ),
+                    Next::Look,
+                ),
+                None => ("", String::new(), Next::Nothing),
+            },
+        };
+
+        let action = match next {
+            Next::Nothing => None,
+            Next::Scan => Some((
+                button("dupes-scan", "Go to disk usage", ButtonKind::Primary, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.set_mode(Mode::Disk);
+                        cx.notify();
+                    }),
+                ),
+                "Enter",
+            )),
+            Next::Look => Some((
+                button(
+                    "dupes-look",
+                    "Look for duplicates",
+                    ButtonKind::Primary,
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.start_dupes(cx);
+                    cx.notify();
+                })),
+                "Enter",
+            )),
+            Next::Stop => Some((
+                button("dupes-stop-big", "Stop", ButtonKind::Plain, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.stop_dupes();
+                        cx.notify();
+                    },
+                )),
+                "Esc",
+            )),
+            Next::Again => Some((
+                button("dupes-again-big", "Look again", ButtonKind::Plain, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_dupes(cx);
+                        cx.notify();
+                    }),
+                ),
+                "F5",
+            )),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(520.))
+                    .px(px(20.))
+                    .text_color(c(TEXT_2))
+                    .text_center()
+                    .child(detail),
+            )
+            .when_some(action, |block, (button, key)| {
+                block.child(
+                    div()
+                        .pt(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(button)
+                        .child(keycap(key)),
+                )
+            })
+            .into_any_element()
     }
 }
