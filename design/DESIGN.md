@@ -149,7 +149,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 Disk usage is a separate mode, and it is also woven into browsing:
 
-- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
+- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Where no scan covers the folder, Estiba measures its folders in the background, from the top of the list down: a folder row shows no size and no meter until its own is known, and the status bar says "12 items, 3.4 GB so far" until all are. A size is kept for the next visit and measured again when something below the folder changes, when the folder comes back on show after half a minute or more, and on R or F5. Nothing is measured while a scan runs.
 - The folder preview shows a split bar by category, the totals, and the six largest children.
 - In disk-usage mode, the tree, the treemap, the "Files by size" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
 - One list has the keys at a time: the tree, "File types" or "Files by size". Its cursor is bone, and the others keep theirs in the raised grey. `Tab` moves between them.

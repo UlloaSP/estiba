@@ -33,7 +33,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Network shares, WSL and long paths
 - [ ] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
-- [ ] Folder sizes measured in the background, without a scan
+- [x] Folder sizes measured in the background, without a scan
 - [ ] Compare two folders and sync one to the other
 - [ ] Git status next to files in a repository
 - [ ] Tags and colour labels
