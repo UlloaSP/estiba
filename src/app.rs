@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::{
     caution::Caution,
-    cleanup::Cleanup,
+    cleanup::{Cleanup, name_of},
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
@@ -533,6 +533,28 @@ impl BulkRename {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// Open lately.
+    Recent,
+    /// One of the bookmarks every rail has.
+    Fixed,
+    /// A bookmark the user added.
+    Kept,
+}
+
+/// A folder to go to: a row of the list that Ctrl+G opens.
+pub struct Place {
+    pub path: PathBuf,
+    pub label: String,
+    pub icon: &'static str,
+    pub kind: PlaceKind,
+}
+
+/// How long a folder stays open before it counts as one that was open
+/// lately. One that is only passed through does not.
+const LINGER: Duration = Duration::from_millis(1500);
+
 /// Something Ctrl+Z can take back.
 enum Undo {
     Rename {
@@ -783,6 +805,15 @@ pub struct Estiba {
     pub active: usize,
     pub drives: Vec<Drive>,
     pub bookmarks: Vec<Bookmark>,
+    /// The folders the user added to the bookmarks.
+    pub kept: Vec<PathBuf>,
+    /// The folders that were open lately, the latest first.
+    pub recent: Vec<PathBuf>,
+    /// The folder on show and since when, until it joins the recent ones.
+    lingering: Option<(PathBuf, Instant)>,
+    /// The list of places to go is open, with the cursor on this one.
+    pub places: Option<usize>,
+    pub places_scroll: UniformListScrollHandle,
     pub show_hidden: bool,
     pub input: Option<Input>,
     pub notice: Option<SharedString>,
@@ -864,6 +895,7 @@ impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (restarted, asked) = started_with();
         let mut session = Session::load();
+        let recent = std::mem::take(&mut session.recent);
         if !restarted {
             session.marks.clear();
         }
@@ -889,6 +921,11 @@ impl Estiba {
             tabs,
             drives: files::drives(),
             bookmarks: files::bookmarks(),
+            kept: settings.bookmarks.clone(),
+            recent,
+            lingering: None,
+            places: None,
+            places_scroll: UniformListScrollHandle::new(),
             show_hidden: false,
             input: None,
             notice: None,
@@ -2878,6 +2915,173 @@ impl Estiba {
         self.running_job().or((!self.jobs.is_empty()).then_some(0))
     }
 
+    // ---- Bookmarks and recent folders --------------------------------------
+
+    /// Run before every frame: a folder that stays open for a moment joins
+    /// the ones that were open lately.
+    pub fn note_folder(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        if tab.error.is_some() || self.recent.first() == Some(&tab.dir) {
+            self.lingering = None;
+            return;
+        }
+        match &self.lingering {
+            Some((dir, since)) if *dir == tab.dir => {
+                if since.elapsed() >= LINGER {
+                    let dir = dir.clone();
+                    files::remember(&mut self.recent, &dir);
+                    self.lingering = None;
+                }
+            }
+            _ => {
+                self.lingering = Some((tab.dir.clone(), Instant::now()));
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(LINGER).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+        }
+    }
+
+    pub fn is_bookmarked(&self, dir: &Path) -> bool {
+        self.kept.iter().any(|path| path == dir)
+            || self.bookmarks.iter().any(|bookmark| bookmark.path == dir)
+    }
+
+    /// Adds the open folder to the bookmarks, or takes it out.
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        let dir = self.tab().dir.clone();
+        let name = name_of(&dir);
+        if let Some(fixed) = self.bookmarks.iter().find(|bookmark| bookmark.path == dir) {
+            self.notice = Some(format!("{} is always in the bookmarks.", fixed.label).into());
+            return;
+        }
+        match self.kept.iter().position(|path| *path == dir) {
+            Some(index) => {
+                self.kept.remove(index);
+                self.notice = Some(format!("Took {name} out of the bookmarks.").into());
+            }
+            None => {
+                self.kept.push(dir);
+                self.notice = Some(format!("Added {name} to the bookmarks.").into());
+            }
+        }
+        self.save_bookmarks(cx);
+    }
+
+    fn save_bookmarks(&self, cx: &mut Context<Self>) {
+        let bookmarks = self.kept.clone();
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            settings.bookmarks = bookmarks;
+            settings.save();
+        })
+        .detach();
+    }
+
+    /// The folders to go to: the ones that were open lately, then the
+    /// bookmarks in the order of the rail. A folder shows once, and the one
+    /// that is open does not show among the recent ones.
+    pub fn place_list(&self) -> Vec<Place> {
+        let here = &self.tab().dir;
+        let recent = self
+            .recent
+            .iter()
+            .filter(|path| *path != here && !self.is_bookmarked(path))
+            .map(|path| Place {
+                path: path.clone(),
+                label: name_of(path),
+                icon: "icons/clock.svg",
+                kind: PlaceKind::Recent,
+            });
+        let fixed = self.bookmarks.iter().map(|bookmark| Place {
+            path: bookmark.path.clone(),
+            label: bookmark.label.to_string(),
+            icon: bookmark.icon,
+            kind: PlaceKind::Fixed,
+        });
+        let kept = self.kept.iter().map(|path| Place {
+            path: path.clone(),
+            label: name_of(path),
+            icon: "icons/star.svg",
+            kind: PlaceKind::Kept,
+        });
+        recent.chain(fixed).chain(kept).collect()
+    }
+
+    pub fn toggle_places(&mut self) {
+        self.places = match self.places {
+            Some(_) => None,
+            None => Some(0),
+        };
+        self.places_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.menu = None;
+        self.input = None;
+    }
+
+    pub fn go_to_place(&mut self, index: usize) {
+        let Some(place) = self.place_list().into_iter().nth(index) else {
+            return;
+        };
+        self.places = None;
+        self.mode = Mode::Browse;
+        self.navigate(place.path, None);
+    }
+
+    /// Takes a folder off the recent ones, or a bookmark the user added out
+    /// of the bookmarks. The bookmarks every rail has stay.
+    pub fn forget_place(&mut self, index: usize, cx: &mut Context<Self>) {
+        let places = self.place_list();
+        let Some(place) = places.get(index) else {
+            return;
+        };
+        match place.kind {
+            PlaceKind::Recent => self.recent.retain(|path| *path != place.path),
+            PlaceKind::Kept => {
+                self.kept.retain(|path| *path != place.path);
+                self.save_bookmarks(cx);
+            }
+            PlaceKind::Fixed => return,
+        }
+        if let Some(cursor) = &mut self.places {
+            *cursor = (*cursor).min(places.len().saturating_sub(2));
+        }
+    }
+
+    fn places_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+        let Some(cursor) = self.places else {
+            return;
+        };
+        let last = self.place_list().len().saturating_sub(1);
+        let moved = match key {
+            "escape" => {
+                self.places = None;
+                return;
+            }
+            "g" if control => {
+                self.places = None;
+                return;
+            }
+            "enter" => {
+                self.go_to_place(cursor);
+                return;
+            }
+            "delete" | "backspace" => {
+                self.forget_place(cursor, cx);
+                return;
+            }
+            "down" => (cursor + 1).min(last),
+            "up" => cursor.saturating_sub(1),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        self.places = Some(moved);
+        self.places_scroll
+            .scroll_to_item(moved, ScrollStrategy::Top);
+    }
+
     pub fn toggle_queue_panel(&mut self) {
         self.queue_panel = match self.queue_panel {
             Some(_) => None,
@@ -4267,6 +4471,10 @@ impl Estiba {
             self.bulk_key(key, typed, typing_control, plain, cx);
             return;
         }
+        if self.places.is_some() {
+            self.places_key(key, modifiers.control, cx);
+            return;
+        }
         if self.input.is_some() {
             self.input_key(key, typed, typing_control, plain, cx);
             return;
@@ -4323,6 +4531,8 @@ impl Estiba {
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "j" => self.toggle_queue_panel(),
+                "d" => self.toggle_bookmark(cx),
+                "g" => self.toggle_places(),
                 "," => self.toggle_about(),
                 _ => {}
             }

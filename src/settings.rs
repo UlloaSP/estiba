@@ -26,6 +26,8 @@ pub struct Settings {
     pub layout: Layout,
     /// How loud previews play, from 0 to 1.
     pub volume: f64,
+    /// The folders the user added to the rail, in the order they were added.
+    pub bookmarks: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             sort_descending: false,
             layout: Layout::default(),
             volume: 1.,
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -55,6 +58,8 @@ pub struct Session {
     pub beside: Vec<Option<PathBuf>>,
     /// Whether that pane is the one on the left.
     pub beside_on_left: Vec<bool>,
+    /// The folders that were open lately, the latest first.
+    pub recent: Vec<PathBuf>,
 }
 
 fn folder(variable: &str) -> Option<PathBuf> {
@@ -135,6 +140,7 @@ mod tests {
             sort_descending: true,
             layout: Layout::Grid,
             volume: 0.4,
+            bookmarks: vec![PathBuf::from(r"D:\work")],
         };
         write(&path, &settings).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("\"nightly\""));
@@ -143,6 +149,7 @@ mod tests {
         assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
         assert_eq!(loaded.layout, Layout::Grid);
         assert_eq!(loaded.volume, 0.4);
+        assert_eq!(loaded.bookmarks, [PathBuf::from(r"D:\work")]);
 
         // A file from a newer or broken Estiba falls back to the defaults.
         fs::write(&path, "{\"update_track\": \"weekly\", \"theme\": 3}").unwrap();

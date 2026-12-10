@@ -11,8 +11,9 @@ use crate::{
 };
 
 /// The folders of the tabs and of the panes beside them with their side,
-/// and the tab in front. A change in any of these is worth writing down.
-type Shape = (Vec<(PathBuf, Option<(PathBuf, bool)>)>, usize);
+/// the tab in front, and the folders that were open lately. A change in any
+/// of these is worth writing down.
+type Shape = (Vec<(PathBuf, Option<(PathBuf, bool)>)>, usize, Vec<PathBuf>);
 
 #[derive(Default)]
 pub struct Kept {
@@ -42,6 +43,7 @@ impl Estiba {
                 .map(|tab| tab.other.as_ref().map(|other| other.dir.clone()))
                 .collect(),
             beside_on_left: self.tabs.iter().map(|tab| tab.other_on_left).collect(),
+            recent: self.recent.clone(),
         }
     }
 
@@ -57,7 +59,7 @@ impl Estiba {
                 (tab.dir.clone(), beside)
             })
             .collect();
-        (tabs, self.active)
+        (tabs, self.active, self.recent.clone())
     }
 
     /// A restart for an update has written the session itself, with the

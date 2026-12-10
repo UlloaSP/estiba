@@ -311,6 +311,16 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("C:\\"))
 }
 
+/// How many folders that were open lately are kept.
+const RECENT_KEPT: usize = 12;
+
+/// Puts `dir` first among the folders that were open lately.
+pub fn remember(recent: &mut Vec<PathBuf>, dir: &Path) {
+    recent.retain(|path| path != dir);
+    recent.insert(0, dir.to_path_buf());
+    recent.truncate(RECENT_KEPT);
+}
+
 pub fn bookmarks() -> Vec<Bookmark> {
     let home = home_dir();
     let candidates = [

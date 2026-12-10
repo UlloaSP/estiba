@@ -28,6 +28,7 @@ impl Render for Estiba {
         self.sync_pdf(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
+        self.note_folder(cx);
         self.sync_session(cx);
         self.sync_clipboard();
         let body: AnyElement = match self.mode {
