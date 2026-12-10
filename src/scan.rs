@@ -2,8 +2,9 @@
 //!
 //! This is the folder-by-folder scanner: it walks the tree on every core and
 //! works on any file system without special rights. A file with several hard
-//! links is counted under the first of its names that the walk meets. Reading the NTFS file
-//! table directly is faster and is tracked in ROADMAP.md.
+//! links is counted under the first of its names in the order Windows lists
+//! them. What has been found can be read while the walk goes on. Reading the
+//! NTFS file table directly is faster and is tracked in ROADMAP.md.
 
 use std::{
     cmp::Reverse,
@@ -11,7 +12,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -28,9 +29,21 @@ use crate::{
 pub const ROOT: u32 = 0;
 const NO_PARENT: u32 = u32::MAX;
 
+/// The threads that read folders. A walk keeps all of them waiting on the
+/// disk until it ends, so it has its own: anything else that asks rayon for
+/// work, such as putting a tree together, would wait behind it.
+static WALKERS: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .thread_name(|index| format!("walk-{index}"))
+        .build()
+        .expect("the threads that read folders start")
+});
+
 #[derive(Clone)]
 pub struct Node {
-    pub name: Box<str>,
+    /// Shared with what the walk found, so that a look at a running scan
+    /// copies no names.
+    pub name: Arc<str>,
     pub parent: u32,
     pub size: u64,
     /// The space taken on disk. For a folder, the sum of what is inside.
@@ -80,11 +93,26 @@ pub struct Progress {
     pub cancel: AtomicBool,
     pub current: Mutex<String>,
     unreadable: AtomicU64,
+    /// Every folder read so far. A folder comes after the one it is in.
+    found: Mutex<Vec<Arc<FoundDir>>>,
+}
+
+/// A folder as a walk read it: its own files, and where it hangs.
+#[derive(Clone)]
+struct FoundDir {
+    parent: u32,
+    /// Its place among the folders of its parent, in the order Windows
+    /// listed them.
+    position: u32,
+    name: Arc<str>,
+    modified: Option<SystemTime>,
+    files: Arc<Vec<RawFile>>,
 }
 
 /// A file as a walk found it, before it has a place in the tree.
+#[derive(Clone)]
 pub(crate) struct RawFile {
-    pub(crate) name: Box<str>,
+    pub(crate) name: Arc<str>,
     pub(crate) size: u64,
     pub(crate) allocated: u64,
     pub(crate) modified: Option<SystemTime>,
@@ -96,27 +124,38 @@ pub(crate) struct RawFile {
 }
 
 pub(crate) struct RawDir {
-    pub(crate) name: Box<str>,
+    pub(crate) name: Arc<str>,
     pub(crate) modified: Option<SystemTime>,
-    pub(crate) files: Vec<RawFile>,
+    /// Shared with what the walk found, so that a look at a running scan
+    /// copies no list of files.
+    pub(crate) files: Arc<Vec<RawFile>>,
     pub(crate) dirs: Vec<RawDir>,
 }
 
-fn walk(path: &Path, name: Box<str>, modified: Option<SystemTime>, progress: &Progress) -> RawDir {
-    let mut dir = RawDir {
-        name,
-        modified,
-        files: Vec::new(),
-        dirs: Vec::new(),
-    };
+/// Where a folder hangs: its parent's number in what was found, and its place
+/// among its parent's folders.
+#[derive(Clone, Copy)]
+struct Slot {
+    parent: u32,
+    position: u32,
+}
+
+fn walk(
+    path: &Path,
+    name: Arc<str>,
+    modified: Option<SystemTime>,
+    slot: Slot,
+    progress: &Progress,
+) {
     if progress.cancel.load(Ordering::Relaxed) {
-        return dir;
+        return;
     }
     if let Ok(mut current) = progress.current.try_lock() {
         current.clear();
         current.push_str(&path.to_string_lossy());
     }
 
+    let mut files = Vec::new();
     let mut subdirs = Vec::new();
     let mut bytes = 0u64;
     let listed = listing::list(path, |item| {
@@ -124,7 +163,7 @@ fn walk(path: &Path, name: Box<str>, modified: Option<SystemTime>, progress: &Pr
             subdirs.push((path.join(&*item.name), item.name, item.modified));
         } else {
             bytes += item.size;
-            dir.files.push(RawFile {
+            files.push(RawFile {
                 name: item.name,
                 size: item.size,
                 allocated: item.allocated,
@@ -139,13 +178,68 @@ fn walk(path: &Path, name: Box<str>, modified: Option<SystemTime>, progress: &Pr
     }
     progress
         .files
-        .fetch_add(dir.files.len() as u64, Ordering::Relaxed);
+        .fetch_add(files.len() as u64, Ordering::Relaxed);
     progress.bytes.fetch_add(bytes, Ordering::Relaxed);
-    dir.dirs = subdirs
+
+    let dir = Arc::new(FoundDir {
+        parent: slot.parent,
+        position: slot.position,
+        name,
+        modified,
+        files: Arc::new(files),
+    });
+    let index = {
+        let mut found = progress.found.lock().unwrap();
+        found.push(dir);
+        found.len() as u32 - 1
+    };
+    subdirs
         .into_par_iter()
-        .map(|(path, name, modified)| walk(&path, name, modified, progress))
+        .enumerate()
+        .for_each(|(position, (path, name, modified))| {
+            let slot = Slot {
+                parent: index,
+                position: position as u32,
+            };
+            walk(&path, name, modified, slot, progress)
+        });
+}
+
+/// Puts the folders a walk found back into one tree. `None` when it found
+/// nothing yet.
+fn tree(found: Vec<Arc<FoundDir>>) -> Option<RawDir> {
+    let mut places = Vec::with_capacity(found.len());
+    let mut built: Vec<Option<(u32, RawDir)>> = found
+        .into_iter()
+        .map(|dir| {
+            let dir = Arc::try_unwrap(dir).unwrap_or_else(|shared| (*shared).clone());
+            places.push(dir.parent);
+            Some((
+                dir.position,
+                RawDir {
+                    name: dir.name,
+                    modified: dir.modified,
+                    files: dir.files,
+                    dirs: Vec::new(),
+                },
+            ))
+        })
         .collect();
-    dir
+    let mut inside: Vec<Vec<(u32, RawDir)>> = Vec::new();
+    inside.resize_with(built.len(), Vec::new);
+    // A folder comes after its parent, so going backwards meets every folder
+    // once all of its own are in it.
+    for index in (0..built.len()).rev() {
+        let (position, mut dir) = built[index].take()?;
+        let mut dirs = std::mem::take(&mut inside[index]);
+        dirs.sort_unstable_by_key(|&(position, _)| position);
+        dir.dirs = dirs.into_iter().map(|(_, dir)| dir).collect();
+        if index == 0 {
+            return Some(dir);
+        }
+        inside[places[index] as usize].push((position, dir));
+    }
+    None
 }
 
 #[derive(Default)]
@@ -158,9 +252,21 @@ struct Totals {
 
 /// Lower case, without the dot. Empty when the name has none.
 pub fn extension_of(name: &str) -> String {
+    extension_in(name, &mut [0; EXTENSION_MAX]).to_string()
+}
+
+const EXTENSION_MAX: usize = 12;
+
+/// [`extension_of`] written into `buf`, for the loop that runs once per file.
+fn extension_in<'a>(name: &str, buf: &'a mut [u8; EXTENSION_MAX]) -> &'a str {
     match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 12 => ext.to_ascii_lowercase(),
-        _ => String::new(),
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= EXTENSION_MAX => {
+            let lower = &mut buf[..ext.len()];
+            lower.copy_from_slice(ext.as_bytes());
+            lower.make_ascii_lowercase();
+            std::str::from_utf8(lower).unwrap_or_default()
+        }
+        _ => "",
     }
 }
 
@@ -186,7 +292,8 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
     let mut allocated = 0u64;
     let mut files = 0u64;
 
-    for mut file in raw.files {
+    for file in raw.files.iter() {
+        let mut file = file.clone();
         let category = Category::from_name(&file.name);
         let child = nodes.len() as u32;
         if file.linked || (file.id != 0 && !totals.seen.insert(file.id)) {
@@ -199,12 +306,17 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
         allocated += file.allocated;
         files += 1;
 
-        let stat = totals
-            .extensions
-            .entry(extension_of(&file.name).into())
-            .or_default();
-        stat.0 += file.size;
-        stat.1 += 1;
+        let mut buf = [0; EXTENSION_MAX];
+        let extension = extension_in(&file.name, &mut buf);
+        match totals.extensions.get_mut(extension) {
+            Some(stat) => {
+                stat.0 += file.size;
+                stat.1 += 1;
+            }
+            None => {
+                totals.extensions.insert(extension.into(), (file.size, 1));
+            }
+        }
 
         totals.files.push(child);
 
@@ -284,13 +396,30 @@ fn sorted_extensions(extensions: &HashMap<Box<str>, (u64, u64)>) -> Vec<Extensio
 pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
     let started = Instant::now();
     let modified = fs::metadata(root).and_then(|meta| meta.modified()).ok();
-    let raw = walk(root, root.to_string_lossy().into(), modified, progress);
+    let top = Slot {
+        parent: NO_PARENT,
+        position: 0,
+    };
+    WALKERS.install(|| walk(root, root.to_string_lossy().into(), modified, top, progress));
+    let found = std::mem::take(&mut *progress.found.lock().unwrap());
     if progress.cancel.load(Ordering::Relaxed) {
         return None;
     }
     let files = progress.files.load(Ordering::Relaxed) as usize;
-    let mut scan = assemble(root.to_path_buf(), raw, files);
+    let mut scan = assemble(root.to_path_buf(), tree(found)?, files);
     scan.elapsed = started.elapsed();
+    scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
+    Some(scan)
+}
+
+/// What a scan that is still running has found, as a scan of its own. Folders
+/// the walk has not reached are missing, and the ones it is inside are not
+/// whole yet. `None` before the first folder was read and once the scan is
+/// over.
+pub fn so_far(root: &Path, progress: &Progress) -> Option<Scan> {
+    let found = progress.found.lock().unwrap().clone();
+    let files = found.iter().map(|dir| dir.files.len()).sum();
+    let mut scan = assemble(root.to_path_buf(), tree(found)?, files);
     scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
     Some(scan)
 }
@@ -428,7 +557,7 @@ impl Scan {
             .unwrap_or_else(|| RawDir {
                 name: root.name.clone(),
                 modified: root.modified,
-                files: Vec::new(),
+                files: Arc::default(),
                 dirs: Vec::new(),
             });
         let mut scan = assemble(self.root.clone(), raw, 0);
@@ -450,15 +579,16 @@ impl Scan {
         let mut dir = RawDir {
             name: node.name.clone(),
             modified: node.modified,
-            files: Vec::new(),
+            files: Arc::default(),
             dirs: Vec::new(),
         };
+        let mut files = Vec::new();
         for &child in &node.children {
             let info = self.node(child);
             if info.is_dir {
                 dir.dirs.extend(self.matching(child, query, now, words));
             } else if query.accepts(&info.name, info.size, info.modified, now, words) {
-                dir.files.push(RawFile {
+                files.push(RawFile {
                     name: info.name.clone(),
                     size: info.size,
                     allocated: info.allocated,
@@ -468,6 +598,7 @@ impl Scan {
                 });
             }
         }
+        dir.files = Arc::new(files);
         (index == ROOT || !dir.files.is_empty() || !dir.dirs.is_empty()).then_some(dir)
     }
 
@@ -842,6 +973,40 @@ mod tests {
 
         scan.remove(scan.find(&dir.join("media/clips")).unwrap());
         assert_eq!(scan.node(ROOT).allocated, whole - on_disk);
+    }
+
+    #[test]
+    fn a_running_scan_can_be_read() {
+        let dir = fixture("so-far");
+        let progress = Progress::default();
+        assert!(so_far(&dir, &progress).is_none());
+
+        let top = Slot {
+            parent: NO_PARENT,
+            position: 0,
+        };
+        walk(&dir, dir.to_string_lossy().into(), None, top, &progress);
+        // A look leaves what was found where it is, for the next one.
+        let looks = [so_far(&dir, &progress), so_far(&dir, &progress)];
+        let whole = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let names = |scan: &Scan, index: u32| -> Vec<String> {
+            let children = &scan.node(index).children;
+            children
+                .iter()
+                .map(|&child| scan.node(child).name.to_string())
+                .collect()
+        };
+        for look in looks {
+            let look = look.unwrap();
+            assert_eq!(look.total(), whole.total());
+            assert_eq!(look.node(ROOT).files, 4);
+            assert_eq!(names(&look, ROOT), names(&whole, ROOT));
+            let media = look.find(&dir.join("media")).unwrap();
+            assert_eq!(look.node(media).size, 5700);
+            assert_eq!(look.largest.len(), 4);
+        }
     }
 
     #[test]
