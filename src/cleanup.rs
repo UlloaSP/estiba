@@ -1,20 +1,27 @@
-//! Clearing out beyond the list of marks: the warnings an item carries, and
-//! the look at the disk that finds them before anything is deleted.
+//! Clearing out beyond the list of marks: the warnings an item carries, the
+//! look at the disk that finds them before anything is deleted, and the
+//! suggestions a scan gives.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
-use gpui::{AppContext as _, Context};
+use gpui::{AppContext as _, Context, ScrollStrategy, UniformListScrollHandle};
 
 use crate::{
-    app::{Checked, Confirm, Estiba},
+    app::{Checked, Confirm, Estiba, Mark, Mode},
     caution::{self, Caution},
     files,
+    suggest::{self, Kind, Suggestion},
 };
 
 impl Estiba {
-    /// Run before every frame. Starts the look for warnings that an open
-    /// dialog is still waiting for.
+    /// Run before every frame. Keeps the suggestions in line with the scan,
+    /// and starts the look for warnings that an open dialog is waiting for.
     pub fn sync_cleanup(&mut self, cx: &mut Context<Self>) {
+        self.sync_suggestions(cx);
         let Some(confirm) = &mut self.confirm else {
             return;
         };
@@ -96,6 +103,7 @@ impl Estiba {
     /// The warnings already found for `paths`, from the marks that carry
     /// them.
     pub fn known_cautions(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Caution)> {
+        let paths: HashSet<&PathBuf> = paths.iter().collect();
         self.marks
             .iter()
             .filter(|mark| paths.contains(&mark.path))
@@ -109,13 +117,14 @@ impl Estiba {
 
     /// Replaces what the marks among `paths` say with what a fresh look found.
     fn take_cautions(&mut self, paths: &[PathBuf], found: &[(PathBuf, Caution)]) {
+        let paths: HashSet<&PathBuf> = paths.iter().collect();
+        let mut by_path: HashMap<&PathBuf, Vec<Caution>> = HashMap::new();
+        for (path, caution) in found {
+            by_path.entry(path).or_default().push(caution.clone());
+        }
         for mark in &mut self.marks {
             if paths.contains(&mark.path) {
-                mark.cautions = found
-                    .iter()
-                    .filter(|(path, _)| path == &mark.path)
-                    .map(|(_, caution)| caution.clone())
-                    .collect();
+                mark.cautions = by_path.remove(&mark.path).unwrap_or_default();
             }
         }
     }
@@ -175,5 +184,475 @@ fn lower_first(text: &str) -> String {
     match letters.next() {
         Some(first) => first.to_lowercase().chain(letters).collect(),
         None => String::new(),
+    }
+}
+
+// ---- Pages and suggestions --------------------------------------------------
+
+/// What the deletion list mode shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Marked,
+    Suggestions,
+}
+
+impl Page {
+    pub const ALL: [Page; 2] = [Page::Marked, Page::Suggestions];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Marked => "Marked",
+            Page::Suggestions => "Suggestions",
+        }
+    }
+}
+
+/// The suggestions of one kind, largest first.
+pub struct Group {
+    pub kind: Kind,
+    pub items: Vec<Suggestion>,
+    pub size: u64,
+}
+
+/// A row of the suggestions list: a group's heading, or one of its items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Group(usize),
+    Item(usize, usize),
+}
+
+/// A group longer than this starts closed, so that the list opens as an
+/// overview.
+const OPEN_UP_TO: usize = 12;
+
+#[derive(Default)]
+pub struct Cleanup {
+    pub page: Page,
+    pub groups: Vec<Group>,
+    /// Groups opened or closed by hand. The others are open when short.
+    opened: HashMap<Kind, bool>,
+    pub rows: Vec<Row>,
+    pub cursor: usize,
+    pub scroll: UniformListScrollHandle,
+    /// True while the scan is being looked through.
+    pub finding: bool,
+    /// Which look is the current one. Older ones are dropped.
+    run: u64,
+    /// The scan and the generation the suggestions were last matched to.
+    scan_stamp: Option<SystemTime>,
+    seen_generation: u64,
+}
+
+impl Estiba {
+    /// Notices that the scan was replaced or changed underneath, and looks
+    /// through it again. What a deletion took away leaves the list at once.
+    fn sync_suggestions(&mut self, cx: &mut Context<Self>) {
+        let stamp = self.scan.as_ref().map(|scan| scan.finished);
+        if stamp != self.cleanup.scan_stamp {
+            self.cleanup.scan_stamp = stamp;
+            self.cleanup.seen_generation = self.scan_generation;
+            self.cleanup.run += 1;
+            self.cleanup.finding = false;
+            self.set_suggestions(Vec::new());
+            self.find_suggestions(cx);
+        } else if self.cleanup.seen_generation != self.scan_generation {
+            self.cleanup.seen_generation = self.scan_generation;
+            self.prune_suggestions();
+            self.find_suggestions(cx);
+        }
+    }
+
+    fn find_suggestions(&mut self, cx: &mut Context<Self>) {
+        let Some(scan) = self.scan.clone() else {
+            return;
+        };
+        self.cleanup.run += 1;
+        self.cleanup.finding = true;
+        let run = self.cleanup.run;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    suggest::find(&scan, &suggest::Env::of_this_machine(), SystemTime::now())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.cleanup.run != run {
+                    return;
+                }
+                this.cleanup.finding = false;
+                this.set_suggestions(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes in what a look found, already in the order of the groups, and
+    /// keeps the cursor on what it was on.
+    fn set_suggestions(&mut self, found: Vec<Suggestion>) {
+        let cursor = self.cleanup_cursor_place();
+        let mut groups: Vec<Group> = Vec::new();
+        for item in found {
+            match groups.last_mut() {
+                Some(group) if group.kind == item.kind => {
+                    group.size += item.size;
+                    group.items.push(item);
+                }
+                _ => groups.push(Group {
+                    kind: item.kind,
+                    size: item.size,
+                    items: vec![item],
+                }),
+            }
+        }
+        self.cleanup.groups = groups;
+        self.rebuild_suggestion_rows();
+        self.restore_cleanup_cursor(cursor);
+    }
+
+    /// Drops what is no longer in the scan, and takes the new size of what
+    /// lost a part.
+    fn prune_suggestions(&mut self) {
+        let Some(scan) = self.scan.clone() else {
+            return;
+        };
+        let cursor = self.cleanup_cursor_place();
+        for group in &mut self.cleanup.groups {
+            group.items.retain_mut(|item| {
+                if !scan.is_attached(item.node) || scan.node(item.node).name != item.name {
+                    return false;
+                }
+                item.size = scan.node(item.node).size;
+                item.files = scan.node(item.node).files;
+                true
+            });
+            group.size = group.items.iter().map(|item| item.size).sum();
+        }
+        self.cleanup.groups.retain(|group| !group.items.is_empty());
+        self.rebuild_suggestion_rows();
+        self.restore_cleanup_cursor(cursor);
+    }
+
+    /// The group under the cursor, and the item when the cursor is on one.
+    fn cleanup_cursor_place(&self) -> Option<(Kind, Option<PathBuf>)> {
+        let cleanup = &self.cleanup;
+        match *cleanup.rows.get(cleanup.cursor)? {
+            Row::Group(group) => Some((cleanup.groups[group].kind, None)),
+            Row::Item(group, item) => {
+                let group = &cleanup.groups[group];
+                Some((group.kind, Some(group.items[item].path.clone())))
+            }
+        }
+    }
+
+    fn restore_cleanup_cursor(&mut self, place: Option<(Kind, Option<PathBuf>)>) {
+        let cleanup = &mut self.cleanup;
+        let found = place.and_then(|(kind, path)| {
+            let on_item = cleanup.rows.iter().position(|row| match *row {
+                Row::Item(group, item) => {
+                    path.as_ref() == Some(&cleanup.groups[group].items[item].path)
+                }
+                Row::Group(_) => false,
+            });
+            on_item.or_else(|| {
+                cleanup.rows.iter().position(
+                    |row| matches!(*row, Row::Group(group) if cleanup.groups[group].kind == kind),
+                )
+            })
+        });
+        cleanup.cursor = found
+            .unwrap_or(cleanup.cursor)
+            .min(cleanup.rows.len().saturating_sub(1));
+    }
+
+    pub fn group_is_open(&self, group: &Group) -> bool {
+        self.cleanup
+            .opened
+            .get(&group.kind)
+            .copied()
+            .unwrap_or(group.items.len() <= OPEN_UP_TO)
+    }
+
+    fn rebuild_suggestion_rows(&mut self) {
+        let mut rows = Vec::new();
+        for (index, group) in self.cleanup.groups.iter().enumerate() {
+            rows.push(Row::Group(index));
+            if self.group_is_open(group) {
+                rows.extend((0..group.items.len()).map(|item| Row::Item(index, item)));
+            }
+        }
+        self.cleanup.rows = rows;
+        self.cleanup.cursor = self
+            .cleanup
+            .cursor
+            .min(self.cleanup.rows.len().saturating_sub(1));
+    }
+
+    pub fn set_group_open(&mut self, group: usize, open: bool) {
+        let Some(kind) = self.cleanup.groups.get(group).map(|group| group.kind) else {
+            return;
+        };
+        self.cleanup.opened.insert(kind, open);
+        self.rebuild_suggestion_rows();
+        if let Some(position) = self
+            .cleanup
+            .rows
+            .iter()
+            .position(|row| *row == Row::Group(group))
+        {
+            self.cleanup.cursor = position;
+        }
+    }
+
+    pub fn toggle_group_open(&mut self, group: usize) {
+        if let Some(open) = self
+            .cleanup
+            .groups
+            .get(group)
+            .map(|group| self.group_is_open(group))
+        {
+            self.set_group_open(group, !open);
+        }
+    }
+
+    pub fn set_cleanup_cursor(&mut self, position: usize) {
+        let last = self.cleanup.rows.len().saturating_sub(1);
+        self.cleanup.cursor = position.min(last);
+        self.cleanup
+            .scroll
+            .scroll_to_item(self.cleanup.cursor, ScrollStrategy::Top);
+    }
+
+    pub fn set_page(&mut self, page: Page) {
+        self.cleanup.page = page;
+        self.input = None;
+    }
+
+    /// How many items of a group are on the deletion list.
+    pub fn marked_in(&self, group: &Group) -> usize {
+        group
+            .items
+            .iter()
+            .filter(|item| self.is_marked(&item.path))
+            .count()
+    }
+
+    /// Puts a whole group on the deletion list, or takes it off when all of
+    /// it is there already.
+    pub fn toggle_group_marks(&mut self, group: usize, cx: &mut Context<Self>) {
+        let Some(group) = self.cleanup.groups.get(group) else {
+            return;
+        };
+        if self.marked_in(group) == group.items.len() {
+            let paths: HashSet<PathBuf> =
+                group.items.iter().map(|item| item.path.clone()).collect();
+            self.marks.retain(|mark| !paths.contains(&mark.path));
+            self.rebuild_mark_index();
+        } else {
+            let items = group.items.clone();
+            self.mark_suggestions(items, cx);
+        }
+    }
+
+    /// Marks or unmarks the suggestion in a row. On a heading, the group.
+    pub fn toggle_suggestion(&mut self, row: usize, cx: &mut Context<Self>) {
+        match self.cleanup.rows.get(row).copied() {
+            Some(Row::Group(group)) => self.toggle_group_marks(group, cx),
+            Some(Row::Item(group, item)) => {
+                let item = self.cleanup.groups[group].items[item].clone();
+                if self.is_marked(&item.path) {
+                    self.marks.retain(|mark| mark.path != item.path);
+                    self.rebuild_mark_index();
+                } else {
+                    self.mark_suggestions(vec![item], cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Adds suggestions to the deletion list with the sizes the scan gave
+    /// them. As with any mark, a folder absorbs the marks inside it and
+    /// nothing is marked inside a marked folder.
+    fn mark_suggestions(&mut self, items: Vec<Suggestion>, cx: &mut Context<Self>) {
+        let mut folders: HashSet<PathBuf> = self
+            .marks
+            .iter()
+            .filter(|mark| mark.is_dir)
+            .map(|mark| mark.path.clone())
+            .collect();
+        let already = folders.len();
+        let mut added = Vec::new();
+        for item in items {
+            let inside_a_mark = item
+                .path
+                .ancestors()
+                .skip(1)
+                .any(|above| folders.contains(above));
+            if self.marked_paths.contains(&item.path) || inside_a_mark {
+                continue;
+            }
+            if item.is_dir {
+                folders.insert(item.path.clone());
+            }
+            added.push(item);
+        }
+        if folders.len() > already {
+            self.marks.retain(|mark| {
+                !mark
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .any(|above| folders.contains(above))
+            });
+        }
+        let paths: Vec<PathBuf> = added.iter().map(|item| item.path.clone()).collect();
+        self.marks.extend(added.into_iter().map(|item| Mark {
+            name: item.name.to_string().into(),
+            path: item.path,
+            is_dir: item.is_dir,
+            size: Some(item.size),
+            files: item.files,
+            modified: item.modified,
+            keep: true,
+            cautions: Vec::new(),
+        }));
+        self.rebuild_mark_index();
+        self.inspect_marks(paths, cx);
+    }
+
+    pub fn show_suggestion_in_browse(&mut self, row: usize) {
+        let Some(Row::Item(group, item)) = self.cleanup.rows.get(row).copied() else {
+            return;
+        };
+        let path = self.cleanup.groups[group].items[item].path.clone();
+        self.mode = Mode::Browse;
+        match path.parent() {
+            Some(parent) => self.navigate(parent.to_path_buf(), Some(path)),
+            None => self.navigate(path, None),
+        }
+    }
+
+    /// The keys of the deletion list mode that are not the list's own.
+    /// Returns whether the key was used.
+    pub fn cleanup_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        if key == "tab" {
+            let pages = Page::ALL;
+            let at = pages
+                .iter()
+                .position(|&page| page == self.cleanup.page)
+                .unwrap_or(0);
+            let next = if shift { at + pages.len() - 1 } else { at + 1 } % pages.len();
+            self.set_page(pages[next]);
+            return true;
+        }
+        match self.cleanup.page {
+            Page::Marked => false,
+            Page::Suggestions => {
+                self.suggestions_key(key, shift, cx);
+                true
+            }
+        }
+    }
+
+    fn suggestions_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        let cursor = self.cleanup.cursor;
+        let row = self.cleanup.rows.get(cursor).copied();
+        match key {
+            "escape" => self.set_mode(Mode::Browse),
+            "enter" if self.scan.is_none() => self.set_mode(Mode::Disk),
+            "down" | "j" => self.set_cleanup_cursor(cursor + 1),
+            "up" | "k" => self.set_cleanup_cursor(cursor.saturating_sub(1)),
+            "pagedown" => self.set_cleanup_cursor(cursor + 12),
+            "pageup" => self.set_cleanup_cursor(cursor.saturating_sub(12)),
+            "g" if shift => self.set_cleanup_cursor(usize::MAX),
+            "end" => self.set_cleanup_cursor(usize::MAX),
+            "home" | "g" => self.set_cleanup_cursor(0),
+            "m" | "space" => {
+                self.toggle_suggestion(cursor, cx);
+                if matches!(row, Some(Row::Item(..))) {
+                    self.set_cleanup_cursor(cursor + 1);
+                }
+            }
+            "a" => {
+                if let Some(Row::Group(group) | Row::Item(group, _)) = row {
+                    self.toggle_group_marks(group, cx);
+                }
+            }
+            "right" | "l" => {
+                if let Some(Row::Group(group)) = row {
+                    if self.group_is_open(&self.cleanup.groups[group]) {
+                        self.set_cleanup_cursor(cursor + 1);
+                    } else {
+                        self.set_group_open(group, true);
+                    }
+                }
+            }
+            "left" | "h" | "backspace" => match row {
+                Some(Row::Group(group)) => self.set_group_open(group, false),
+                Some(Row::Item(group, _)) => {
+                    if let Some(heading) = self
+                        .cleanup
+                        .rows
+                        .iter()
+                        .position(|row| *row == Row::Group(group))
+                    {
+                        self.set_cleanup_cursor(heading);
+                    }
+                }
+                None => {}
+            },
+            "enter" => match row {
+                Some(Row::Group(group)) => self.toggle_group_open(group),
+                Some(Row::Item(..)) => self.show_suggestion_in_browse(cursor),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// The key hints the status bar shows in the deletion list mode.
+    pub fn cleanup_hints(&self) -> &'static [(&'static str, &'static str)] {
+        match self.cleanup.page {
+            Page::Marked => &[
+                ("Space", "Keep or skip"),
+                ("Del", "Remove from list"),
+                ("Enter", "Move to Recycle Bin"),
+                ("Shift+Del", "Delete permanently"),
+                ("Tab", "Suggestions"),
+            ],
+            Page::Suggestions => &[
+                ("M", "Add to the list"),
+                ("A", "Add the group"),
+                ("Enter", "Show in browse"),
+                ("Tab", "Marked"),
+            ],
+        }
+    }
+
+    /// What the left end of the status bar says in the deletion list mode.
+    pub fn cleanup_summary(&self) -> String {
+        match self.cleanup.page {
+            Page::Marked => files::plural(self.marks.len() as u64, "item", "items"),
+            Page::Suggestions => {
+                let (count, size) = self.suggested_total();
+                format!(
+                    "{}, {}",
+                    files::plural(count as u64, "suggestion", "suggestions"),
+                    files::format_size(size)
+                )
+            }
+        }
+    }
+
+    /// How many suggestions there are and how much they hold together.
+    pub fn suggested_total(&self) -> (usize, u64) {
+        self.cleanup
+            .groups
+            .iter()
+            .fold((0, 0), |(count, size), group| {
+                (count + group.items.len(), size + group.size)
+            })
     }
 }
