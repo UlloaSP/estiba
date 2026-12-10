@@ -103,7 +103,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 |---|---|
 | Viewer row | 40px |
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
-| Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
+| Toolbar | 44px. Icon buttons 28 × 28px: back, forward, up and the list of folders to go to (`clock`) before the path, the bookmark star after it. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
 | Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; at the right, three 22px icon buttons: new folder, the layout (the icon of the one in use; a press goes to the next), and the second pane |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
@@ -116,11 +116,11 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 ```
 ┌ title bar 36 ─ app mark │ tabs (folder name) │ + │        drag area        │ – □ × ┐
-├ toolbar 44 ── ← → ↑ │ path breadcrumb (click or Ctrl+L to edit) │ filter │ Browse | Disk usage | Deletion list 113 GB ┤
+├ toolbar 44 ── ← → ↑ ◷ │ path breadcrumb (click or Ctrl+L to edit) │ ☆ │ filter │ Browse | Disk usage | Deletion list 113 GB ┤
 ├ rail 216 ─┬──────────────── mode body ───────────────────────────────────────────────┤
 │ Drives     │ Browse: parent 2 : current 3.6 : preview 4.4 (flex grow)               │
 │ Bookmarks  │ Disk usage: tree 520 | legend, treemap, readout, file types + largest  │
-│            │ Deletion list: list (flex) | summary 340                              │
+│ Recent     │ Deletion list: list (flex) | summary 340                              │
 ├ status 28 ─ counts, sizes, marked total ─────── C: free of total ── key hints ─────┤
 ```
 
@@ -128,7 +128,9 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **Updates speak up in the title bar**, left of the window buttons, and only while there is something to say: "Downloading update 43%" with a 48 × 4px meter, "Restart to update", "Update available" or "Update failed". The control is 24px tall, `raised` with a 1px `line-2` border, radius 4, Small text, a 14px icon. It is never a dialog. The app mark opens a 340px panel under the title bar (`deck`, 1px `line-2`, radius 6, 16px padding) with the running version in Mono, the Stable / Nightly segment, one sentence of status, and the actions.
 - **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
 - **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
-- **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
+- **The rail** (216px) holds drives (name, free space, usage meter), bookmarks and recent folders. The bookmarks every rail has come first, each with its own icon. The ones the user added follow, with `star` and the folder's name; on hover a row shows an 18px `x` at its right that takes it out. Under the heading "Recent" come the five folders the user stopped in last that are not bookmarks, with `clock`. A folder counts once the user has stayed in it for a second and a half, so the ones passed through on the way do not. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only, and no recent folders, which without their names all look the same.
+- **The bookmark star** sits at the right of the path: a 28px icon button, `star` in `text-2`. In a folder the user bookmarked it is `raised` with the star in `text`, and a press takes the bookmark out. In a folder the rail always has, it is at 45%. Ctrl+D does the same from the keyboard.
+- **The list of folders to go to** opens with Ctrl+G or the `clock` button after the up arrow: 560px, centred under the toolbar, `deck`, 1px `line-2`, radius 6, titled "Go to a folder". Rows are 26px: the icon, the name, and the folder it is in at the right, in Small `text-3`, cut at the start so that its end shows. First the recent folders, the latest first and without the open one, then the bookmarks in the order of the rail. The row with the cursor is a `bone` bar, as in the menu. Enter or a click goes there. Delete, or the `x` a row shows on hover and under the cursor, forgets a recent folder or takes out a bookmark the user added. The arrows, Home, End and the page keys move. Esc or a click outside closes it.
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
 - **Renaming several** is a dialog, opened by F2 or the menu with more than one entry selected: 560px, "Rename 13 items", then two fields in Mono on `hold`, 30px, the one with the keys bordered `bone`. "Find" is the text to replace; left empty, the second field is the whole new name and its label reads "New name" instead of "Replace with". A file keeps its extension when the whole name is written. `*` stands for the name as it is and a run of `#` for the place in the list. Under a one-line reminder of those two, the names in Mono 12px on `chrome`: old in `text-2`, an arrow, new in `text`, or `text-3` when it does not change. Eight show, then "and 5 more". A name that cannot be given is `danger` and goes to the top, the line beside the buttons says why, and Rename is at 45% until none is left. Tab changes field, Enter renames, Esc or a click outside closes.
@@ -261,6 +263,8 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Enter | — | Show item in browse | Move to Recycle Bin |
 | / | Filter this folder as you type | Filter tree | Filter list |
 | Ctrl+L, Alt+D | Edit path | Edit path | — |
+| Ctrl+D | Bookmark the open folder, or take it out | Same | Same |
+| Ctrl+G | The list of folders to go to | Same | Same |
 | F2 | Rename the cursor entry in its row, or everything selected in a dialog | — | — |
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
@@ -277,7 +281,7 @@ The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shif
 
 ## Icons
 
-**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`, `rotate-ccw`, `rotate-cw`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `clock`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`, `rotate-ccw`, `rotate-cw`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
 ## Light theme (tokens only)
 

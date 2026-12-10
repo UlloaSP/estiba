@@ -39,6 +39,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
 - **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folders show their size while you browse, with no scan: Estiba measures the ones on show in the background, keeps what it found for the next visit, and measures a folder again when something inside it changes. After a scan the sizes come from the scan.
+- **Your bookmarks, and where you have been.** `Ctrl+D`, or the star beside the path, keeps the open folder in the rail, and takes it out again. Under the bookmarks the rail shows the folders you stopped in last, and `Ctrl+G` lists them with the bookmarks: pick one and you are there. A folder you only pass through on the way to another does not count. The bookmarks are kept with your settings, and the folders you have been in next to them, in `%APPDATA%\Estiba\visited.json`.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -112,6 +113,8 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `C` `Shift+C`                | Compare with the scan before, or with a saved one |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
 | `Ctrl+L`                     | Type a path                          |
+| `Ctrl+D`                     | Bookmark the open folder, or take it out of the bookmarks |
+| `Ctrl+G`                     | Go to a recent folder or a bookmark: `Enter` goes there, `Delete` forgets it |
 | `Ctrl+H`                     | Show or hide hidden files            |
 | `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
 | `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
