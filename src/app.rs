@@ -21,6 +21,7 @@ use crate::{
     cleanup::Cleanup,
     clip, deleted,
     disk::{self, DiskView},
+    far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     instance, media, mft, ops, pdf,
     scan::{self, Progress, Scan},
@@ -188,7 +189,7 @@ pub struct Tab {
 }
 
 impl Tab {
-    fn new(dir: PathBuf) -> Self {
+    pub(crate) fn new(dir: PathBuf) -> Self {
         Tab {
             dir,
             entries: Rc::new(Vec::new()),
@@ -672,6 +673,8 @@ pub struct Confirm {
     pub cautions: Vec<(PathBuf, Caution)>,
     pub checked: Checked,
     pub on_delete_button: bool,
+    /// The place that has no Recycle Bin, when that is why this asks.
+    pub no_bin: Option<String>,
 }
 
 /// How far the look for warnings has got.
@@ -858,6 +861,7 @@ pub struct Estiba {
     pub cleanup: Cleanup,
     pub session: session::Kept,
     pub sizes: Sizes,
+    pub far: Far,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
 }
@@ -872,7 +876,7 @@ impl Estiba {
         if !restarted {
             session.marks.clear();
         }
-        let (mut tabs, active) = Self::tabs_to_open(&session, asked);
+        let (mut tabs, active, far) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
         let settings = Settings::load();
         for tab in &mut tabs {
@@ -892,7 +896,7 @@ impl Estiba {
             mode: Mode::Browse,
             active,
             tabs,
-            drives: files::drives(),
+            drives: files::drives(false),
             bookmarks: files::bookmarks(),
             show_hidden: false,
             input: None,
@@ -958,6 +962,7 @@ impl Estiba {
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
             sizes: Sizes::default(),
+            far: Far::default(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -978,16 +983,36 @@ impl Estiba {
             .collect();
         app.toggle_marks(marks, cx);
         app.keep_up_to_date(cx);
+        app.open_far_tabs(far, cx);
         app
     }
 
     /// The tabs of last time that are still there, and the one in front.
     /// A folder Estiba was started with comes to the front: its own tab if
-    /// it had one, a new one if not.
-    fn tabs_to_open(session: &Session, asked: Option<PathBuf>) -> (Vec<Tab>, usize) {
+    /// it had one, a new one if not. The folders on another machine come
+    /// last, each with whether it goes in front: they get their tab once
+    /// they have answered, so that one that does not cannot hold the start.
+    fn tabs_to_open(
+        session: &Session,
+        asked: Option<PathBuf>,
+    ) -> (Vec<Tab>, usize, Vec<(PathBuf, bool)>) {
         let mut tabs: Vec<Tab> = Vec::new();
         let mut active = 0;
+        let mut far: Vec<(PathBuf, bool)> = Vec::new();
+        let asked = match asked {
+            Some(asked) if files::is_far(&asked) => {
+                far.push((asked, true));
+                None
+            }
+            asked => asked,
+        };
         for (index, dir) in session.tabs.iter().enumerate() {
+            if files::is_far(dir) {
+                if !far.iter().any(|(folder, _)| folder == dir) {
+                    far.push((dir.clone(), false));
+                }
+                continue;
+            }
             if !dir.is_dir() {
                 continue;
             }
@@ -999,6 +1024,7 @@ impl Estiba {
                 tab.places.insert(dir.clone(), cursor.clone());
             }
             if let Some(Some(beside)) = session.beside.get(index)
+                && !files::is_far(beside)
                 && beside.is_dir()
             {
                 tab.other = Some(Box::new(Tab::new(beside.clone())));
@@ -1018,7 +1044,7 @@ impl Estiba {
         if tabs.is_empty() {
             tabs.push(Tab::new(files::home_dir()));
         }
-        (tabs, active)
+        (tabs, active, far)
     }
 
     pub fn tab(&self) -> &Tab {
@@ -2133,7 +2159,7 @@ impl Estiba {
             loop {
                 let asked = others.next().await;
                 let heard = this.update_in(cx, |this, window, cx| {
-                    this.open_from_elsewhere(asked);
+                    this.open_from_elsewhere(asked, cx);
                     window.activate_window();
                     cx.notify();
                 });
@@ -2148,7 +2174,14 @@ impl Estiba {
     /// A folder opens in a tab in front: its own if it has one, a new one at
     /// the end if not. A question about a deletion does not stay up over a
     /// folder it was not asked in.
-    fn open_from_elsewhere(&mut self, folder: Option<PathBuf>) {
+    fn open_from_elsewhere(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        let folder = match folder {
+            Some(folder) if files::is_far(&folder) => {
+                self.open_far_tabs(vec![(folder, true)], cx);
+                return;
+            }
+            folder => folder,
+        };
         let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
             return;
         };
@@ -2232,8 +2265,13 @@ impl Estiba {
         }
     }
 
+    /// Reads the drives of this computer again. The network drives keep
+    /// what they said last until they have answered in the background.
     pub fn refresh_drives(&mut self) {
-        self.drives = files::drives();
+        self.drives.retain(|drive| drive.far);
+        self.drives.extend(files::drives(false));
+        self.drives.sort_by_key(|drive| drive.letter);
+        self.far.drives_read = false;
         self.unwatched.clear();
     }
 
@@ -2351,6 +2389,7 @@ impl Estiba {
                 permanently: true,
                 checked: Checked::NotYet,
                 on_delete_button: false,
+                no_bin: None,
             });
         }
     }
@@ -4681,15 +4720,7 @@ impl Estiba {
                 self.input = None;
                 match kind {
                     InputKind::Path if !text.is_empty() => {
-                        let path = PathBuf::from(text);
-                        if path.is_file() {
-                            match path.parent() {
-                                Some(parent) => self.navigate(parent.to_path_buf(), Some(path)),
-                                None => self.navigate(path, None),
-                            }
-                        } else {
-                            self.navigate(path, None);
-                        }
+                        self.open_place(PathBuf::from(text), cx);
                     }
                     InputKind::Rename => self.commit_rename(text, cx),
                     _ => {}
@@ -5075,8 +5106,15 @@ fn forget(scan: &mut Scan, gone: &[PathBuf]) {
 
 fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> {
     let mut failures = Vec::new();
+    // Asked to recycle where there is no bin, Windows deletes for good.
+    let lost = match permanently {
+        true => Vec::new(),
+        false => ops::without_bin(paths).map_or(Vec::new(), |(_, lost)| lost),
+    };
     for path in paths {
-        let result = if !permanently {
+        let result = if lost.contains(path) {
+            Err("There is no Recycle Bin there.".to_string())
+        } else if !permanently {
             trash::delete(path).map_err(|error| error.to_string())
         } else if path.is_dir() {
             fs::remove_dir_all(path).map_err(|error| error.to_string())
@@ -5132,7 +5170,7 @@ mod tests {
             ..Session::default()
         };
 
-        let (tabs, active) = Estiba::tabs_to_open(&session, None);
+        let (tabs, active, _) = Estiba::tabs_to_open(&session, None);
         let dirs: Vec<&Path> = tabs.iter().map(|tab| tab.dir.as_path()).collect();
         assert_eq!(dirs, [root.join("one"), root.join("two")]);
         // The tab in front is gone, so the one before it comes to the front.
@@ -5148,14 +5186,26 @@ mod tests {
         assert!(tabs[1].other_on_left && !tabs[0].other_on_left);
 
         // A folder Estiba is started with goes to its own tab, or a new one.
-        let (tabs, active) = Estiba::tabs_to_open(&session, Some(root.join("two")));
+        let (tabs, active, _) = Estiba::tabs_to_open(&session, Some(root.join("two")));
         assert_eq!((tabs.len(), active), (2, 1));
-        let (tabs, active) = Estiba::tabs_to_open(&session, Some(root.join("three")));
+        let (tabs, active, _) = Estiba::tabs_to_open(&session, Some(root.join("three")));
         assert_eq!((tabs.len(), active), (3, 2));
         assert_eq!(tabs[2].dir, root.join("three"));
 
-        let (tabs, active) = Estiba::tabs_to_open(&Session::default(), None);
+        let (tabs, active, _) = Estiba::tabs_to_open(&Session::default(), None);
         assert_eq!((tabs.len(), active), (1, 0));
+
+        // A folder on another machine is not asked about at the start. It
+        // comes back to be opened once it has answered.
+        let share = PathBuf::from(r"\\nowhere.invalid\hold\crates");
+        let session = Session {
+            tabs: vec![share.clone(), root.join("one")],
+            active: 0,
+            ..Session::default()
+        };
+        let (tabs, _, far) = Estiba::tabs_to_open(&session, Some(share.join("tea")));
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(far, [(share.join("tea"), true), (share, false)]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

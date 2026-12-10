@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     time::SystemTime,
 };
 
@@ -18,7 +18,7 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::theme::Category;
+use crate::{listing, theme::Category};
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
@@ -196,6 +196,8 @@ pub struct Drive {
     pub total: u64,
     pub free: u64,
     pub removable: bool,
+    /// A drive on another machine, which may take long to answer, or never.
+    pub far: bool,
     /// An NTFS drive of this computer, which can be measured from its file
     /// table.
     pub has_file_table: bool,
@@ -224,7 +226,9 @@ pub fn from_wide(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..end])
 }
 
-pub fn drives() -> Vec<Drive> {
+/// The drives of this computer, or the network drives: `far` says which.
+/// Listing the first asks nothing of another machine.
+pub fn drives(far: bool) -> Vec<Drive> {
     let mask = unsafe { GetLogicalDrives() };
     let mut drives = Vec::new();
     for index in 0..26u8 {
@@ -236,7 +240,9 @@ pub fn drives() -> Vec<Drive> {
         let root_wide = wide(root.as_os_str());
         let root_ptr = PCWSTR(root_wide.as_ptr());
         let kind = unsafe { GetDriveTypeW(root_ptr) };
-        if !matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_REMOTE) {
+        if !matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_REMOTE)
+            || (kind == DRIVE_REMOTE) != far
+        {
             continue;
         }
         let Some((free, total)) = disk_space(&root) else {
@@ -264,6 +270,7 @@ pub fn drives() -> Vec<Drive> {
             total,
             free,
             removable: kind == DRIVE_REMOVABLE,
+            far,
         });
     }
     drives
@@ -272,6 +279,29 @@ pub fn drives() -> Vec<Drive> {
 /// Free and total bytes of the volume that holds `path`.
 /// What to call a scanned place in a sentence: the folder's own name, the
 /// drive, or all of them for the empty path.
+/// Whether a path is on another machine: a share, a network drive with a
+/// letter, or WSL. Finding out asks nothing of that machine.
+pub fn is_far(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+            unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+
+/// The drive or the share a path is on, as the user knows it: `C:` or
+/// `\\server\share`.
+pub fn volume_name(path: &Path) -> String {
+    let root = path.ancestors().last().unwrap_or(path);
+    root.to_string_lossy().trim_end_matches('\\').to_string()
+}
+
 pub fn place_name(root: &Path) -> String {
     if root.as_os_str().is_empty() {
         return "all drives".into();
@@ -284,7 +314,7 @@ pub fn place_name(root: &Path) -> String {
 
 /// Free and total bytes of the volume `path` is on.
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
-    let path_wide = wide(path.as_os_str());
+    let path_wide = listing::wide(path);
     let mut free = 0u64;
     let mut total = 0u64;
     unsafe {
@@ -435,6 +465,18 @@ mod tests {
         assert_eq!(format_duration(246.), "4:06");
         assert_eq!(format_duration(3765.), "1:02:45");
         assert_eq!(format_duration(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn a_share_is_far_and_a_disk_is_not() {
+        assert!(is_far(Path::new(r"\\server\hold\crates")));
+        assert!(is_far(Path::new(r"\\wsl.localhost\Ubuntu\home")));
+        assert!(!is_far(Path::new("crates")));
+        assert_eq!(
+            volume_name(Path::new(r"\\server\hold\crates")),
+            r"\\server\hold"
+        );
+        assert_eq!(volume_name(Path::new(r"C:\crates\tea")), "C:");
     }
 
     #[test]

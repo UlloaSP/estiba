@@ -10,6 +10,7 @@ mod deleted;
 mod disk;
 mod duplicates;
 mod export;
+mod far;
 mod files;
 mod held;
 mod instance;

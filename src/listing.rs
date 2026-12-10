@@ -56,7 +56,7 @@ impl Drop for Handle {
 
 /// The path as Windows takes it. One longer than the old limit needs the
 /// prefix that turns the limit off.
-fn wide(path: &Path) -> Vec<u16> {
+pub(crate) fn wide(path: &Path) -> Vec<u16> {
     let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
     let slash = b'\\' as u16;
     let verbatim = raw.starts_with(&[slash, slash, b'?' as u16, slash]);
