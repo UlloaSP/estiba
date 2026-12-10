@@ -22,7 +22,7 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    media, ops, pdf,
+    media, mft, ops, pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -2949,6 +2949,23 @@ impl Estiba {
     // ---- Disk usage --------------------------------------------------------
 
     pub fn start_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.begin_scan(root, false, cx);
+    }
+
+    /// Measures a whole NTFS drive from its file table, which takes
+    /// administrator rights.
+    pub fn start_fast_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.begin_scan(root, true, cx);
+    }
+
+    /// Measures what is on show again, the way it was measured.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        if let Some(scan) = &self.scan {
+            self.begin_scan(scan.root.clone(), scan.from_table, cx);
+        }
+    }
+
+    fn begin_scan(&mut self, root: PathBuf, from_table: bool, cx: &mut Context<Self>) {
         self.stop_scan();
         let progress = Arc::new(Progress::default());
         // The empty path stands for every drive, as it does in the scan.
@@ -3028,12 +3045,14 @@ impl Estiba {
         cx.spawn(async move |this, cx| {
             let worker = progress.clone();
             let target = root.clone();
-            let result = cx
+            let (result, notice) = cx
                 .background_spawn(async move {
                     if several {
-                        scan::scan_several(&places, &worker)
+                        (scan::scan_several(&places, &worker), None)
+                    } else if from_table {
+                        scan_from_table(&target, &worker)
                     } else {
-                        scan::scan(&target, &worker)
+                        (scan::scan(&target, &worker), None)
                     }
                 })
                 .await;
@@ -3043,6 +3062,7 @@ impl Estiba {
                 }
                 let Some(mut scan) = result else {
                     this.stop_scan();
+                    this.notice = notice;
                     cx.notify();
                     return;
                 };
@@ -3073,6 +3093,9 @@ impl Estiba {
                     this.refresh_sizes();
                 } else {
                     this.adopt_scan(scan, free, None);
+                }
+                if notice.is_some() {
+                    this.notice = notice;
                 }
                 cx.notify();
             });
@@ -3964,13 +3987,14 @@ impl Estiba {
                 let mut letter = [0; 4];
                 key.eq_ignore_ascii_case(drive.letter.encode_utf8(&mut letter))
             });
-            let drive = drive.map(|drive| drive.root.clone());
+            let drive = drive.map(|drive| (drive.root.clone(), drive.has_file_table));
             match (key, drive) {
                 ("enter", _) => {
                     let folder = self.tab().dir.clone();
                     self.start_scan(folder, cx);
                 }
-                (_, Some(root)) => self.start_scan(root, cx),
+                (_, Some((root, true))) if shift => self.start_fast_scan(root, cx),
+                (_, Some((root, _))) => self.start_scan(root, cx),
                 _ => {}
             }
             return;
@@ -4015,12 +4039,7 @@ impl Estiba {
                     }
                 }
             }
-            "f5" => {
-                if let Some(scan) = &self.scan {
-                    let root = scan.root.clone();
-                    self.start_scan(root, cx);
-                }
-            }
+            "f5" => self.rescan(cx),
             _ => {}
         }
     }
@@ -4438,6 +4457,36 @@ fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan
         measured.push((path, tree));
     }
     measured
+}
+
+/// Measures a drive from its file table, and folder by folder when the table
+/// cannot be read. With the scan comes what the user has to be told.
+fn scan_from_table(root: &Path, progress: &Progress) -> (Option<Scan>, Option<SharedString>) {
+    match mft::scan(root, progress) {
+        Ok(scan) => (scan, None),
+        Err(mft::Failed::Declined) => (
+            None,
+            Some(
+                "A fast scan reads the drive's file table, which Windows lets only an \
+                 administrator do."
+                    .into(),
+            ),
+        ),
+        Err(mft::Failed::Unreadable(error)) => {
+            progress.files.store(0, Ordering::Relaxed);
+            progress.bytes.store(0, Ordering::Relaxed);
+            let scan = scan::scan(root, progress);
+            let notice = scan.is_some().then(|| {
+                format!(
+                    "The file table of {} could not be read ({error}), so it was scanned folder \
+                     by folder.",
+                    files::place_name(root)
+                )
+                .into()
+            });
+            (scan, notice)
+        }
+    }
 }
 
 fn forget(scan: &mut Scan, gone: &[PathBuf]) {

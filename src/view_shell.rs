@@ -692,6 +692,7 @@ impl Estiba {
             Mode::Disk if self.choosing_scan() => &[
                 ("Enter", "Scan the open folder"),
                 ("C", "Scan the drive with that letter"),
+                ("Shift+C", "Fast scan, as administrator"),
                 ("Ctrl+A", "Scan every drive"),
                 ("Ctrl+O", "Open a saved scan"),
             ],

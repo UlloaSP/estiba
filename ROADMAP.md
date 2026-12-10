@@ -59,7 +59,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 
 Everything WizTree does:
 
-- [ ] Whole-drive scan from the NTFS master file table (seconds, needs administrator)
+- [x] Whole-drive scan from the NTFS master file table (seconds, needs administrator)
 - [x] Folder-by-folder scan on every core, for any drive or folder
 - [x] Treemap, coloured by file type
 - [x] Tree sorted by size, with percentage of parent and file counts

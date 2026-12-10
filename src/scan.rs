@@ -3,8 +3,9 @@
 //! This is the folder-by-folder scanner: it walks the tree on every core and
 //! works on any file system without special rights. A file with several hard
 //! links is counted under the first of its names in the order Windows lists
-//! them. What has been found can be read while the walk goes on. Reading the
-//! NTFS file table directly is faster and is tracked in ROADMAP.md.
+//! them. What has been found can be read while the walk goes on. `mft.rs`
+//! reads the file table of an NTFS drive instead, which is faster and needs
+//! administrator rights.
 
 use std::{
     cmp::Reverse,
@@ -27,7 +28,7 @@ use crate::{
 };
 
 pub const ROOT: u32 = 0;
-const NO_PARENT: u32 = u32::MAX;
+pub(crate) const NO_PARENT: u32 = u32::MAX;
 
 /// The name at the top of a scan that covers several places.
 pub const SEVERAL: &str = "All drives";
@@ -86,6 +87,8 @@ pub struct Scan {
     pub elapsed: Duration,
     /// Folders that could not be opened.
     pub unreadable: u64,
+    /// Read from the drive's file table, as a rescan then does again.
+    pub from_table: bool,
 }
 
 /// Shared with the UI while a scan runs.
@@ -449,13 +452,46 @@ fn finish(root: PathBuf, started: Instant, progress: &Progress) -> Option<Scan> 
         return None;
     }
     let files = progress.files.load(Ordering::Relaxed) as usize;
-    let mut scan = assemble(root, tree(found)?, files);
-    scan.elapsed = started.elapsed();
+    let mut scan = settled(assemble(root, tree(found)?, files), started);
     scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
+    Some(scan)
+}
+
+fn settled(mut scan: Scan, started: Instant) -> Scan {
+    scan.elapsed = started.elapsed();
     // Room for what changes on disk later, so that the first file to be
     // added does not have every node moved to a larger place.
     scan.nodes.reserve(scan.nodes.len() / 16 + 1024);
-    Some(scan)
+    scan
+}
+
+/// A folder that was found some other way than by walking the tree.
+pub(crate) struct Folder {
+    /// The place in the list of the folder it is in.
+    pub(crate) parent: u32,
+    pub(crate) name: Arc<str>,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) files: Vec<RawFile>,
+}
+
+/// The scan of `root` from a list of all its folders. The first is `root`
+/// itself, and each of the others comes after the one it is in. Folders in
+/// the same one keep their order. `None` for an empty list.
+pub(crate) fn from_folders(root: PathBuf, folders: Vec<Folder>, started: Instant) -> Option<Scan> {
+    let files = folders.iter().map(|folder| folder.files.len()).sum();
+    let found = folders.into_iter().enumerate().map(|(position, folder)| {
+        Arc::new(FoundDir {
+            parent: folder.parent,
+            position: position as u32,
+            name: folder.name,
+            modified: folder.modified,
+            files: Arc::new(folder.files),
+        })
+    });
+    Some(settled(
+        assemble(root, tree(found.collect())?, files),
+        started,
+    ))
 }
 
 /// What a scan that is still running has found, as a scan of its own. Folders
@@ -491,6 +527,7 @@ pub(crate) fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
         finished: SystemTime::now(),
         elapsed: Duration::ZERO,
         unreadable: 0,
+        from_table: false,
     }
 }
 
@@ -528,6 +565,7 @@ pub fn scan_any(path: &Path, progress: &Progress) -> Option<Scan> {
         finished: SystemTime::now(),
         elapsed: Duration::ZERO,
         unreadable: 0,
+        from_table: false,
     })
 }
 
@@ -707,6 +745,7 @@ impl Scan {
         scan.finished = self.finished;
         scan.elapsed = self.elapsed;
         scan.unreadable = self.unreadable;
+        scan.from_table = self.from_table;
         scan
     }
 

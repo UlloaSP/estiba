@@ -14,6 +14,7 @@ mod files;
 mod held;
 mod listing;
 mod media;
+mod mft;
 mod ops;
 mod pdf;
 mod picture;
@@ -39,6 +40,9 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*
 use gpui_platform::application;
 
 fn main() {
+    if let Some(code) = mft::serve(std::env::args_os()) {
+        std::process::exit(code);
+    }
     application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
