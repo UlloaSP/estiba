@@ -103,7 +103,7 @@ And what it does not:
 - [ ] Settings: theme and text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
-- [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
+- [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [x] Ask for administrator rights only for the action that needs them
 - [ ] Light theme and high contrast
 - [ ] Spanish, and a way to add other languages
