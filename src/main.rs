@@ -26,6 +26,7 @@ mod query;
 mod scan;
 mod session;
 mod settings;
+mod sizes;
 mod suggest;
 mod syntax;
 mod theme;

@@ -151,7 +151,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 Disk usage is a separate mode, and it is also woven into browsing:
 
-- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
+- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Where no scan covers the folder, Estiba measures its folders in the background, from the top of the list down: a folder row shows no size and no meter until its own is known, and the status bar says "12 items, 3.4 GB so far" until all are. A size is kept for the next visit and measured again when something below the folder changes, when the folder comes back on show after half a minute or more, and on R or F5. Nothing is measured while a scan runs.
 - The folder preview shows a split bar by category, the totals, and the six largest children.
 - In disk-usage mode, the tree, the treemap, the "Files by size" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
 - One list has the keys at a time: the tree, "File types" or "Files by size". Its cursor is bone, and the others keep theirs in the raised grey. `Tab` moves between them.
@@ -228,6 +228,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 - **Text and code**: a line under the name with the language, the size and the date on the left and "First 400 lines" or "214 lines" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
 - **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
 - **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
+- **A file in the cloud** (one that Windows says is offline, or fetched when it is opened or read) gets the "nothing to show" preview with "In the cloud, not on this disk. Opening it downloads it.", whatever its type, and F does not fill the window with it. Its browse row has the `cloud` icon at 12px after the name, in the colour of the size, and its thumbnail tile has it in `text-2` on an 18px `hold` square in the top right corner. The tile may still show a picture: Windows asks the provider for that one.
 - **No access**: lock glyph, the name, and a sentence explaining that Windows keeps the folder closed, plus the size from the scan.
 
 ## Keyboard map

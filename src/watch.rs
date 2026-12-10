@@ -6,7 +6,7 @@
 //! nothing.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     future::poll_fn,
     os::windows::ffi::OsStrExt,
@@ -43,6 +43,9 @@ const RENAMED_TO: usize = 5;
 /// A tree with more changes waiting than this is told to measure itself
 /// again instead.
 const TREE_CHANGES_MAX: usize = 20_000;
+/// A folder with changes below more of its folders than this stops telling
+/// them apart.
+const INSIDE_MAX: usize = 2_000;
 /// The most a network drive accepts.
 const BUFFER_BYTES: usize = 64 * 1024;
 
@@ -51,6 +54,83 @@ struct Folder {
     /// The path below the root, in lower case, as Windows reports changes.
     key: String,
     changed: bool,
+    /// The folders directly in this one that had something change below
+    /// them, by name.
+    inside: HashSet<String>,
+    /// Any of its folders may have: there were too many to tell apart.
+    inside_lost: bool,
+}
+
+impl Folder {
+    fn new(root: &Path, path: &Path) -> Self {
+        Folder {
+            path: path.to_path_buf(),
+            key: key(root, path),
+            changed: false,
+            inside: HashSet::new(),
+            inside_lost: false,
+        }
+    }
+
+    fn has_news(&self) -> bool {
+        self.changed || self.inside_lost || !self.inside.is_empty()
+    }
+
+    /// Notes which of this folder's folders `name` is below, if it is below
+    /// one. `name` is in lower case and `written` is the same as Windows
+    /// spelled it. Says whether that was news.
+    fn note_inside(&mut self, name: &str, written: &str) -> bool {
+        if self.inside_lost {
+            return false;
+        }
+        let Some(rest) = name.strip_prefix(self.key.as_str()) else {
+            return false;
+        };
+        let rest = match self.key.is_empty() {
+            true => rest,
+            false => match rest.strip_prefix('\\') {
+                Some(rest) => rest,
+                None => return false,
+            },
+        };
+        if !rest.contains('\\') {
+            return false;
+        }
+        // Lower case keeps every separator, so the folder is as many names
+        // into the path as the key is long.
+        let depth = match self.key.is_empty() {
+            true => 0,
+            false => self.key.split('\\').count(),
+        };
+        let Some(folder) = written.split('\\').nth(depth) else {
+            return false;
+        };
+        if self.inside.contains(folder) {
+            return false;
+        }
+        if self.inside.len() >= INSIDE_MAX {
+            self.inside.clear();
+            self.inside_lost = true;
+        } else {
+            self.inside.insert(folder.to_string());
+        }
+        true
+    }
+}
+
+/// The folders that changed somewhere below, which says that what they hold
+/// may weigh something else now.
+#[derive(Debug, Default, PartialEq)]
+pub struct Inside {
+    pub folders: Vec<PathBuf>,
+    /// The watched folders where any folder may have changed inside.
+    pub lost: Vec<PathBuf>,
+}
+
+impl Inside {
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.lost.is_empty()
+    }
 }
 
 /// A folder that is watched with everything below it.
@@ -171,18 +251,14 @@ impl Watcher {
             return;
         }
         // A change that nobody has taken in yet stays with its folder.
-        let waiting: Vec<PathBuf> = state
-            .folders
-            .iter()
-            .filter(|folder| folder.changed)
-            .map(|folder| folder.path.clone())
-            .collect();
+        let mut before = std::mem::take(&mut state.folders);
         state.folders = wanted
-            .map(|path| Folder {
-                key: key(&self.0.root, path),
-                path: path.clone(),
-                changed: waiting.contains(path),
-            })
+            .map(
+                |path| match before.iter().position(|folder| &folder.path == path) {
+                    Some(kept) => before.swap_remove(kept),
+                    None => Folder::new(&self.0.root, path),
+                },
+            )
             .collect();
     }
 }
@@ -217,11 +293,12 @@ impl Drop for Watcher {
 }
 
 impl Changes {
-    /// Waits until one of the folders has changed.
+    /// Waits until one of the folders has changed, or something below one
+    /// of the folders in it.
     pub async fn wait(&self) {
         poll_fn(|context| {
             let mut state = self.0.state.lock().unwrap();
-            if state.folders.iter().any(|folder| folder.changed) {
+            if state.folders.iter().any(Folder::has_news) {
                 Poll::Ready(())
             } else {
                 state.waker = Some(context.waker().clone());
@@ -269,6 +346,23 @@ impl Changes {
             .iter_mut()
             .filter_map(|folder| std::mem::take(&mut folder.changed).then(|| folder.path.clone()))
             .collect()
+    }
+
+    /// The folders in the watched ones that changed somewhere below since
+    /// the last time this was asked.
+    pub fn take_inside(&self) -> Inside {
+        let mut state = self.0.state.lock().unwrap();
+        let mut inside = Inside::default();
+        for folder in &mut state.folders {
+            if std::mem::take(&mut folder.inside_lost) {
+                inside.lost.push(folder.path.clone());
+            }
+            let names = folder.inside.drain();
+            inside
+                .folders
+                .extend(names.map(|name| folder.path.join(name)));
+        }
+        inside
     }
 }
 
@@ -333,6 +427,8 @@ fn mark(folders: &mut [Folder], mut tree: Option<&mut Tree>, records: &[u8]) -> 
     if records.is_empty() {
         for folder in folders.iter_mut() {
             folder.changed = true;
+            folder.inside.clear();
+            folder.inside_lost = true;
             any = true;
         }
         if let Some(tree) = tree {
@@ -363,18 +459,6 @@ fn mark(folders: &mut [Folder], mut tree: Option<&mut Tree>, records: &[u8]) -> 
             .collect();
         let written = String::from_utf16_lossy(&name);
         let name = written.to_lowercase();
-        if let Some(tree) = tree.as_deref_mut()
-            && !tree.lost
-            && name
-                .strip_prefix(tree.key.as_str())
-                .is_some_and(|rest| tree.key.is_empty() || rest.starts_with('\\'))
-        {
-            *tree.changed.entry(written).or_default() |= matches!(action, ADDED | RENAMED_TO);
-            if tree.changed.len() > TREE_CHANGES_MAX {
-                tree.changed.clear();
-                tree.lost = true;
-            }
-        }
         let parent = name.rsplit_once('\\').map_or("", |(parent, _)| parent);
         let gone = matches!(action, REMOVED | RENAMED_FROM);
         for folder in folders.iter_mut() {
@@ -385,6 +469,19 @@ fn mark(folders: &mut [Folder], mut tree: Option<&mut Tree>, records: &[u8]) -> 
             if folder.key == parent || (gone && below) {
                 folder.changed = true;
                 any = true;
+            }
+            any |= folder.note_inside(&name, &written);
+        }
+        if let Some(tree) = tree.as_deref_mut()
+            && !tree.lost
+            && name
+                .strip_prefix(tree.key.as_str())
+                .is_some_and(|rest| tree.key.is_empty() || rest.starts_with('\\'))
+        {
+            *tree.changed.entry(written).or_default() |= matches!(action, ADDED | RENAMED_TO);
+            if tree.changed.len() > TREE_CHANGES_MAX {
+                tree.changed.clear();
+                tree.lost = true;
             }
         }
         if next == 0 {
@@ -414,11 +511,7 @@ mod tests {
     fn folders(root: &Path, paths: &[&str]) -> Vec<Folder> {
         paths
             .iter()
-            .map(|path| Folder {
-                path: PathBuf::from(path),
-                key: key(root, Path::new(path)),
-                changed: false,
-            })
+            .map(|path| Folder::new(root, Path::new(path)))
             .collect()
     }
 
@@ -495,11 +588,44 @@ mod tests {
     }
 
     #[test]
+    fn a_change_deep_down_names_the_folder_it_is_below() {
+        let root = Path::new(r"C:\");
+        let mut watched = folders(root, &[r"C:\", r"C:\Quay", r"C:\Quay\Hold"]);
+        let mut records = record(r"quay\HOLD\Deep\far.txt", 3, false);
+        records.extend(record(r"Quay\Hold\Deep\Down\far.txt", ADDED, false));
+        records.extend(record(r"Quayside\far.txt", ADDED, false));
+        records.extend(record(r"Quay\crate.txt", ADDED, true));
+        assert!(mark(&mut watched, None, &records));
+        let inside = |folder: &Folder| {
+            let mut names: Vec<&str> = folder.inside.iter().map(String::as_str).collect();
+            names.sort();
+            names.join(",")
+        };
+        // A file directly in a watched folder is that folder's own change.
+        assert_eq!(inside(&watched[0]), "Quay,Quayside,quay");
+        assert_eq!(inside(&watched[1]), "HOLD,Hold");
+        assert_eq!(inside(&watched[2]), "Deep");
+        assert!(watched[1].changed && !watched[2].changed);
+
+        // Told again, it is no news.
+        watched[1].changed = false;
+        assert!(!mark(
+            &mut watched,
+            None,
+            &record(r"Quay\Hold\Deep\far.txt", 3, true)
+        ));
+    }
+
+    #[test]
     fn nothing_readable_marks_every_folder() {
         let root = Path::new(r"C:\");
         let mut watched = folders(root, &[r"C:\Quay", r"C:\Hold"]);
         assert!(mark(&mut watched, None, &[]));
-        assert!(watched.iter().all(|folder| folder.changed));
+        assert!(
+            watched
+                .iter()
+                .all(|folder| folder.changed && folder.inside_lost)
+        );
         assert!(!mark(&mut [], None, &[]));
     }
 }
