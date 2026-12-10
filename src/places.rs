@@ -1,5 +1,5 @@
-//! The folders the user has been in, each with how often and when, from
-//! which the recent ones are read. Without GPUI.
+//! The folders the user has been in, each with how often and when, the
+//! latest first. Without GPUI.
 
 use std::{
     path::{Path, PathBuf},
@@ -106,15 +106,6 @@ impl Visited {
             .iter()
             .position(|visit| same(&visit.path, folder))
     }
-
-    /// The latest folders first, without `here`: nobody goes to where they
-    /// already are.
-    pub fn recent(&self, here: &Path) -> impl Iterator<Item = &PathBuf> {
-        self.folders
-            .iter()
-            .map(|visit| &visit.path)
-            .filter(move |path| !same(path, here))
-    }
 }
 
 #[cfg(test)]
@@ -142,9 +133,6 @@ mod tests {
                 },
             ]
         );
-        let recent: Vec<_> = visited.recent(Path::new(r"C:\One")).collect();
-        assert_eq!(recent, [Path::new(r"C:\two")]);
-
         assert!(visited.forget(Path::new(r"C:\TWO")));
         assert!(!visited.forget(Path::new(r"C:\two")));
         assert_eq!(visited.folders.len(), 1);

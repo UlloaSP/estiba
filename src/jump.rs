@@ -1,5 +1,5 @@
 //! The user's own bookmarks, the count of where they stop, and the list of
-//! recent folders.
+//! folders to go to: the recent ones and the bookmarks.
 
 use std::{
     path::{Path, PathBuf},
@@ -30,12 +30,29 @@ pub struct Places {
     seen: Option<PathBuf>,
     /// How many times that changed, so that a wait knows it is the last one.
     arrivals: u64,
-    pub recent: Option<Recent>,
+    pub list: Option<PlaceList>,
 }
 
-/// The list of recent folders, open over the window.
-pub struct Recent {
-    pub folders: Vec<PathBuf>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlaceKind {
+    Recent,
+    /// One of the bookmarks every rail has.
+    Fixed,
+    /// A bookmark the user added.
+    Own,
+}
+
+/// A folder to go to.
+pub struct Place {
+    pub path: PathBuf,
+    pub label: String,
+    pub icon: &'static str,
+    pub kind: PlaceKind,
+}
+
+/// The list of folders to go to, open over the window.
+pub struct PlaceList {
+    pub places: Vec<Place>,
     pub cursor: usize,
     pub scroll: UniformListScrollHandle,
 }
@@ -47,7 +64,7 @@ impl Places {
             visited: Visited::load(),
             seen: None,
             arrivals: 0,
-            recent: None,
+            list: None,
         }
     }
 }
@@ -94,10 +111,7 @@ impl Estiba {
     }
 
     pub fn is_bookmarked(&self, folder: &Path) -> bool {
-        self.places
-            .own
-            .iter()
-            .any(|own| places::same(own, folder))
+        self.places.own.iter().any(|own| places::same(own, folder))
     }
 
     /// Whether the rail has this folder whatever the user does.
@@ -144,20 +158,52 @@ impl Estiba {
         }
     }
 
-    fn recent_folders(&self) -> Vec<PathBuf> {
+    /// The folders the user stopped in last that the rail does not show
+    /// already as bookmarks, the latest first.
+    pub fn recent_folders(&self) -> impl Iterator<Item = &PathBuf> {
         self.places
             .visited
-            .recent(&self.tab().dir)
-            .take(RECENT_IN_LIST)
-            .cloned()
-            .collect()
+            .folders
+            .iter()
+            .map(|visit| &visit.path)
+            .filter(|path| !self.is_bookmarked(path) && !self.is_fixed_bookmark(path))
     }
 
-    pub fn toggle_recent(&mut self) {
-        self.places.recent = match self.places.recent {
+    /// The recent folders, then the bookmarks in the order of the rail. The
+    /// open folder is not among the recent ones: nobody goes to where they
+    /// already are.
+    fn places_to_go(&self) -> Vec<Place> {
+        let here = &self.tab().dir;
+        let recent = self
+            .recent_folders()
+            .filter(|path| !places::same(path, here))
+            .take(RECENT_IN_LIST)
+            .map(|path| Place {
+                path: path.clone(),
+                label: places::name_of(path),
+                icon: "icons/clock.svg",
+                kind: PlaceKind::Recent,
+            });
+        let fixed = self.bookmarks.iter().map(|bookmark| Place {
+            path: bookmark.path.clone(),
+            label: bookmark.label.to_string(),
+            icon: bookmark.icon,
+            kind: PlaceKind::Fixed,
+        });
+        let own = self.places.own.iter().map(|path| Place {
+            path: path.clone(),
+            label: places::name_of(path),
+            icon: "icons/star.svg",
+            kind: PlaceKind::Own,
+        });
+        recent.chain(fixed).chain(own).collect()
+    }
+
+    pub fn toggle_places(&mut self) {
+        self.places.list = match self.places.list {
             Some(_) => None,
-            None => Some(Recent {
-                folders: self.recent_folders(),
+            None => Some(PlaceList {
+                places: self.places_to_go(),
                 cursor: 0,
                 scroll: UniformListScrollHandle::new(),
             }),
@@ -168,61 +214,75 @@ impl Estiba {
         self.updates.panel = None;
     }
 
-    /// Goes to a folder from the list or the rail. One that is gone while
-    /// its drive is there is not coming back, and leaves the list.
+    /// Goes to a folder from the list or the rail. A recent one that is
+    /// gone while its drive is there is not coming back, and is forgotten.
     pub fn go_to_place(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        self.places.recent = None;
+        self.places.list = None;
         self.mode = Mode::Browse;
         let gone = !folder.is_dir() && folder.ancestors().last().is_some_and(Path::is_dir);
         self.navigate(folder.clone(), None);
-        if gone {
-            self.forget_place(&folder, cx);
+        if gone && self.places.visited.forget(&folder) {
+            self.keep_visits(cx);
         }
     }
 
-    pub fn forget_place(&mut self, folder: &Path, cx: &mut Context<Self>) {
-        if !self.places.visited.forget(folder) {
-            return;
-        }
-        self.keep_visits(cx);
-        let folders = self.recent_folders();
-        if let Some(recent) = &mut self.places.recent {
-            recent.cursor = recent.cursor.min(folders.len().saturating_sub(1));
-            recent.folders = folders;
-        }
-    }
-
-    pub fn recent_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
-        let Some(recent) = &mut self.places.recent else {
+    /// Forgets a recent folder, or takes a bookmark the user added out of
+    /// the rail. The bookmarks every rail has stay.
+    pub fn forget_place(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(list) = &self.places.list else {
             return;
         };
-        let last = recent.folders.len().saturating_sub(1);
-        let cursor = recent.cursor;
+        let Some(place) = list.places.get(index) else {
+            return;
+        };
+        let path = place.path.clone();
+        match place.kind {
+            PlaceKind::Recent => {
+                self.places.visited.forget(&path);
+                self.keep_visits(cx);
+            }
+            PlaceKind::Own => {
+                self.places.own.retain(|own| !places::same(own, &path));
+                self.keep_bookmarks(cx);
+            }
+            PlaceKind::Fixed => {
+                self.notice = Some(format!("{} is always in the rail.", place.label).into());
+                return;
+            }
+        }
+        let places = self.places_to_go();
+        if let Some(list) = &mut self.places.list {
+            list.cursor = list.cursor.min(places.len().saturating_sub(1));
+            list.places = places;
+        }
+    }
+
+    pub fn places_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.places.list else {
+            return;
+        };
+        let last = list.places.len().saturating_sub(1);
+        let cursor = list.cursor;
         match key {
-            "escape" => self.places.recent = None,
-            "p" if control => self.places.recent = None,
-            "down" => recent.cursor = (cursor + 1).min(last),
-            "up" => recent.cursor = cursor.saturating_sub(1),
-            "pagedown" => recent.cursor = (cursor + 10).min(last),
-            "pageup" => recent.cursor = cursor.saturating_sub(10),
-            "home" => recent.cursor = 0,
-            "end" => recent.cursor = last,
+            "escape" => self.places.list = None,
+            "g" if control => self.places.list = None,
+            "down" => list.cursor = (cursor + 1).min(last),
+            "up" => list.cursor = cursor.saturating_sub(1),
+            "pagedown" => list.cursor = (cursor + 10).min(last),
+            "pageup" => list.cursor = cursor.saturating_sub(10),
+            "home" => list.cursor = 0,
+            "end" => list.cursor = last,
             "enter" => {
-                if let Some(folder) = recent.folders.get(cursor).cloned() {
+                if let Some(place) = list.places.get(cursor) {
+                    let folder = place.path.clone();
                     self.go_to_place(folder, cx);
                 }
             }
-            "delete" => {
-                if let Some(folder) = recent.folders.get(cursor).cloned() {
-                    self.forget_place(&folder, cx);
-                }
-            }
+            "delete" => self.forget_place(cursor, cx),
             _ => {}
         }
-        if let Some(recent) = &self.places.recent {
-            recent
-                .scroll
-                .scroll_to_item(recent.cursor, ScrollStrategy::Top);
+        if let Some(list) = &self.places.list {
+            list.scroll.scroll_to_item(list.cursor, ScrollStrategy::Top);
         }
     }
 }

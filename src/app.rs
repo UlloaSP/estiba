@@ -4259,8 +4259,8 @@ impl Estiba {
             self.clash_key(key, cx);
             return;
         }
-        if self.places.recent.is_some() {
-            self.recent_key(key, modifiers.control, cx);
+        if self.places.list.is_some() {
+            self.places_key(key, modifiers.control, cx);
             return;
         }
         if self.queue_panel.is_some() {
@@ -4305,7 +4305,7 @@ impl Estiba {
                 }
                 "l" => self.edit_path(),
                 "d" => self.toggle_bookmark(cx),
-                "p" => self.toggle_recent(),
+                "g" => self.toggle_places(),
                 "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),

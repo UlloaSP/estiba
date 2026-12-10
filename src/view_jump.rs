@@ -1,4 +1,4 @@
-//! The list of recent folders, drawn over the window.
+//! The list of folders to go to, drawn over the window.
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::{
     app::Estiba,
+    jump::PlaceKind,
     places,
     theme::*,
     ui::{clipped, icon, list_item},
@@ -18,39 +19,40 @@ const ROWS_SHOWN: usize = 12;
 const NAME_W: f32 = 240.;
 
 impl Estiba {
-    pub fn render_recent(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(recent) = &self.places.recent else {
+    pub fn render_places(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(list) = &self.places.list else {
             return div().into_any_element();
         };
         let window_width = f32::from(window.viewport_size().width);
-        let count = recent.folders.len();
+        let count = list.places.len();
 
-        let list = uniform_list(
-            "recent-folders",
+        let rows = uniform_list(
+            "places",
             count,
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                let Some(recent) = &this.places.recent else {
+                let Some(list) = &this.places.list else {
                     return Vec::new();
                 };
                 range
                     .map(|index| {
-                        let folder = &recent.folders[index];
-                        let on_cursor = index == recent.cursor;
-                        let name = places::name_of(folder);
-                        let inside = folder
+                        let place = &list.places[index];
+                        let on_cursor = index == list.cursor;
+                        let name = place.label.clone();
+                        let inside = place
+                            .path
                             .parent()
                             .map(|parent| parent.to_string_lossy().into_owned())
                             .unwrap_or_default();
+                        let stays = place.kind == PlaceKind::Fixed;
                         // What the name leaves of the row, in characters
                         // of the smaller text.
                         let name_width = (name.chars().count() as f32 * 7.2).min(NAME_W);
                         let room = ((WIDTH - 98. - name_width) / 6.4) as usize;
-                        let group = gpui::SharedString::from(format!("recent-{index}"));
-                        let go = folder.clone();
-                        let forget = folder.clone();
+                        let group = gpui::SharedString::from(format!("place-{index}"));
+                        let go = place.path.clone();
                         list_item(
                             div()
-                                .id(("recent", index))
+                                .id(("place", index))
                                 .group(group.clone())
                                 .h(px(ROW_H))
                                 .px(px(8.))
@@ -66,7 +68,7 @@ impl Estiba {
                                     cx.notify();
                                 }))
                                 .child(icon(
-                                    "icons/folder.svg",
+                                    place.icon,
                                     16.,
                                     if on_cursor { ON_BONE } else { TEXT_2 },
                                 ))
@@ -91,7 +93,8 @@ impl Estiba {
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(3.))
-                                        .when(!on_cursor, |button| {
+                                        .when(stays, |button| button.invisible())
+                                        .when(!stays && !on_cursor, |button| {
                                             button
                                                 .invisible()
                                                 .group_hover(group, |style| style.visible())
@@ -100,7 +103,9 @@ impl Estiba {
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
                                                 cx.stop_propagation();
-                                                this.forget_place(&forget, cx);
+                                                if !stays {
+                                                    this.forget_place(index, cx);
+                                                }
                                                 cx.notify();
                                             },
                                         ))
@@ -115,25 +120,25 @@ impl Estiba {
                     .collect()
             }),
         )
-        .track_scroll(&recent.scroll)
+        .track_scroll(&list.scroll)
         .w_full()
         .h(px(count.min(ROWS_SHOWN) as f32 * ROW_H));
 
         div()
-            .id("recent-scrim")
+            .id("places-scrim")
             .occlude()
             .absolute()
             .inset_0()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.places.recent = None;
+                    this.places.list = None;
                     cx.notify();
                 }),
             )
             .child(
                 div()
-                    .id("recent-panel")
+                    .id("places-panel")
                     .occlude()
                     .absolute()
                     .top(px(TITLE_BAR_H + TOOLBAR_H + 8.))
@@ -154,18 +159,9 @@ impl Estiba {
                             .pt(px(4.))
                             .pb(px(6.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recent folders"),
+                            .child("Go to a folder"),
                     )
-                    .when(count == 0, |panel| {
-                        panel.child(
-                            div()
-                                .px(px(8.))
-                                .pb(px(6.))
-                                .text_color(c(TEXT_3))
-                                .child("The folders you stop in show up here."),
-                        )
-                    })
-                    .when(count > 0, |panel| panel.child(list)),
+                    .child(rows),
             )
             .into_any_element()
     }

@@ -82,8 +82,8 @@ impl Render for Estiba {
             .when(self.queue_panel.is_some(), |root| {
                 root.child(self.render_queue(cx))
             })
-            .when(self.places.recent.is_some(), |root| {
-                root.child(self.render_recent(window, cx))
+            .when(self.places.list.is_some(), |root| {
+                root.child(self.render_places(window, cx))
             })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
@@ -424,24 +424,38 @@ impl Estiba {
                         }),
                     ))
                     .child(
-                        icon_button("recent", "icons/history.svg", true)
-                            .when(self.places.recent.is_some(), |button| {
-                                button.bg(c(RAISED))
-                            })
+                        icon_button("places", "icons/clock.svg", true)
+                            .when(self.places.list.is_some(), |button| button.bg(c(RAISED)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_recent();
+                                this.toggle_places();
                                 cx.notify();
                             })),
                     ),
             )
             .child(path_field)
             .child(
-                icon_button("bookmark", "icons/star.svg", !fixed)
-                    .when(bookmarked, |button| {
-                        button
-                            .bg(c(RAISED))
-                            .child(icon("icons/star.svg", 16., TEXT).absolute())
+                div()
+                    .id("bookmark")
+                    .size(px(28.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(bookmarked, |button| button.bg(c(RAISED)))
+                    .when(!fixed, |button| {
+                        button.cursor_pointer().hover(|style| style.bg(c(RAISED)))
                     })
+                    .when(fixed, |button| button.opacity(0.45))
+                    .child(icon(
+                        "icons/star.svg",
+                        16.,
+                        match (bookmarked, fixed) {
+                            (true, _) => TEXT,
+                            (false, true) => TEXT_3,
+                            (false, false) => TEXT_2,
+                        },
+                    ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.toggle_bookmark(cx);
                         cx.notify();
@@ -661,13 +675,10 @@ impl Estiba {
         // Without their names the recent folders all look the same, so the
         // narrow rail leaves them to the list.
         let recent: Vec<_> = self
-            .places
-            .visited
-            .folders
-            .iter()
+            .recent_folders()
             .take(if narrow { 0 } else { RECENT_IN_RAIL })
             .enumerate()
-            .map(|(index, visit)| place(("recent-place", index), "icons/folder.svg", &visit.path))
+            .map(|(index, path)| place(("recent-place", index), "icons/clock.svg", path))
             .collect();
 
         div()
@@ -742,7 +753,7 @@ impl Estiba {
             .current()
             .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
         let hints: &[(&str, &str)] = match self.mode {
-            _ if self.places.recent.is_some() => &[
+            _ if self.places.list.is_some() => &[
                 ("Enter", "Go there"),
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
@@ -842,7 +853,7 @@ impl Estiba {
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),
-                ("Ctrl+P", "Recent folders"),
+                ("Ctrl+G", "Go to"),
                 ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
             ],
@@ -884,17 +895,65 @@ impl Estiba {
             ],
             Mode::Deletion => self.cleanup_hints(),
         };
-        // A notice is one sentence, and needs the room the hints take.
-        let shown = if narrow || self.notice.is_some() {
-            2
-        } else {
-            hints.len()
-        };
-
         let drive = self
             .drives
             .iter()
-            .find(|drive| tab.dir.starts_with(&drive.root));
+            .find(|drive| tab.dir.starts_with(&drive.root))
+            .map(|drive| {
+                format!(
+                    "{}: {} free of {}",
+                    drive.letter,
+                    format_size(drive.free),
+                    format_size(drive.total)
+                )
+            });
+        let marked = (!self.marks.is_empty()).then(|| {
+            format!(
+                "{} marked, {}",
+                self.marks.len(),
+                format_size(self.marked_total())
+            )
+        });
+        let update_hint = matches!(
+            self.updates.state,
+            UpdateState::Ready { .. } | UpdateState::Blocked { .. }
+        );
+
+        // A hint the edge of the window would cut is left out, and so are
+        // the ones after it. The widths are those of the average letter.
+        let text_width = |text: &str| text.chars().count() as f32 * 6.2;
+        let hint_width = |key: &str, label: &str| {
+            key.chars().count() as f32 * 6.4 + 15. + text_width(label) + 16.
+        };
+        let taken: f32 = left
+            .iter()
+            .chain(&marked)
+            .chain(&drive)
+            .map(|text| text_width(text) + 16.)
+            .sum();
+        let mut room = self.width
+            - 24.
+            - taken
+            - if marked.is_some() { 17. } else { 0. }
+            - if self.shown_job().is_some() { 380. } else { 0. }
+            - if update_hint {
+                hint_width("Ctrl+,", "Update")
+            } else {
+                0.
+            };
+        let fitting = hints
+            .iter()
+            .take_while(|(key, label)| {
+                room -= hint_width(key, label);
+                room >= 0.
+            })
+            .count();
+        // A notice is one sentence, and needs the room the hints take.
+        let shown = if narrow || self.notice.is_some() {
+            fitting.min(2)
+        } else {
+            fitting
+        };
 
         div()
             .h(px(STATUS_H))
@@ -910,7 +969,7 @@ impl Estiba {
             .line_height(px(16.))
             .text_color(c(TEXT_2))
             .children(left.into_iter().map(|text| div().flex_none().child(text)))
-            .when(!self.marks.is_empty(), |bar| {
+            .when_some(marked, |bar, marked| {
                 bar.child(
                     div()
                         .flex()
@@ -919,11 +978,7 @@ impl Estiba {
                         .gap(px(5.))
                         .text_color(c(DANGER))
                         .child(icon("icons/trash-2.svg", 12., DANGER))
-                        .child(format!(
-                            "{} marked, {}",
-                            self.marks.len(),
-                            format_size(self.marked_total())
-                        )),
+                        .child(marked),
                 )
             })
             .child(match (self.shown_job(), &self.notice) {
@@ -932,20 +987,9 @@ impl Estiba {
                 (None, None) => div().flex_1(),
             })
             .when_some(drive, |bar, drive| {
-                bar.child(div().flex_none().child(format!(
-                    "{}: {} free of {}",
-                    drive.letter,
-                    format_size(drive.free),
-                    format_size(drive.total)
-                )))
+                bar.child(div().flex_none().child(drive))
             })
-            .when(
-                matches!(
-                    self.updates.state,
-                    UpdateState::Ready { .. } | UpdateState::Blocked { .. }
-                ),
-                |bar| bar.child(hint("Ctrl+,", "Update")),
-            )
+            .when(update_hint, |bar| bar.child(hint("Ctrl+,", "Update")))
             .children(
                 hints
                     .iter()
