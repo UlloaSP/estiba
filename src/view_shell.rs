@@ -85,6 +85,9 @@ impl Render for Estiba {
             .when(self.clash.is_some(), |root| {
                 root.child(self.render_clash(cx))
             })
+            .when(self.bulk.is_some(), |root| {
+                root.child(self.render_bulk_rename(cx))
+            })
     }
 }
 
@@ -709,7 +712,7 @@ impl Estiba {
                 ("Esc", "Select nothing"),
                 ("M", "Mark for deletion"),
                 ("Ctrl+C", "Copy"),
-                ("/", "Filter"),
+                ("F2", "Rename"),
             ],
             Mode::Browse if on_picture => &[
                 ("F", "Fill the window"),
@@ -741,6 +744,7 @@ impl Estiba {
             Mode::Disk if self.choosing_scan() => &[
                 ("Enter", "Scan the open folder"),
                 ("C", "Scan the drive with that letter"),
+                ("Shift+C", "Fast scan, as administrator"),
                 ("Ctrl+A", "Scan every drive"),
                 ("Ctrl+O", "Open a saved scan"),
             ],
@@ -775,7 +779,12 @@ impl Estiba {
             ],
             Mode::Deletion => self.cleanup_hints(),
         };
-        let shown = if narrow { 2 } else { hints.len() };
+        // A notice is one sentence, and needs the room the hints take.
+        let shown = if narrow || self.notice.is_some() {
+            2
+        } else {
+            hints.len()
+        };
 
         let drive = self
             .drives

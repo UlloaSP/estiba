@@ -62,6 +62,12 @@ fn folder(variable: &str) -> Option<PathBuf> {
     Some(PathBuf::from(base).join("Estiba"))
 }
 
+/// Where the settings are kept, which is what tells one set of them from
+/// another.
+pub fn settings_folder() -> PathBuf {
+    folder("APPDATA").unwrap_or_default()
+}
+
 fn settings_file() -> Option<PathBuf> {
     Some(folder("APPDATA")?.join("settings.json"))
 }

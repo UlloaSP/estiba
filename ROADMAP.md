@@ -19,7 +19,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Copy and paste to and from Windows Explorer and other apps
 - [x] Progress and cancel for long copies and moves
 - [x] A queue for copies and moves: several at once, pause, a choice on a name clash
-- [ ] Bulk rename
+- [x] Bulk rename
 - [ ] User bookmarks and recent folders
 - [ ] Jump to any folder by typing part of its name
 - [ ] Command palette: every action by name
@@ -59,7 +59,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 
 Everything WizTree does:
 
-- [ ] Whole-drive scan from the NTFS master file table (seconds, needs administrator)
+- [x] Whole-drive scan from the NTFS master file table (seconds, needs administrator)
 - [x] Folder-by-folder scan on every core, for any drive or folder
 - [x] Treemap, coloured by file type
 - [x] Tree sorted by size, with percentage of parent and file counts
@@ -101,9 +101,9 @@ And what it does not:
 
 - [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
 - [x] Reopen the tabs from last time
-- [ ] One running copy: opening a folder from elsewhere adds a tab
+- [x] One running copy: opening a folder from elsewhere adds a tab
 - [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
-- [ ] Ask for administrator rights only for the action that needs them
+- [x] Ask for administrator rights only for the action that needs them
 - [ ] Light theme and high contrast
 - [ ] Spanish, and a way to add other languages
 

@@ -1803,3 +1803,208 @@ pub fn category_split(by_category: &[u64; CATEGORY_COUNT], total: u64) -> impl I
         }));
     div().flex().flex_col().gap(px(8.)).child(bar).child(legend)
 }
+
+/// How many names the dialog that renames several shows.
+const NAMES_SHOWN: usize = 8;
+
+impl Estiba {
+    /// The dialog that renames everything selected: what to find and what to
+    /// write, and the names that come of it before any is given.
+    pub fn render_bulk_rename(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (Some(bulk), Some(input)) = (&self.bulk, &self.input) else {
+            return div().into_any_element();
+        };
+        let count = bulk.old.len();
+        let changing = bulk.changing();
+        let blocked = bulk.blocked();
+        let ready = blocked == 0 && changing > 0;
+
+        let field = |index: usize, id: &'static str, label: &'static str, empty: &'static str| {
+            let text = if index == 0 { &bulk.find } else { &bulk.with };
+            let active = bulk.field == index;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_none()
+                        .text_color(c(TEXT_2))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(c(HOLD))
+                        .border_1()
+                        .border_color(c(if active { BONE } else { LINE }))
+                        .font_family(MONO_FONT)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bulk_field(index);
+                            cx.notify();
+                        }))
+                        .child(if active {
+                            editing(&input.text, input.caret, input.selection()).into_any_element()
+                        } else if text.is_empty() {
+                            clipped(empty).text_color(c(TEXT_3)).into_any_element()
+                        } else {
+                            clipped(text.clone()).into_any_element()
+                        }),
+                )
+        };
+
+        // The names that cannot be given come first, so that none hides
+        // below the ones on show.
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&index| bulk.problems[index].is_none());
+        let names = order.iter().take(NAMES_SHOWN).map(|&index| {
+            let new_color = if bulk.problems[index].is_some() {
+                DANGER
+            } else if bulk.changes(index) {
+                TEXT
+            } else {
+                TEXT_3
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .font_family(MONO_FONT)
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .child(
+                    clipped(bulk.old[index].0.clone())
+                        .flex_1()
+                        .text_color(c(TEXT_2)),
+                )
+                .child(icon("icons/arrow-right.svg", 12., TEXT_3).flex_none())
+                .child(
+                    clipped(bulk.new[index].clone())
+                        .flex_1()
+                        .text_color(c(new_color)),
+                )
+        });
+        let summary = match bulk.problems.iter().flatten().next() {
+            Some(problem) => format!(
+                "{} cannot be given. {problem}",
+                files::plural(blocked as u64, "name", "names")
+            ),
+            None if changing == 0 => "No name changes yet.".to_string(),
+            None if changing == count => "Every name changes.".to_string(),
+            None => format!("{changing} of {count} names change."),
+        };
+
+        div()
+            .id("bulk-scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(scrim())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_bulk();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("bulk")
+                    .occlude()
+                    .w(px(560.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .rounded(px(6.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(LINE_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Rename {count} items")),
+                    )
+                    .child(field(0, "bulk-find", "Find", "Nothing: write the whole name below"))
+                    .child(field(
+                        1,
+                        "bulk-with",
+                        if bulk.find.is_empty() {
+                            "New name"
+                        } else {
+                            "Replace with"
+                        },
+                        "",
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(c(TEXT_3))
+                            .child("* is the name it has now. # is its place in the list, and ## counts 01, 02, 03."),
+                    )
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(4.))
+                            .bg(c(CHROME))
+                            .children(names)
+                            .when(count > NAMES_SHOWN, |list| {
+                                list.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
+                                        .text_color(c(TEXT_3))
+                                        .child(format!("and {} more", count - NAMES_SHOWN)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                clipped(summary)
+                                    .flex_1()
+                                    .text_size(px(12.))
+                                    .text_color(c(if blocked > 0 { DANGER } else { TEXT_2 })),
+                            )
+                            .child(
+                                button("bulk-cancel", "Cancel", ButtonKind::Plain, false).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.close_bulk();
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                button("bulk-rename", "Rename", ButtonKind::Primary, false)
+                                    .when(!ready, |button| button.opacity(0.45))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.commit_bulk(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}

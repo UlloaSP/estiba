@@ -6,6 +6,7 @@
 //! a copy or a move send what was there to the Recycle Bin first.
 
 use std::{
+    collections::{HashMap, HashSet},
     ffi::c_void,
     fs, io,
     os::windows::ffi::OsStrExt,
@@ -147,6 +148,153 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
     }
     fs::rename(path, &target)?;
     Ok(target)
+}
+
+/// The names a rename of several gives, in the order of `names`, each with
+/// whether it is a folder. With `find` empty, `with` is the whole new name,
+/// and a file keeps its extension. With text in `find`, every place it shows
+/// in a name, in either case, becomes `with`. In `with`, `*` stands for the
+/// name as it is, without the extension of a file, and a run of `#` for the
+/// place in the list, with as many digits as there are `#`.
+pub fn new_names(names: &[(String, bool)], find: &str, with: &str) -> Vec<String> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, (name, is_dir))| {
+            let (stem, extension) = match name.rsplit_once('.') {
+                Some((stem, extension)) if !is_dir && !stem.is_empty() => (stem, Some(extension)),
+                _ => (name.as_str(), None),
+            };
+            let text = fill(with, stem, index + 1);
+            match (find.is_empty(), extension) {
+                (true, _) if with.is_empty() => name.clone(),
+                (true, Some(extension)) => format!("{text}.{extension}"),
+                (true, None) => text,
+                (false, _) => replace_any_case(name, find, &text),
+            }
+        })
+        .collect()
+}
+
+fn fill(pattern: &str, stem: &str, number: usize) -> String {
+    let mut filled = String::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => filled.push_str(stem),
+            '#' => {
+                let mut width = 1;
+                while chars.next_if_eq(&'#').is_some() {
+                    width += 1;
+                }
+                filled.push_str(&format!("{number:0width$}"));
+            }
+            _ => filled.push(c),
+        }
+    }
+    filled
+}
+
+fn replace_any_case(name: &str, find: &str, with: &str) -> String {
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let mut replaced = String::new();
+    let mut rest = name;
+    while let Some(first) = rest.chars().next() {
+        let mut tail = rest.chars();
+        if find
+            .chars()
+            .all(|wanted| tail.next().is_some_and(|c| same(c, wanted)))
+        {
+            replaced.push_str(with);
+            rest = tail.as_str();
+        } else {
+            replaced.push(first);
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    replaced
+}
+
+/// What stops each new name from being given, if anything. `others` holds
+/// the names in the folder that are not being renamed, in lower case. A name
+/// that stays as it is has no problem.
+pub fn rename_problems(
+    old: &[(String, bool)],
+    new: &[String],
+    others: &HashSet<String>,
+) -> Vec<Option<&'static str>> {
+    let mut wanted: HashMap<String, usize> = HashMap::new();
+    for name in new {
+        *wanted.entry(name.to_lowercase()).or_default() += 1;
+    }
+    old.iter()
+        .zip(new)
+        .map(|((old, _), new)| {
+            if old == new {
+                return None;
+            }
+            let lower = new.to_lowercase();
+            if let Some(problem) = name_problem(new) {
+                Some(problem)
+            } else if wanted[&lower] > 1 {
+                Some("Two would get this name.")
+            } else if others.contains(&lower) {
+                Some("Something here has this name.")
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Gives each path its new name, in the folder it is in. A name that another
+/// of them still has is reached through a spare name, so that two can swap
+/// and a numbered row can shift. Returns the old and new path of what was
+/// renamed, and what could not be.
+#[allow(clippy::type_complexity)]
+pub fn rename_all(
+    pairs: &[(PathBuf, String)],
+) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, io::Error)>) {
+    let lower = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let held: HashSet<String> = pairs.iter().map(|(path, _)| lower(path)).collect();
+    let mut done = Vec::new();
+    let mut failures = Vec::new();
+    let mut parked = Vec::new();
+    for (index, (from, name)) in pairs.iter().enumerate() {
+        let wanted = name.to_lowercase();
+        if wanted != lower(from) && held.contains(&wanted) {
+            let spare = from.with_file_name(format!("{}.renaming-{index}", lower(from)));
+            match fs::rename(from, &spare) {
+                Ok(()) => parked.push((spare, from, name)),
+                Err(error) => failures.push((from.clone(), error)),
+            }
+        } else {
+            match rename(from, name) {
+                Ok(to) => done.push((from.clone(), to)),
+                Err(error) => failures.push((from.clone(), error)),
+            }
+        }
+    }
+    for (spare, from, name) in parked {
+        let target = from.with_file_name(name);
+        let moved = if fs::symlink_metadata(&target).is_ok() {
+            Err(io::ErrorKind::AlreadyExists.into())
+        } else {
+            fs::rename(&spare, &target)
+        };
+        match moved {
+            Ok(()) => done.push((from.clone(), target)),
+            Err(error) => {
+                let _ = fs::rename(&spare, from);
+                failures.push((from.clone(), error));
+            }
+        }
+    }
+    (done, failures)
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -653,6 +801,82 @@ mod tests {
         assert!(up.replaced.is_empty());
         assert_eq!(up.done, [(inner[0].clone(), to.join("album (2)"))]);
         assert!(outer.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn several_get_a_name_from_a_pattern_or_a_replacement() {
+        let names = [
+            ("IMG_0412.JPG".to_string(), false),
+            ("img_0413.jpg".to_string(), false),
+            ("img.d".to_string(), true),
+        ];
+        assert_eq!(
+            new_names(&names, "", "Trip ##"),
+            ["Trip 01.JPG", "Trip 02.jpg", "Trip 03"]
+        );
+        assert_eq!(
+            new_names(&names, "", "# *"),
+            ["1 IMG_0412.JPG", "2 img_0413.jpg", "3 img.d"]
+        );
+        assert_eq!(
+            new_names(&names, "img_", "Trip "),
+            ["Trip 0412.JPG", "Trip 0413.jpg", "img.d"]
+        );
+        assert_eq!(
+            new_names(&names, ".jpg", ""),
+            ["IMG_0412", "img_0413", "img.d"]
+        );
+        let untouched: Vec<String> = names.iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(new_names(&names, "", ""), untouched);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_given_says_why() {
+        let old = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|name| (name.to_string(), false));
+        let new = ["same.txt", "SAME.txt", "c.txt", "Kept.txt"].map(String::from);
+        let others = HashSet::from(["kept.txt".to_string()]);
+        let problems = rename_problems(&old, &new, &others);
+        assert!(problems[0].is_some() && problems[1].is_some());
+        assert_eq!(problems[2], None);
+        assert!(problems[3].is_some());
+
+        let shifted = ["b.txt", "c.txt", "d.txt", "e.txt"].map(String::from);
+        assert!(
+            rename_problems(&old, &shifted, &others)
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(rename_problems(&old[..1], &["a?.txt".to_string()], &others)[0].is_some());
+    }
+
+    #[test]
+    fn several_renamed_at_once_can_swap_and_shift() {
+        let folder = scratch("bulk");
+        let at = |name: &str| folder.join("to").join(name);
+        for name in ["1.txt", "2.txt", "3.txt", "x.txt"] {
+            fs::write(at(name), name).unwrap();
+        }
+        let (done, failures) = rename_all(&[
+            (at("1.txt"), "2.txt".to_string()),
+            (at("2.txt"), "3.txt".to_string()),
+            (at("3.txt"), "1.txt".to_string()),
+        ]);
+        assert!(failures.is_empty());
+        assert_eq!(done.len(), 3);
+        assert_eq!(fs::read_to_string(at("2.txt")).unwrap(), "1.txt");
+        assert_eq!(fs::read_to_string(at("3.txt")).unwrap(), "2.txt");
+        assert_eq!(fs::read_to_string(at("1.txt")).unwrap(), "3.txt");
+
+        let (done, failures) = rename_all(&[
+            (at("1.txt"), "x.txt".to_string()),
+            (at("2.txt"), "Two.txt".to_string()),
+        ]);
+        assert_eq!(done, [(at("2.txt"), at("Two.txt"))]);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(fs::read_to_string(at("1.txt")).unwrap(), "3.txt");
+        assert_eq!(fs::read_to_string(at("x.txt")).unwrap(), "x.txt");
+        assert_eq!(fs::read_dir(folder.join("to")).unwrap().count(), 4);
         fs::remove_dir_all(&folder).unwrap();
     }
 }

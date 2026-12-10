@@ -22,7 +22,7 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    media, ops, pdf,
+    instance, media, mft, ops, pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -268,6 +268,16 @@ impl Tab {
 
     /// What the cursor is on, or was on when the folder was last read: a
     /// tab that has not come to the front yet has read nothing.
+    /// Whether this is the folder the pane with the keys is in. Windows does
+    /// not tell `d:\photos` from `D:\Photos`.
+    pub fn shows(&self, folder: &Path) -> bool {
+        self.dir == folder
+            || self
+                .dir
+                .as_os_str()
+                .eq_ignore_ascii_case(folder.as_os_str())
+    }
+
     pub fn cursor_path(&self) -> Option<PathBuf> {
         self.current()
             .map(|entry| entry.path.clone())
@@ -372,6 +382,8 @@ pub enum InputKind {
     Path,
     /// The name of the entry under the cursor, edited in its row.
     Rename,
+    /// One of the two fields that rename several at once.
+    Bulk,
 }
 
 pub struct Input {
@@ -490,12 +502,46 @@ pub const CLASH_ANSWERS: [Option<ops::Clash>; 4] = [
     Some(ops::Clash::KeepBoth),
 ];
 
+/// Several names being changed at once, in a dialog.
+pub struct BulkRename {
+    paths: Vec<PathBuf>,
+    /// The name each one has, and whether it is a folder, in the order of
+    /// the list.
+    pub old: Vec<(String, bool)>,
+    /// The other names in the folder, in lower case.
+    others: HashSet<String>,
+    pub find: String,
+    pub with: String,
+    /// Which of the two has the keys: 0 is what to find.
+    pub field: usize,
+    pub new: Vec<String>,
+    pub problems: Vec<Option<&'static str>>,
+}
+
+impl BulkRename {
+    pub fn changes(&self, index: usize) -> bool {
+        self.old[index].0 != self.new[index]
+    }
+
+    pub fn changing(&self) -> usize {
+        (0..self.old.len())
+            .filter(|&index| self.changes(index))
+            .count()
+    }
+
+    pub fn blocked(&self) -> usize {
+        self.problems.iter().flatten().count()
+    }
+}
+
 /// Something Ctrl+Z can take back.
 enum Undo {
     Rename {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Old and new path of each one of several renamed together.
+    Renames(Vec<(PathBuf, PathBuf)>),
     NewFolder(PathBuf),
     /// Where each item came from and where it went.
     Transfer {
@@ -711,6 +757,19 @@ const UPDATE_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Tells a restarted Estiba to pick up the session its predecessor saved.
 const RESTORE_FLAG: &str = "--restore-session";
 
+/// What Estiba was started with: whether it takes the place of a copy that
+/// restarted itself, and the folder to open.
+pub fn started_with() -> (bool, Option<PathBuf>) {
+    let argument = std::env::args_os().nth(1);
+    let restarted = argument.as_ref().is_some_and(|flag| flag == RESTORE_FLAG);
+    // A copy that is already running does not share this one's folder, so a
+    // relative path is settled here.
+    let asked = argument
+        .and_then(|path| std::path::absolute(path).ok())
+        .filter(|path| path.is_dir());
+    (restarted, asked)
+}
+
 #[derive(Default)]
 pub struct TileCache {
     pub key: (u32, u32, u64),
@@ -743,6 +802,7 @@ pub struct Estiba {
     /// The list of copies is open, with the cursor on this one.
     pub queue_panel: Option<usize>,
     pub clash: Option<ClashAsk>,
+    pub bulk: Option<BulkRename>,
     pub menu: Option<Menu>,
     undo: Vec<Undo>,
     pub media: Option<Media>,
@@ -805,13 +865,11 @@ const TEXT_PREVIEW_LINES: usize = 400;
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let argument = std::env::args_os().nth(1);
-        let restarted = argument.as_ref().is_some_and(|flag| flag == RESTORE_FLAG);
+        let (restarted, asked) = started_with();
         let mut session = Session::load();
         if !restarted {
             session.marks.clear();
         }
-        let asked = argument.map(PathBuf::from).filter(|path| path.is_dir());
         let (mut tabs, active) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
         let settings = Settings::load();
@@ -861,6 +919,7 @@ impl Estiba {
             ticking: false,
             queue_panel: None,
             clash: None,
+            bulk: None,
             menu: None,
             undo: Vec::new(),
             marks: Vec::new(),
@@ -945,10 +1004,7 @@ impl Estiba {
             tabs.push(tab);
         }
         if let Some(asked) = asked {
-            let same = |tab: &Tab| {
-                tab.dir.as_os_str().eq_ignore_ascii_case(asked.as_os_str()) || tab.dir == asked
-            };
-            match tabs.iter().position(same) {
+            match tabs.iter().position(|tab| tab.shows(&asked)) {
                 Some(open) => active = open,
                 None => {
                     active = tabs.len();
@@ -2047,6 +2103,51 @@ impl Estiba {
         }
     }
 
+    /// Does what the copies of Estiba started after this one were asked to
+    /// do. They have left: this one comes to the front in their place.
+    pub fn hear_other_copies(
+        &mut self,
+        others: instance::Listener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let asked = others.next().await;
+                let heard = this.update_in(cx, |this, window, cx| {
+                    this.open_from_elsewhere(asked);
+                    window.activate_window();
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A folder opens in a tab in front: its own if it has one, a new one at
+    /// the end if not. A question about a deletion does not stay up over a
+    /// folder it was not asked in.
+    fn open_from_elsewhere(&mut self, folder: Option<PathBuf>) {
+        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+            return;
+        };
+        self.confirm = None;
+        self.menu = None;
+        self.mode = Mode::Browse;
+        self.input = None;
+        let open = self.tabs.iter().position(|tab| tab.shows(&folder));
+        let index = open.unwrap_or_else(|| {
+            let mut tab = Tab::new(folder);
+            tab.layout = self.tab().layout;
+            self.tabs.push(tab);
+            self.tabs.len() - 1
+        });
+        self.select_tab(index);
+    }
+
     /// The pane on one side when the tab shows two, and whether it has the
     /// keys. With one pane, that pane on either side.
     pub fn pane(&self, left: bool) -> (&Tab, bool) {
@@ -2920,6 +3021,10 @@ impl Estiba {
     /// Edits the name of the entry under the cursor in its row. The name is
     /// selected up to the extension, so that typing replaces it.
     pub fn start_rename(&mut self) {
+        if self.tab().selected.len() > 1 {
+            self.start_bulk_rename();
+            return;
+        }
         let Some(entry) = self.tab().current() else {
             return;
         };
@@ -2982,6 +3087,146 @@ impl Estiba {
                         .into());
                         this.reload_tab(None);
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the dialog that renames everything selected.
+    fn start_bulk_rename(&mut self) {
+        let tab = self.tab();
+        let targets = self.targets();
+        let old: Vec<(String, bool)> = targets
+            .iter()
+            .map(|entry| (entry.name.to_string(), entry.is_dir))
+            .collect();
+        self.bulk = Some(BulkRename {
+            paths: targets.into_iter().map(|entry| entry.path).collect(),
+            others: tab
+                .entries
+                .iter()
+                .filter(|entry| !tab.selected.contains(&entry.path))
+                .map(|entry| entry.name.to_lowercase())
+                .collect(),
+            find: String::new(),
+            with: String::new(),
+            field: 0,
+            new: old.iter().map(|(name, _)| name.clone()).collect(),
+            problems: vec![None; old.len()],
+            old,
+        });
+        self.input = Some(Input::new(InputKind::Bulk, String::new()));
+    }
+
+    /// Gives the keys to one of the two fields of the dialog.
+    pub fn bulk_field(&mut self, field: usize) {
+        let Some(bulk) = &mut self.bulk else {
+            return;
+        };
+        bulk.field = field;
+        let text = if field == 0 { &bulk.find } else { &bulk.with };
+        self.input = Some(Input::new(InputKind::Bulk, text.clone()));
+    }
+
+    pub fn close_bulk(&mut self) {
+        self.bulk = None;
+        self.input = None;
+    }
+
+    fn bulk_key(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        control: bool,
+        plain: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            "escape" => self.close_bulk(),
+            "enter" => self.commit_bulk(cx),
+            "tab" | "down" | "up" => {
+                let field = self.bulk.as_ref().map_or(0, |bulk| 1 - bulk.field);
+                self.bulk_field(field);
+            }
+            _ => {
+                self.input_key(key, typed, control, plain, cx);
+                let (Some(bulk), Some(input)) = (&mut self.bulk, &self.input) else {
+                    return;
+                };
+                if bulk.field == 0 {
+                    bulk.find.clone_from(&input.text);
+                } else {
+                    bulk.with.clone_from(&input.text);
+                }
+                bulk.new = ops::new_names(&bulk.old, &bulk.find, &bulk.with);
+                bulk.problems = ops::rename_problems(&bulk.old, &bulk.new, &bulk.others);
+            }
+        }
+    }
+
+    /// Renames what the dialog shows, unless a name cannot be given.
+    pub fn commit_bulk(&mut self, cx: &mut Context<Self>) {
+        let Some(bulk) = &self.bulk else {
+            return;
+        };
+        if bulk.blocked() > 0 || bulk.changing() == 0 {
+            return;
+        }
+        let pairs: Vec<(PathBuf, String)> = (0..bulk.old.len())
+            .filter(|&index| bulk.changes(index))
+            .map(|index| (bulk.paths[index].clone(), bulk.new[index].clone()))
+            .collect();
+        self.close_bulk();
+        self.release_media();
+        cx.spawn(async move |this, cx| {
+            let (done, failures) = cx
+                .background_spawn(async move { ops::rename_all(&pairs) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut notice = if done.is_empty() {
+                    "Nothing was renamed.".to_string()
+                } else {
+                    format!(
+                        "Renamed {}.",
+                        files::plural(done.len() as u64, "item", "items")
+                    )
+                };
+                if let Some((_, error)) = failures.first() {
+                    notice.push_str(&format!(
+                        " {} kept {}: {}",
+                        files::plural(failures.len() as u64, "item", "items"),
+                        if failures.len() == 1 {
+                            "its name"
+                        } else {
+                            "their names"
+                        },
+                        match error.kind() {
+                            std::io::ErrorKind::AlreadyExists => {
+                                "the new one was taken.".to_string()
+                            }
+                            std::io::ErrorKind::PermissionDenied => {
+                                "Windows did not allow it. It may be in use.".to_string()
+                            }
+                            _ => error.to_string(),
+                        }
+                    ));
+                }
+                this.notice = Some(notice.into());
+                if done.is_empty() {
+                    this.reload_tab(None);
+                } else {
+                    this.undo.push(Undo::Renames(done.clone()));
+                    this.files_changed(
+                        Change {
+                            gone: done.iter().map(|(from, _)| from.clone()).collect(),
+                            appeared: done.iter().map(|(_, to)| to.clone()).collect(),
+                            select: done.first().map(|(_, to)| to.clone()),
+                            renamed: done,
+                        },
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -3202,6 +3447,23 @@ impl Estiba {
     // ---- Disk usage --------------------------------------------------------
 
     pub fn start_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.begin_scan(root, false, cx);
+    }
+
+    /// Measures a whole NTFS drive from its file table, which takes
+    /// administrator rights.
+    pub fn start_fast_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.begin_scan(root, true, cx);
+    }
+
+    /// Measures what is on show again, the way it was measured.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        if let Some(scan) = &self.scan {
+            self.begin_scan(scan.root.clone(), scan.from_table, cx);
+        }
+    }
+
+    fn begin_scan(&mut self, root: PathBuf, from_table: bool, cx: &mut Context<Self>) {
         self.stop_scan();
         let progress = Arc::new(Progress::default());
         // The empty path stands for every drive, as it does in the scan.
@@ -3281,12 +3543,14 @@ impl Estiba {
         cx.spawn(async move |this, cx| {
             let worker = progress.clone();
             let target = root.clone();
-            let result = cx
+            let (result, notice) = cx
                 .background_spawn(async move {
                     if several {
-                        scan::scan_several(&places, &worker)
+                        (scan::scan_several(&places, &worker), None)
+                    } else if from_table {
+                        scan_from_table(&target, &worker)
                     } else {
-                        scan::scan(&target, &worker)
+                        (scan::scan(&target, &worker), None)
                     }
                 })
                 .await;
@@ -3296,6 +3560,7 @@ impl Estiba {
                 }
                 let Some(mut scan) = result else {
                     this.stop_scan();
+                    this.notice = notice;
                     cx.notify();
                     return;
                 };
@@ -3326,6 +3591,9 @@ impl Estiba {
                     this.refresh_sizes();
                 } else {
                     this.adopt_scan(scan, free, None);
+                }
+                if notice.is_some() {
+                    this.notice = notice;
                 }
                 cx.notify();
             });
@@ -3972,7 +4240,11 @@ impl Estiba {
         let key = keystroke.key.as_str();
         let typed = keystroke.key_char.as_deref();
         let modifiers = keystroke.modifiers;
-        let plain = !modifiers.control && !modifiers.alt && !modifiers.platform;
+        // AltGr arrives as Ctrl and Alt with a character: # and \ on a
+        // Spanish keyboard. That is typing, not a shortcut.
+        let alt_gr = modifiers.control && modifiers.alt && typed.is_some();
+        let typing_control = modifiers.control && !alt_gr;
+        let plain = !modifiers.platform && (alt_gr || (!modifiers.control && !modifiers.alt));
         cx.notify();
 
         if self.confirm.is_some() {
@@ -3995,8 +4267,12 @@ impl Estiba {
             self.menu_key(key, cx);
             return;
         }
+        if self.bulk.is_some() {
+            self.bulk_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.input.is_some() {
-            self.input_key(key, typed, modifiers.control, plain, cx);
+            self.input_key(key, typed, typing_control, plain, cx);
             return;
         }
 
@@ -4231,13 +4507,14 @@ impl Estiba {
                 let mut letter = [0; 4];
                 key.eq_ignore_ascii_case(drive.letter.encode_utf8(&mut letter))
             });
-            let drive = drive.map(|drive| drive.root.clone());
+            let drive = drive.map(|drive| (drive.root.clone(), drive.has_file_table));
             match (key, drive) {
                 ("enter", _) => {
                     let folder = self.tab().dir.clone();
                     self.start_scan(folder, cx);
                 }
-                (_, Some(root)) => self.start_scan(root, cx),
+                (_, Some((root, true))) if shift => self.start_fast_scan(root, cx),
+                (_, Some((root, _))) => self.start_scan(root, cx),
                 _ => {}
             }
             return;
@@ -4282,12 +4559,7 @@ impl Estiba {
                     }
                 }
             }
-            "f5" => {
-                if let Some(scan) = &self.scan {
-                    let root = scan.root.clone();
-                    self.start_scan(root, cx);
-                }
-            }
+            "f5" => self.rescan(cx),
             _ => {}
         }
     }
@@ -4557,6 +4829,32 @@ fn undo_step(step: Undo) -> (Change, String) {
                 format!("Could not rename {} back: {error}", name(&to)),
             ),
         },
+        Undo::Renames(pairs) => {
+            let back: Vec<(PathBuf, String)> = pairs
+                .iter()
+                .map(|(from, to)| (to.clone(), name(from)))
+                .collect();
+            let (done, failures) = ops::rename_all(&back);
+            let mut message = format!(
+                "Gave {} back.",
+                files::plural(done.len() as u64, "name", "names")
+            );
+            if !failures.is_empty() {
+                message.push_str(&format!(
+                    " {} could not be renamed back.",
+                    files::plural(failures.len() as u64, "item", "items")
+                ));
+            }
+            (
+                Change {
+                    gone: done.iter().map(|(from, _)| from.clone()).collect(),
+                    appeared: done.iter().map(|(_, to)| to.clone()).collect(),
+                    select: done.first().map(|(_, to)| to.clone()),
+                    renamed: done,
+                },
+                message,
+            )
+        }
         Undo::NewFolder(path) => match fs::remove_dir(&path) {
             Ok(()) => (
                 Change {
@@ -4718,6 +5016,30 @@ fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan
         measured.push((path, tree));
     }
     measured
+}
+
+/// Measures a drive from its file table, and folder by folder when the table
+/// cannot be read. With the scan comes what the user has to be told.
+fn scan_from_table(root: &Path, progress: &Progress) -> (Option<Scan>, Option<SharedString>) {
+    match mft::scan(root, progress) {
+        Ok(scan) => (scan, None),
+        Err(mft::Failed::Declined) => {
+            (None, Some("A fast scan needs administrator rights.".into()))
+        }
+        Err(mft::Failed::Unreadable(error)) => {
+            progress.files.store(0, Ordering::Relaxed);
+            progress.bytes.store(0, Ordering::Relaxed);
+            let scan = scan::scan(root, progress);
+            let notice = scan.is_some().then(|| {
+                format!(
+                    "Scanned folder by folder: the file table of {} could not be read ({error}).",
+                    files::place_name(root)
+                )
+                .into()
+            });
+            (scan, notice)
+        }
+    }
 }
 
 fn forget(scan: &mut Scan, gone: &[PathBuf]) {

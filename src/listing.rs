@@ -26,7 +26,7 @@ use windows::{
 
 /// Set in the tag of a reparse point that stands for another file or folder:
 /// a symlink, a junction or a mounted volume.
-const NAME_SURROGATE: u32 = 0x2000_0000;
+pub(crate) const NAME_SURROGATE: u32 = 0x2000_0000;
 /// Between 1601, where Windows starts counting, and 1970, in units of 100 ns.
 const TO_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 const BUFFER_BYTES: usize = 64 * 1024;
@@ -74,7 +74,7 @@ fn wide(path: &Path) -> Vec<u16> {
     wide
 }
 
-fn time(ticks: i64) -> Option<SystemTime> {
+pub(crate) fn time(ticks: i64) -> Option<SystemTime> {
     let since = ticks.checked_sub(TO_UNIX_EPOCH)?;
     (since >= 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_nanos(since as u64 * 100))
 }
