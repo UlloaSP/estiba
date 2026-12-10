@@ -72,7 +72,7 @@ impl Estiba {
             (Page::Duplicates, Some(scan)) if !self.cleanup.dupes.rows.is_empty() => {
                 let dupes = &self.cleanup.dupes;
                 match dupes.search {
-                    Search::Running => format!("Reading files, {}", self.dupes_progress()),
+                    Search::Running => self.dupes_progress(),
                     Search::Stopped => match dupes.candidates {
                         Some((all, _)) => format!(
                             "Stopped after {} of {}",
@@ -1014,7 +1014,7 @@ impl Estiba {
         let read = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
         match dupes.candidates {
             Some((all, _)) => format!(
-                "{} of {}, {} read",
+                "{} of {} compared, {} read",
                 format_count(done),
                 files::plural(all, "file", "files"),
                 format_size(read)
@@ -1117,7 +1117,7 @@ impl Estiba {
                 .child(
                     clipped(name)
                         .flex_initial()
-                        .min_w(px(60.))
+                        .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
