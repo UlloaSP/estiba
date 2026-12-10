@@ -53,4 +53,4 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Test
-        run: node --test .github/scripts/release-meta.test.cjs
+        run: node --test .github/scripts/release-meta.test.cjs .github/scripts/winget-manifest.test.cjs

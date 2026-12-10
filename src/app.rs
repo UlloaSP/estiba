@@ -36,6 +36,7 @@ use crate::{
     thumb,
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
+    viewer::Viewer,
     watch::Watcher,
 };
 
@@ -818,7 +819,7 @@ pub struct Estiba {
     /// A page is being drawn. One at a time: the cursor can run past many.
     pdf_drawing: bool,
     /// Pictures GPUI still holds a texture for, to be let go on the next draw.
-    old_pictures: Vec<Arc<RenderImage>>,
+    pub old_pictures: Vec<Arc<RenderImage>>,
     /// How wide the window was at the last draw.
     pub width: f32,
     thumbs: HashMap<PathBuf, Thumb>,
@@ -857,6 +858,8 @@ pub struct Estiba {
     pub cleanup: Cleanup,
     pub session: session::Kept,
     pub sizes: Sizes,
+    /// The picture that fills the window, when one does.
+    pub viewer: Option<Viewer>,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -904,6 +907,7 @@ impl Estiba {
             pdf: None,
             pdf_drawing: false,
             old_pictures: Vec::new(),
+            viewer: None,
             width: 0.,
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
@@ -4380,6 +4384,10 @@ impl Estiba {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.viewer.is_some() {
+            self.viewer_key(key, shift, cx);
+            return;
+        }
         let height = f32::from(window.viewport_size().height);
         let grid = self.tab().layout == Layout::Grid;
         let across = self.tab().across as isize;
@@ -4410,6 +4418,7 @@ impl Estiba {
             "apps" | "menu" => self.open_menu_at_cursor(window),
             "f2" => self.run_action(Action::Rename, cx),
             "f3" => self.toggle_second_pane(),
+            "f" => self.open_viewer(),
             "tab" => self.switch_pane(),
             "p" if self.media.is_some() => self.toggle_playing(),
             // Keys that need no modifier on a Spanish keyboard either.
@@ -4774,7 +4783,7 @@ fn read_error(error: &std::io::Error) -> String {
     }
 }
 
-fn is_previewable_image(name: &str) -> bool {
+pub fn is_previewable_image(name: &str) -> bool {
     let Some((_, extension)) = name.rsplit_once('.') else {
         return false;
     };

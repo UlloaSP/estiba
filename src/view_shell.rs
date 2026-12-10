@@ -31,10 +31,27 @@ impl Render for Estiba {
         self.sync_sizes(cx);
         self.sync_session(cx);
         self.sync_clipboard();
-        let body: AnyElement = match self.mode {
-            Mode::Browse => self.render_browse(cx).into_any_element(),
-            Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
-            Mode::Deletion => self.render_deletion(cx).into_any_element(),
+        self.sync_viewer(window, cx);
+        // A picture that fills the window takes the place of the toolbar,
+        // the rail and the view.
+        let (toolbar, middle) = if self.viewer.is_some() {
+            (None, self.render_viewer(cx))
+        } else {
+            let body: AnyElement = match self.mode {
+                Mode::Browse => self.render_browse(cx).into_any_element(),
+                Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
+                Mode::Deletion => self.render_deletion(cx).into_any_element(),
+            };
+            let middle = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.render_rail(narrow, cx))
+                .child(div().flex_1().min_w_0().h_full().flex().child(body));
+            (
+                Some(self.render_toolbar(width, narrow, cx).into_any_element()),
+                middle.into_any_element(),
+            )
         };
 
         div()
@@ -51,15 +68,8 @@ impl Render for Estiba {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(self.render_title_bar(window, cx))
-            .child(self.render_toolbar(width, narrow, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_rail(narrow, cx))
-                    .child(div().flex_1().min_w_0().h_full().flex().child(body)),
-            )
+            .children(toolbar)
+            .child(middle)
             .child(self.render_status(narrow, cx))
             .when(self.updates.panel.is_some(), |root| {
                 root.child(self.render_about(cx))
@@ -592,6 +602,11 @@ impl Estiba {
         let tab = self.tab();
         let mut left: Vec<String> = Vec::new();
         match self.mode {
+            Mode::Browse if self.viewer.is_some() => {
+                let pixels = self.viewer.as_ref().and_then(|viewer| viewer.pixels());
+                left.extend(pixels.map(|(width, height)| format!("{width} × {height} pixels")));
+                left.extend(tab.current().map(|entry| format_size(entry.size)));
+            }
             Mode::Browse => {
                 let mut summary = files::plural(tab.view.len() as u64, "item", "items");
                 if tab.folder_total > 0 {
@@ -630,7 +645,27 @@ impl Estiba {
         }
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
+        let on_picture = tab
+            .current()
+            .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
         let hints: &[(&str, &str)] = match self.mode {
+            Mode::Browse if self.viewer.is_some() => &[
+                ("← →", "Previous, next"),
+                ("Esc", "Close"),
+                ("+ -", "Zoom"),
+                ("0", "Fit"),
+                ("1", "Real size"),
+                ("R", "Turn"),
+                (
+                    "P",
+                    if self.viewer.as_ref().is_some_and(|viewer| viewer.playing) {
+                        "Stop the slideshow"
+                    } else {
+                        "Slideshow"
+                    },
+                ),
+                ("M", "Mark for deletion"),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", "Stop"),
                 ("Ctrl+J", "Copies"),
@@ -683,6 +718,14 @@ impl Estiba {
                 ("M", "Mark for deletion"),
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
+            ],
+            Mode::Browse if on_picture => &[
+                ("F", "Fill the window"),
+                ("Enter", "Open"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("V", "Layout"),
+                ("/", "Filter"),
             ],
             Mode::Browse if tab.layout == Layout::Grid => &[
                 ("Enter", "Open"),
