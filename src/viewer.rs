@@ -1,27 +1,22 @@
 //! The picture that fills the window: which one, how it is turned and how
-//! close, the slideshow, and the reading of the file.
+//! close, and the slideshow. The file is read in `photo`.
 //!
 //! The viewer has no list of its own. It shows what the cursor of the tab is
 //! on, and going to the next picture moves that cursor, so marking, deleting
 //! and copying act on the picture in view.
 
 use std::{
-    fs::File,
-    io::BufReader,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui::{AppContext as _, Context, RenderImage, SMOOTH_SVG_SCALE_FACTOR, SvgRenderer, Window};
-use image::{
-    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits,
-    RgbaImage, codecs::gif::GifDecoder, imageops, metadata::Orientation,
-};
-use smallvec::SmallVec;
+use image::{Frame, RgbaImage};
 
 use crate::{
     app::{Estiba, Mode, is_previewable_image},
+    photo::{self, UNDECODABLE, UNREADABLE},
     theme::{STATUS_H, TITLE_BAR_H, VIEWER_BAR_H},
 };
 
@@ -32,12 +27,6 @@ const CLOSEST: f32 = 32.;
 const FARTHEST: f32 = 0.02;
 /// How far an arrow key moves a picture that is larger than the window.
 const PAN_STEP: f32 = 96.;
-/// A picture with a longer side is made smaller before it is drawn: a
-/// graphics card takes no texture much larger than this.
-const LONGEST_SIDE: u32 = 8192;
-/// The most the frames of an animation may take in memory. One that needs
-/// more shows its first frame.
-const ANIMATION_BYTES: usize = 256 << 20;
 
 /// A picture as it is on screen.
 pub struct Shown {
@@ -529,9 +518,6 @@ impl Estiba {
     }
 }
 
-const UNREADABLE: &str = "This image could not be read.";
-const UNDECODABLE: &str = "This image could not be decoded.";
-
 fn read(path: &Path, turns: u8, drawings: &SvgRenderer) -> Result<Shown, &'static str> {
     let is_drawing = path
         .extension()
@@ -555,11 +541,11 @@ fn read(path: &Path, turns: u8, drawings: &SvgRenderer) -> Result<Shown, &'stati
             // Already in the order the screen takes, so only turned.
             let bytes = drawn.as_bytes(0).ok_or(UNDECODABLE)?.to_vec();
             let pixels = RgbaImage::from_raw(width, height, bytes).ok_or(UNDECODABLE)?;
-            let frame = Frame::new(turned(pixels, turns));
+            let frame = Frame::new(photo::turned(pixels, turns));
             (Arc::new(RenderImage::new([frame])), size, false)
         }
     } else {
-        let (frames, size) = read_pixels(path, turns)?;
+        let (frames, size) = photo::read(path, turns)?;
         let size = (size.0 as f32, size.1 as f32);
         (Arc::new(RenderImage::new(frames)), size, true)
     };
@@ -575,75 +561,6 @@ fn read(path: &Path, turns: u8, drawings: &SvgRenderer) -> Result<Shown, &'stati
         size,
         in_pixels,
     })
-}
-
-/// The frames of a photo or an animation, turned, in the order of colours
-/// the screen takes, and the size of the picture in the file.
-fn read_pixels(path: &Path, turns: u8) -> Result<(SmallVec<[Frame; 1]>, (u32, u32)), &'static str> {
-    let mut reader = ImageReader::open(path)
-        .and_then(ImageReader::with_guessed_format)
-        .map_err(|_| UNREADABLE)?;
-    if reader.format() == Some(ImageFormat::Gif) {
-        let file = File::open(path).map_err(|_| UNREADABLE)?;
-        let decoder = GifDecoder::new(BufReader::new(file)).map_err(|_| UNDECODABLE)?;
-        let size = decoder.dimensions();
-        let mut frames = SmallVec::new();
-        let mut bytes = 0;
-        for frame in decoder.into_frames() {
-            // A file cut short still shows the frames that are whole.
-            let Ok(frame) = frame else { break };
-            let delay = frame.delay();
-            let pixels = for_screen(turned(frame.into_buffer(), turns));
-            bytes += pixels.as_raw().len();
-            if bytes > ANIMATION_BYTES && !frames.is_empty() {
-                frames.truncate(1);
-                break;
-            }
-            frames.push(Frame::from_parts(pixels, 0, 0, delay));
-        }
-        if frames.is_empty() {
-            return Err(UNDECODABLE);
-        }
-        return Ok((frames, size));
-    }
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(1 << 30);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| UNDECODABLE)?;
-    // A camera held on its side says so in the file instead of turning the
-    // pixels.
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(|_| UNDECODABLE)?;
-    picture.apply_orientation(orientation);
-    let size = (picture.width(), picture.height());
-    let mut pixels = picture.into_rgba8();
-    let longest = size.0.max(size.1);
-    if longest > LONGEST_SIDE {
-        let smaller = |side: u32| {
-            ((u64::from(side) * u64::from(LONGEST_SIDE)) / u64::from(longest)).max(1) as u32
-        };
-        pixels = imageops::thumbnail(&pixels, smaller(size.0), smaller(size.1));
-    }
-    let frame = Frame::new(for_screen(turned(pixels, turns)));
-    Ok((SmallVec::from_buf([frame]), size))
-}
-
-fn turned(pixels: RgbaImage, turns: u8) -> RgbaImage {
-    match turns % 4 {
-        1 => imageops::rotate90(&pixels),
-        2 => imageops::rotate180(&pixels),
-        3 => imageops::rotate270(&pixels),
-        _ => pixels,
-    }
-}
-
-/// Red and blue change places: the screen takes blue first.
-fn for_screen(mut pixels: RgbaImage) -> RgbaImage {
-    let (colours, _) = pixels.as_chunks_mut::<4>();
-    for colour in colours {
-        colour.swap(0, 2);
-    }
-    pixels
 }
 
 #[cfg(test)]
@@ -693,16 +610,5 @@ mod tests {
         viewer.zoom_to(2., about);
         let after = viewer.place().unwrap();
         assert_eq!((400. + about.0 - after.x) / after.zoom, pixel);
-    }
-
-    #[test]
-    fn turning_swaps_the_sides() {
-        let mut pixels = RgbaImage::new(3, 2);
-        pixels.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
-        let right = turned(pixels.clone(), 1);
-        assert_eq!(right.dimensions(), (2, 3));
-        // The top left corner goes to the top right.
-        assert_eq!(right.get_pixel(1, 0).0, [1, 2, 3, 255]);
-        assert_eq!(for_screen(pixels).get_pixel(0, 0).0, [3, 2, 1, 255]);
     }
 }

@@ -18,6 +18,7 @@ mod media;
 mod mft;
 mod ops;
 mod pdf;
+mod photo;
 mod picture;
 mod query;
 mod scan;
