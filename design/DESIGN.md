@@ -101,6 +101,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 | Element | Size |
 |---|---|
+| Viewer row | 40px |
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
 | Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
@@ -213,7 +214,8 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 
 All previews: media first (if any), then the name (15/600), then a two-column key-value list (labels `text-3`, 104px column), then actions.
 
-- **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with.
+- **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with, Fill the window. A click on the picture fills the window too.
+- **A picture that fills the window** (F, or a click on the preview) takes the place of the toolbar, the rail and the view. The title bar and the status bar stay. Under the title bar, a 40px row on `deck` with a 1px `line` rule below: the 16px `file-image` icon in the images colour, the name (600, ellipsized), "3 of 12" in Small `text-2`, and "Marked" with a 12px `trash-2` in `danger` when the picture is on the deletion list. At the right, 28px icon buttons in groups divided by a 1 × 16px `line-2` rule: previous and next (`arrow-left`, `arrow-right`, dimmed at either end); zoom out (`minus`), the zoom as a percentage (44px, Small `text-2`), zoom in (`plus`), "Fit" and "1:1" as words, the one in force on `raised`; turn left and right (`rotate-ccw`, `rotate-cw`); the slideshow (`play`, `pause`); close (`x`). The picture is on `chrome`, in the middle. Fit shows all of it and never enlarges it. 100% is one pixel of the file on one pixel of the screen. The wheel zooms about the pointer, a drag moves a picture larger than the window, and it stops with its edge at the edge. A second press in a row goes between fit and 100%. Turning changes the view, not the file, and a photo is shown the way its camera says it was held. The slideshow stays 4 seconds on a picture and goes round. While a file is read the area is empty, and a file that cannot be decoded gets one centred sentence in `text-3`. The status bar has the size in pixels and in bytes on the left, and the keys of the viewer.
 - **Video**: frame, then transport: 32px round play button in `bone`, elapsed, scrub track (4px; played part in `bone`; 12px thumb with a 3px `hold` halo), total, volume (a 16px speaker that mutes, and a 64px track). A click on the frame plays or pauses. A paused video shows a frame from a little way in, since the first one is often black. Name, then type, length, picture size and frame rate, sound, bit rate, size, modified.
 - **Audio**: 112px cover + title, artist, album from tags; without a cover, the 56px bordered glyph, and without a title, the file name. Waveform 72px tall, 1px bars with 1px gaps, played part `bone`, rest `#414C49`; it fills in from the left while the file is read. Click or drag to seek. Transport: back 10 s, play, forward 10 s, position, volume. Then type, length, sound, bit rate, file name, year, genre, size, modified.
 - **A file Windows cannot play** gets the "nothing to show" preview with that sentence. Nothing plays until it is asked to, and it stops when the cursor leaves the file.
@@ -244,6 +246,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Tab | Go to the other pane | Next list | — |
 | Ctrl+Shift+C, Ctrl+Shift+X | Copy, move to the other pane | — | — |
 | P | Play or pause the audio or video under the cursor | — | — |
+| F | Give the picture under the cursor the whole window | — | — |
 | , and . | Back and forward 10 s, or one page of a PDF | — | — |
 | - and + | Volume | — | — |
 | S, Shift+S | Next sort order, reverse it | — | — |
@@ -264,11 +267,13 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 
 On the Suggestions page of the deletion list the keys act on suggestions: ↓ ↑ j k, Home, End and the page keys move. → / l opens a group, ← / h closes it or goes to its heading. M or Space adds the item to the list or takes it off. A does the same for its whole group. Enter shows the item in Browse, or opens and closes a group. Tab goes to the next page. On the Duplicates page the keys move as on Suggestions. M or Space adds a copy to the list or takes it off, and on a heading it marks all but one. A marks all but one from any row of the group. Enter shows a copy in Browse, opens and closes a group, or starts the search when there are no results yet. F5 looks again and Esc stops a search. On the Held by Windows page ↓ ↑ j k, Home and End move, Enter does what the row's button says, and F5 looks again. On the Log page the keys move as on Suggestions: → / l opens a deletion, ← / h closes it or goes to its heading, Enter opens and closes a deletion or shows where an item was.
 
+While a picture fills the window the keys are its own: ← → or h l go to the previous and the next picture, Home and End to the first and the last, and PageUp and PageDown do so even when the picture is larger than the window, where the arrows and h j k l move it instead. + and - zoom, 0 fits, 1 is 100%. R turns right and Shift+R left. P starts and stops the slideshow. M marks the picture, Delete and Shift+Delete delete it as in Browse, Enter opens it with Windows, and F or Esc goes back to the folder with the cursor on the picture.
+
 The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shift+arrows, Ctrl+A, M, /, Ctrl+L, Esc, Ctrl/Alt+1–3, the disk-usage tree keys, and Shift+Delete and Esc in the deletion list.
 
 ## Icons
 
-**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`, `rotate-ccw`, `rotate-cw`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
 ## Light theme (tokens only)
 

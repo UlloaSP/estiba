@@ -1001,19 +1001,32 @@ impl Estiba {
             Preview::Image => frame
                 .child(
                     div()
+                        .id("preview-picture")
                         .flex_1()
                         .min_h(px(120.))
                         .rounded(px(4.))
                         .bg(c(CHROME))
                         .relative()
                         .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_viewer();
+                            cx.notify();
+                        }))
                         .child(whole(img(entry.path.clone())).with_fallback(|| {
                             message("This image could not be decoded.").into_any_element()
                         })),
                 )
                 .child(title)
                 .child(fact_list)
-                .child(actions)
+                .child(actions.child(
+                    button("preview-fill", "Fill the window", ButtonKind::Plain, false).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_viewer();
+                            cx.notify();
+                        }),
+                    ),
+                ))
                 .into_any_element(),
             Preview::Media => {
                 let Some(media) = media else {

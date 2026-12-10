@@ -34,6 +34,8 @@ mod view_delete;
 mod view_disk;
 mod view_queue;
 mod view_shell;
+mod view_viewer;
+mod viewer;
 mod watch;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
