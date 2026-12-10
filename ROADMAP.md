@@ -16,7 +16,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Folders refresh by themselves when their contents change
 - [x] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
 - [x] Copy, move, rename, new folder, with undo
-- [ ] Copy and paste to and from Windows Explorer and other apps
+- [x] Copy and paste to and from Windows Explorer and other apps
 - [x] Progress and cancel for long copies and moves
 - [ ] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [ ] Bulk rename
