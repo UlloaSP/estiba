@@ -55,6 +55,12 @@ pub const ROW_H: f32 = 26.;
 pub const COLUMN_HEAD_H: f32 = 26.;
 pub const TREE_ROW_H: f32 = 24.;
 pub const RAIL_W: f32 = 216.;
+/// The parent column takes this share of the width of Browse.
+pub const PARENT_SHARE: f32 = 0.2;
+pub const PARENT_MIN_W: f32 = 150.;
+/// Each of two panes side by side takes this share.
+pub const PANE_SHARE: f32 = 0.3;
+pub const PANE_MIN_W: f32 = 290.;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()

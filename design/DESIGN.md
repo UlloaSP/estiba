@@ -134,6 +134,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
+- **Two panes**: F3, or the `columns-2` button at the right of the column header, puts a second folder list where the parent column was. Each pane takes 30% of the width (290px at least) and the preview keeps the rest, so all three fit at 960px. One pane has the keys: its cursor is the `bone` bar and its header has the orders and the new-folder button. The other shows its cursor as a `trail` row and its header names its folder (14px `folder` icon, the name in `text-3`). Each header ends in a 22px `x` that closes that pane. A press anywhere in a pane gives it the keys. The path, the filter and the preview follow the pane with the keys. The tab is named after both folders, left then right: "quay | hold".
 - Disk usage: tree 520px (340px under 1200px wide, without the Files column; 590px from 1440px wide, with an "On disk" column after Size). A second name for a hard-linked file shows "link" in place of a size. Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
 
 ## Disk usage and browsing
@@ -221,6 +222,9 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
 | Ctrl+Shift+N | New folder | — | — |
 | Ctrl+Z | Undo the last file operation | — | — |
+| F3 | Open a second pane, or close the one without the keys | — | — |
+| Tab | Go to the other pane | Next list | — |
+| Ctrl+Shift+C, Ctrl+Shift+X | Copy, move to the other pane | — | — |
 | P | Play or pause the audio or video under the cursor | — | — |
 | , and . | Back and forward 10 s, or one page of a PDF | — | — |
 | - and + | Volume | — | — |
@@ -244,7 +248,7 @@ The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shif
 
 ## Icons
 
-**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-2`, `columns-3`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
 ## Light theme (tokens only)
 

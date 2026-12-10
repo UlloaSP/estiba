@@ -189,7 +189,6 @@ fn message(text: impl Into<SharedString>) -> gpui::Div {
 impl Estiba {
     pub fn render_browse(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab();
-        let typing = self.input.is_some();
 
         let parent = if tab.parent.is_empty() {
             message("This is the top of the drive.").into_any_element()
@@ -234,84 +233,6 @@ impl Estiba {
                 }),
             )
             .track_scroll(&tab.parent_scroll)
-            .size_full()
-            .into_any_element()
-        };
-
-        let current = if let Some(error) = &tab.error {
-            message(error.clone()).into_any_element()
-        } else if tab.view.is_empty() {
-            message(if tab.filter.is_empty() {
-                "This folder is empty.".to_string()
-            } else {
-                format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
-            })
-            .into_any_element()
-        } else {
-            uniform_list(
-                "current-column",
-                tab.view.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    let tab = this.tab();
-                    let entries = tab.entries.clone();
-                    let renaming = this
-                        .input
-                        .as_ref()
-                        .filter(|input| input.kind == InputKind::Rename);
-                    let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
-                    range
-                        .map(|position| {
-                            let index = tab.view[position];
-                            let entry = &entries[index];
-                            let path = entry.path.clone();
-                            div()
-                                .id(("row", position))
-                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                    this.input = None;
-                                    this.set_cursor(position);
-                                    if event.click_count() >= 2 {
-                                        this.open_current(cx);
-                                    }
-                                    cx.notify();
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_cursor(position);
-                                        if !this.tab().selected.contains(&path) {
-                                            this.tab_mut().selected.clear();
-                                        }
-                                        this.open_menu(
-                                            f32::from(event.position.x),
-                                            f32::from(event.position.y),
-                                        );
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(entry_row(RowData {
-                                    entry,
-                                    size: tab.sizes[index],
-                                    total: tab.folder_total,
-                                    state: if position == tab.cursor && !typing {
-                                        RowState::Cursor
-                                    } else if position == tab.cursor {
-                                        RowState::Trail
-                                    } else {
-                                        RowState::Rest
-                                    },
-                                    selected: tab.selected.contains(&entry.path),
-                                    marked: this.is_marked(&entry.path),
-                                    cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
-                                    detail: (this.sort == SortKey::Date)
-                                        .then(|| files::format_date(entry.modified)),
-                                    rename: renaming.filter(|_| position == tab.cursor),
-                                }))
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&tab.scroll)
             .size_full()
             .into_any_element()
         };
@@ -372,65 +293,230 @@ impl Estiba {
                     ))
                 })
         });
-        let parent_name = tab
-            .dir
-            .parent()
-            .map(|parent| match parent.file_name() {
-                Some(name) => name.to_string_lossy().into_owned(),
-                None => parent.to_string_lossy().trim_end_matches('\\').to_string(),
-            })
-            .unwrap_or_default();
-
-        div()
-            .size_full()
-            .flex()
-            .child(
-                column(head().child(clipped(parent_name).px(px(6.))), parent)
-                    .w(relative(0.2))
-                    .min_w(px(150.)),
+        let head_button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .size(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|style| style.bg(c(RAISED)))
+                .child(icon(glyph, 14., TEXT_2))
+        };
+        let split = tab.other.is_some();
+        // A close button belongs to its side, whichever pane has the keys:
+        // pressing it in the pane without them hands them over first.
+        let close = |left: bool, cx: &mut Context<Self>| {
+            head_button(
+                if left {
+                    "close-pane-left"
+                } else {
+                    "close-pane-right"
+                },
+                "icons/x.svg",
             )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.close_pane(left);
+                cx.notify();
+            }))
+        };
+        let own_side = !tab.other_on_left;
+        // The head of the pane with the keys: the orders, a new folder, and
+        // the second pane, to open or to close.
+        let own_head = head()
+            .children(sorts)
+            .child(div().flex_1())
             .child(
-                column(
-                    head().children(sorts).child(div().flex_1()).child(
-                        div()
-                            .id("new-folder")
-                            .size(px(22.))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(c(RAISED)))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.new_folder(cx);
-                                cx.notify();
-                            }))
-                            .child(icon("icons/folder-plus.svg", 14., TEXT_2)),
-                    ),
-                    current,
+                head_button("new-folder", "icons/folder-plus.svg").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.new_folder(cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(if split {
+                close(own_side, cx)
+            } else {
+                head_button("second-pane", "icons/columns-2.svg").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.toggle_second_pane();
+                        cx.notify();
+                    },
+                ))
+            });
+        let pane = |left: bool, head: gpui::Div, cx: &mut Context<Self>| {
+            column(head, self.pane_list(left, cx))
+                .id(if left { "pane-left" } else { "pane-right" })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        this.focus_pane(left);
+                        cx.notify();
+                    }),
                 )
-                .id("current-pane")
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.focus_pane(left);
                         this.tab_mut().selected.clear();
                         this.open_menu(f32::from(event.position.x), f32::from(event.position.y));
                         cx.notify();
                     }),
                 )
-                .w(relative(0.36))
-                .min_w(px(290.))
-                .flex_none(),
+                .flex_none()
+        };
+        let preview = div()
+            .flex_1()
+            .min_w(px(280.))
+            .h_full()
+            .overflow_hidden()
+            .child(self.render_preview(cx));
+
+        let Some(other) = &tab.other else {
+            let parent_name = tab
+                .dir
+                .parent()
+                .map(|parent| match parent.file_name() {
+                    Some(name) => name.to_string_lossy().into_owned(),
+                    None => parent.to_string_lossy().trim_end_matches('\\').to_string(),
+                })
+                .unwrap_or_default();
+            return div()
+                .size_full()
+                .flex()
+                .child(
+                    column(head().child(clipped(parent_name).px(px(6.))), parent)
+                        .w(relative(PARENT_SHARE))
+                        .min_w(px(PARENT_MIN_W)),
+                )
+                .child(
+                    pane(true, own_head, cx)
+                        .w(relative(0.36))
+                        .min_w(px(PANE_MIN_W)),
+                )
+                .child(preview);
+        };
+
+        // The pane without the keys says which folder it shows, since the
+        // path in the toolbar is the other one's.
+        let other_head = head()
+            .gap(px(6.))
+            .pl(px(14.))
+            .child(icon("icons/folder.svg", 14., TEXT_3))
+            .child(clipped(other.title()).flex_1())
+            .child(close(!own_side, cx));
+        let (left_head, right_head) = if tab.other_on_left {
+            (other_head, own_head)
+        } else {
+            (own_head, other_head)
+        };
+        div()
+            .size_full()
+            .flex()
+            .child(
+                pane(true, left_head, cx)
+                    .w(relative(PANE_SHARE))
+                    .min_w(px(PANE_MIN_W)),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(280.))
-                    .h_full()
-                    .overflow_hidden()
-                    .child(self.render_preview(cx)),
+                pane(false, right_head, cx)
+                    .w(relative(PANE_SHARE))
+                    .min_w(px(PANE_MIN_W)),
             )
+            .child(preview)
+    }
+
+    /// The list of a pane. With one pane, `left` makes no difference.
+    fn pane_list(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (tab, _) = self.pane(left);
+        let typing = self.input.is_some();
+        if let Some(error) = &tab.error {
+            return message(error.clone()).into_any_element();
+        }
+        if tab.view.is_empty() {
+            return message(if tab.filter.is_empty() {
+                "This folder is empty.".to_string()
+            } else {
+                format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
+            })
+            .into_any_element();
+        }
+        uniform_list(
+            if left {
+                "pane-list-left"
+            } else {
+                "pane-list-right"
+            },
+            tab.view.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let (tab, with_keys) = this.pane(left);
+                let entries = tab.entries.clone();
+                let renaming = this
+                    .input
+                    .as_ref()
+                    .filter(|input| with_keys && input.kind == InputKind::Rename);
+                let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
+                range
+                    .filter(|&position| position < tab.view.len())
+                    .map(|position| {
+                        let index = tab.view[position];
+                        let entry = &entries[index];
+                        let path = entry.path.clone();
+                        div()
+                            .id((if left { "row-left" } else { "row-right" }, position))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.input = None;
+                                this.focus_pane(left);
+                                this.set_cursor(position);
+                                if event.click_count() >= 2 {
+                                    this.open_current(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_pane(left);
+                                    this.set_cursor(position);
+                                    if !this.tab().selected.contains(&path) {
+                                        this.tab_mut().selected.clear();
+                                    }
+                                    this.open_menu(
+                                        f32::from(event.position.x),
+                                        f32::from(event.position.y),
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .child(entry_row(RowData {
+                                entry,
+                                size: tab.sizes[index],
+                                total: tab.folder_total,
+                                state: if position != tab.cursor {
+                                    RowState::Rest
+                                } else if with_keys && !typing {
+                                    RowState::Cursor
+                                } else {
+                                    RowState::Trail
+                                },
+                                selected: tab.selected.contains(&entry.path),
+                                marked: this.is_marked(&entry.path),
+                                cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
+                                detail: (this.sort == SortKey::Date)
+                                    .then(|| files::format_date(entry.modified)),
+                                rename: renaming.filter(|_| position == tab.cursor),
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&tab.scroll)
+        .size_full()
+        .into_any_element()
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
