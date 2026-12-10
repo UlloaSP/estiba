@@ -39,6 +39,13 @@ pub const GROUP_1: u32 = 0x2E3735;
 pub const GROUP_2: u32 = 0x29312F;
 pub const TAB_HOVER: u32 = 0x1D2322;
 pub const GUTTER_TEXT: u32 = 0x4D5855;
+pub const CODE_KEYWORD: u32 = 0xC6A4F2;
+pub const CODE_TYPE: u32 = 0x7ACBB7;
+pub const CODE_STRING: u32 = 0xDDB77C;
+pub const CODE_COMMENT: u32 = 0x68746F;
+pub const CODE_NUMBER: u32 = 0xE9A86B;
+pub const CODE_FUNCTION: u32 = 0x8DB6F2;
+pub const CODE_MACRO: u32 = 0xE796BC;
 pub const CLOSE_HOVER: u32 = 0xC42B1C;
 
 pub const TITLE_BAR_H: f32 = 36.;

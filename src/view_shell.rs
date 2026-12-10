@@ -26,6 +26,7 @@ impl Render for Estiba {
         let short = f32::from(window.viewport_size().height) < 720.;
         self.sync_disk(cx);
         self.sync_cleanup(cx);
+        self.sync_pdf(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
@@ -633,6 +634,13 @@ impl Estiba {
                 ("- +", "Volume"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse if self.pdf.as_ref().is_some_and(|pdf| pdf.pages > 1) => &[
+                (", .", "Previous, next page"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
                 ("/", "Filter"),
             ],
             Mode::Browse if self.clipboard.is_some() => &[
