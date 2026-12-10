@@ -25,6 +25,7 @@ use std::{
 };
 
 use rayon::prelude::*;
+use smallvec::SmallVec;
 use windows::{
     Win32::{
         Foundation::{
@@ -119,6 +120,26 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// A name has at most 255 letters as NTFS stores them, and none of them
+/// takes more than three bytes the way Rust does.
+const NAME_BYTES: usize = 255 * 3;
+
+/// A name from its letters, in one piece of memory: a drive has millions.
+fn name_of(letters: impl Iterator<Item = u16>) -> Arc<str> {
+    let mut bytes = [0u8; NAME_BYTES];
+    let mut length = 0;
+    for letter in char::decode_utf16(letters) {
+        let letter = letter.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if length + letter.len_utf8() > bytes.len() {
+            break;
+        }
+        length += letter.encode_utf8(&mut bytes[length..]).len();
+    }
+    std::str::from_utf8(&bytes[..length])
+        .unwrap_or_default()
+        .into()
 }
 
 /// The letters of a name as NTFS stores them.
@@ -330,7 +351,7 @@ struct Seen {
     /// Room on disk on top of that.
     more: u64,
     /// The folder each of its names is in, and the name.
-    names: Vec<(u64, String)>,
+    names: SmallVec<[(u64, Arc<str>); 1]>,
 }
 
 /// Reads a record that [`mend`] put right. `None` when it is free or has
@@ -371,8 +392,7 @@ fn read_record(record: &[u8], number: u64) -> Option<Seen> {
                     continue;
                 };
                 if kind != DOS_NAME {
-                    let name: Vec<u16> = utf16(name).collect();
-                    seen.names.push((folder, String::from_utf16_lossy(&name)));
+                    seen.names.push((folder, name_of(utf16(name))));
                 }
             }
             DATA if attribute.is_named("") => {
@@ -710,10 +730,12 @@ impl Seen {
         let [names] = number(input)?;
         for _ in 0..names {
             let folder = u64::from_le_bytes(number(input)?);
-            let mut name = vec![0u8; usize::from(u16::from_le_bytes(number(input)?))];
-            input.read_exact(&mut name)?;
-            let name = String::from_utf8_lossy(&name).into_owned();
-            seen.names.push((folder, name));
+            let mut name = [0u8; NAME_BYTES];
+            let length = usize::from(u16::from_le_bytes(number(input)?));
+            let name = name.get_mut(..length).ok_or(bad("a name too long"))?;
+            input.read_exact(name)?;
+            seen.names
+                .push((folder, String::from_utf8_lossy(name).as_ref().into()));
         }
         Ok(Some(seen))
     }
@@ -791,7 +813,7 @@ impl Files {
                     file: number as u32,
                     folder: (folder & NUMBER) as u32,
                     folder_uses: (folder >> 48) as u16,
-                    name: name.into(),
+                    name,
                 });
             }
         }
@@ -805,7 +827,14 @@ impl Files {
         }
         let top_modified = listing::time(top.modified);
 
-        // The names, put next to the others in the same folder.
+        // The names by folder, each folder's in the order Windows lists it.
+        // The first of a file's names in that order is the one its bytes are
+        // counted under.
+        self.names.par_sort_unstable_by(|a, b| {
+            let by_folder = a.folder.cmp(&b.folder);
+            let by_name = by_folder.then_with(|| listed_before(&a.name, &b.name));
+            by_name.then_with(|| a.file.cmp(&b.file))
+        });
         let mut starts = vec![0u32; self.entries.len() + 1];
         for name in &self.names {
             if let Some(count) = starts.get_mut(name.folder as usize + 1) {
@@ -815,15 +844,6 @@ impl Files {
         for folder in 1..starts.len() {
             starts[folder] += starts[folder - 1];
         }
-        let mut inside = vec![0u32; self.names.len()];
-        let mut next = starts.clone();
-        for (index, name) in self.names.iter().enumerate() {
-            if let Some(place) = next.get_mut(name.folder as usize) {
-                inside[*place as usize] = index as u32;
-                *place += 1;
-            }
-        }
-        drop(next);
 
         let mut folders: Vec<Folder> = Vec::new();
         let mut waiting = VecDeque::new();
@@ -833,24 +853,16 @@ impl Files {
             let place = folders.len() as u32;
             let uses = self.entries[folder as usize].uses;
             let (from, to) = (starts[folder as usize], starts[folder as usize + 1]);
-            let mut names: Vec<&Name> = inside[from as usize..to as usize]
-                .iter()
-                .map(|&index| &self.names[index as usize])
-                .filter(|name| {
-                    let entry = &self.entries[name.file as usize];
-                    name.file >= FIRST_USER_FILE
-                        && name.folder_uses == uses
-                        && entry.flags & KNOWN != 0
-                        && entry.flags & STANDS_FOR_ANOTHER == 0
-                })
-                .collect();
-            // The order Windows lists a folder in. The first of a file's
-            // names in that order is the one its bytes are counted under.
-            names.sort_unstable_by(|a, b| listed_before(&a.name, &b.name));
-
             let mut files = Vec::new();
-            for name in names {
+            for name in &self.names[from as usize..to as usize] {
                 let entry = &mut self.entries[name.file as usize];
+                if name.file < FIRST_USER_FILE
+                    || name.folder_uses != uses
+                    || entry.flags & KNOWN == 0
+                    || entry.flags & STANDS_FOR_ANOTHER != 0
+                {
+                    continue;
+                }
                 if entry.flags & IS_DIR != 0 {
                     if entry.flags & PLACED == 0 {
                         entry.flags |= PLACED;
@@ -893,6 +905,10 @@ impl Files {
 /// Close to the order NTFS keeps names in: by their letters, large and small
 /// alike.
 fn listed_before(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        let upper = |letter: u8| letter.to_ascii_uppercase();
+        return a.bytes().map(upper).cmp(b.bytes().map(upper));
+    }
     fn upper(letter: char) -> char {
         let mut upper = letter.to_uppercase();
         match (upper.next(), upper.next()) {
@@ -1147,7 +1163,9 @@ impl Pipe {
         }
         let mut client = 0;
         unsafe { GetNamedPipeClientProcessId(self.pipe.0, &mut client) }?;
-        if client != unsafe { GetProcessId(reader.0) } {
+        // Zero when Windows will not say which process the reader is.
+        let expected = unsafe { GetProcessId(reader.0) };
+        if expected != 0 && client != expected {
             return Err(bad("something else opened the pipe"));
         }
         Ok(true)

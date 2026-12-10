@@ -733,7 +733,12 @@ impl Estiba {
             ],
             Mode::Deletion => self.cleanup_hints(),
         };
-        let shown = if narrow { 2 } else { hints.len() };
+        // A notice is one sentence, and needs the room the hints take.
+        let shown = if narrow || self.notice.is_some() {
+            2
+        } else {
+            hints.len()
+        };
 
         let drive = self
             .drives

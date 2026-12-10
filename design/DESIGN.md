@@ -209,7 +209,7 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 | Scanning, folder by folder | "Scanning C:\. X of Y found in N files" (progress = found bytes / used bytes from the volume), Stop | Tree and treemap update live from what has been read. Unread bytes (used space minus found) are one "Not read yet" block |
 | Scanned | "698 GB in C:\, 701 GB on disk, 234 GB free. Read from the file table at 10:12 and kept up to date." ("Scanned at" for a scan folder by folder), Compare, Export CSV, Save picture, Rescan, Scan something else | Tree, legend, treemap, readout, File types, Files by size |
 
-Estiba never runs as administrator as a whole. A fast scan starts a second copy of Estiba that asks Windows for the rights, reads the file table and sends back names and sizes. When the user says no, a notice says why the rights are needed and nothing is scanned. When the table cannot be read, the drive is scanned folder by folder and a notice says so. Rescan measures a drive the way it was measured.
+Estiba never runs as administrator as a whole. A fast scan starts a second copy of Estiba that asks Windows for the rights, reads the file table and sends back names and sizes. When the user says no, a notice says that a fast scan needs them and nothing is scanned. When the table cannot be read, the drive is scanned folder by folder and a notice says so. While a notice is on show the status bar keeps two key hints, as a narrow window does, so that the sentence fits. Rescan measures a drive the way it was measured.
 
 ## Previews
 

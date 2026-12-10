@@ -4798,22 +4798,16 @@ fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan
 fn scan_from_table(root: &Path, progress: &Progress) -> (Option<Scan>, Option<SharedString>) {
     match mft::scan(root, progress) {
         Ok(scan) => (scan, None),
-        Err(mft::Failed::Declined) => (
-            None,
-            Some(
-                "A fast scan reads the drive's file table, which Windows lets only an \
-                 administrator do."
-                    .into(),
-            ),
-        ),
+        Err(mft::Failed::Declined) => {
+            (None, Some("A fast scan needs administrator rights.".into()))
+        }
         Err(mft::Failed::Unreadable(error)) => {
             progress.files.store(0, Ordering::Relaxed);
             progress.bytes.store(0, Ordering::Relaxed);
             let scan = scan::scan(root, progress);
             let notice = scan.is_some().then(|| {
                 format!(
-                    "The file table of {} could not be read ({error}), so it was scanned folder \
-                     by folder.",
+                    "Scanned folder by folder: the file table of {} could not be read ({error}).",
                     files::place_name(root)
                 )
                 .into()
