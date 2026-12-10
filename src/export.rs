@@ -53,7 +53,15 @@ pub fn write_csv(scan: &Scan, out: &mut impl Write) -> io::Result<()> {
         }
     }
 
-    let mut pending = vec![(scan::ROOT, scan.root.to_string_lossy().into_owned())];
+    // A scan of several places is written as one tree after another.
+    let mut pending: Vec<(u32, String)> = if scan.covers_several() {
+        let places = scan.node(scan::ROOT).children.iter().rev();
+        places
+            .map(|&place| (place, scan.node(place).name.to_string()))
+            .collect()
+    } else {
+        vec![(scan::ROOT, scan.root.to_string_lossy().into_owned())]
+    };
     while let Some((index, path)) = pending.pop() {
         let node = scan.node(index);
         let quoted = path.replace('"', "\"\"");
@@ -142,8 +150,7 @@ impl Folder {
 pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, String> {
     let mut finished = written;
     let mut columns: Option<(usize, usize, Option<usize>, Option<usize>)> = None;
-    let mut root: Option<String> = None;
-    let mut tree = Folder::default();
+    let mut places: Vec<(String, Folder)> = Vec::new();
     let mut files = 0usize;
 
     let mut bytes = Vec::new();
@@ -189,17 +196,23 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
         let modified = modified_at
             .and_then(|at| row.get(at))
             .and_then(|text| parse_stamp(text));
-        let Some(base) = &root else {
-            if !is_dir {
+        let place = places
+            .iter_mut()
+            .find(|(base, _)| name.starts_with(base.as_str()));
+        let Some((base, tree)) = place else {
+            // A folder that is in none of the places so far starts the next.
+            if is_dir {
+                let tree = Folder {
+                    modified,
+                    ..Folder::default()
+                };
+                places.push((name.clone(), tree));
+            } else if places.is_empty() {
                 return Err("The first row has to be the folder that was scanned.".into());
             }
-            tree.modified = modified;
-            root = Some(name.clone());
             continue;
         };
-        let Some(rest) = name.strip_prefix(base.as_str()) else {
-            continue;
-        };
+        let rest = &name[base.len()..];
         let mut steps: Vec<&str> = rest
             .split(['\\', '/'])
             .filter(|step| !step.is_empty())
@@ -226,18 +239,34 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
     if columns.is_none() {
         return Err("This is not a scan: the line that names the columns is missing.".into());
     }
-    let Some(root) = root else {
-        return Err("This scan has no rows.".into());
-    };
     // "C:\" stays as it is. Anything longer loses the backslash that marks it
     // as a folder.
-    let trimmed = root.trim_end_matches(['\\', '/']);
-    let root = if trimmed.ends_with(':') || trimmed.is_empty() {
-        root.clone()
-    } else {
-        trimmed.to_string()
+    let named = |root: &str| {
+        let trimmed = root.trim_end_matches(['\\', '/']);
+        if trimmed.ends_with(':') || trimmed.is_empty() {
+            root.to_string()
+        } else {
+            trimmed.to_string()
+        }
     };
-    let mut scan = scan::assemble(PathBuf::from(&root), tree.into_raw(root.into()), files);
+    let mut scan = if places.len() > 1 {
+        let several = RawDir {
+            name: scan::SEVERAL.into(),
+            modified: None,
+            files: Arc::default(),
+            dirs: places
+                .into_iter()
+                .map(|(root, tree)| tree.into_raw(named(&root).into()))
+                .collect(),
+        };
+        scan::assemble(PathBuf::new(), several, files)
+    } else {
+        let Some((root, tree)) = places.pop() else {
+            return Err("This scan has no rows.".into());
+        };
+        let root = named(&root);
+        scan::assemble(PathBuf::from(&root), tree.into_raw(root.into()), files)
+    };
     scan.finished = finished;
     scan.elapsed = Duration::ZERO;
     Ok(scan)
@@ -289,6 +318,30 @@ mod tests {
             .duration_since(whole.finished)
             .unwrap_or_else(|error| error.duration());
         assert!(apart < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn several_places_survive_too() {
+        let base = std::env::temp_dir().join(format!("estiba-export-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("one/inner")).unwrap();
+        fs::create_dir_all(base.join("two")).unwrap();
+        fs::write(base.join("one/inner/film.mp4"), vec![0u8; 5000]).unwrap();
+        fs::write(base.join("two/notes.txt"), vec![0u8; 40]).unwrap();
+        let places = [base.join("one"), base.join("two")];
+        let whole = scan::scan_several(&places, &Progress::default()).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+
+        let mut table = Vec::new();
+        write_csv(&whole, &mut table).unwrap();
+        let read = read_csv(table.as_slice(), SystemTime::now()).unwrap();
+
+        assert!(read.covers_several());
+        assert_eq!(read.total(), 5040);
+        assert_eq!(read.node(ROOT).children.len(), 2);
+        let film = read.find(&base.join("one/inner/film.mp4")).unwrap();
+        assert_eq!(read.node(film).size, 5000);
+        assert_eq!(read.path_of(film), base.join("one/inner/film.mp4"));
     }
 
     #[test]

@@ -29,6 +29,9 @@ use crate::{
 pub const ROOT: u32 = 0;
 const NO_PARENT: u32 = u32::MAX;
 
+/// The name at the top of a scan that covers several places.
+pub const SEVERAL: &str = "All drives";
+
 /// The threads that read folders. A walk keeps all of them waiting on the
 /// disk until it ends, so it has its own: anything else that asks rayon for
 /// work, such as putting a tree together, would wait behind it.
@@ -248,6 +251,9 @@ struct Totals {
     files: Vec<u32>,
     /// The files met so far, by the number Windows gives them.
     seen: HashSet<u64>,
+    /// Whether each folder at the top is a place of its own. Two volumes
+    /// give the same number to different files.
+    several: bool,
 }
 
 /// Lower case, without the dot. Empty when the name has none.
@@ -285,6 +291,9 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
         children: Vec::new(),
         by_category: None,
     });
+    if totals.several && parent == ROOT {
+        totals.seen.clear();
+    }
 
     let mut children = Vec::with_capacity(raw.files.len() + raw.dirs.len());
     let mut by_category = [0u64; CATEGORY_COUNT];
@@ -401,12 +410,46 @@ pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
         position: 0,
     };
     WALKERS.install(|| walk(root, root.to_string_lossy().into(), modified, top, progress));
+    finish(root.to_path_buf(), started, progress)
+}
+
+/// Measures several places as one tree, each of them a folder at the top.
+/// The root of that scan is the empty path. `None` when it was cancelled.
+pub fn scan_several(roots: &[PathBuf], progress: &Progress) -> Option<Scan> {
+    let started = Instant::now();
+    progress.found.lock().unwrap().push(Arc::new(FoundDir {
+        parent: NO_PARENT,
+        position: 0,
+        name: SEVERAL.into(),
+        modified: None,
+        files: Arc::default(),
+    }));
+    WALKERS.install(|| {
+        roots.par_iter().enumerate().for_each(|(position, root)| {
+            let modified = fs::metadata(root).and_then(|meta| meta.modified()).ok();
+            let slot = Slot {
+                parent: ROOT,
+                position: position as u32,
+            };
+            walk(
+                root,
+                root.to_string_lossy().into(),
+                modified,
+                slot,
+                progress,
+            )
+        })
+    });
+    finish(PathBuf::new(), started, progress)
+}
+
+fn finish(root: PathBuf, started: Instant, progress: &Progress) -> Option<Scan> {
     let found = std::mem::take(&mut *progress.found.lock().unwrap());
     if progress.cancel.load(Ordering::Relaxed) {
         return None;
     }
     let files = progress.files.load(Ordering::Relaxed) as usize;
-    let mut scan = assemble(root.to_path_buf(), tree(found)?, files);
+    let mut scan = assemble(root, tree(found)?, files);
     scan.elapsed = started.elapsed();
     scan.unreadable = progress.unreadable.load(Ordering::Relaxed);
     Some(scan)
@@ -427,7 +470,10 @@ pub fn so_far(root: &Path, progress: &Progress) -> Option<Scan> {
 /// Turns what a walk found into the tree the views read.
 pub(crate) fn assemble(root: PathBuf, raw: RawDir, files: usize) -> Scan {
     let mut nodes = Vec::with_capacity(files + 1024);
-    let mut totals = Totals::default();
+    let mut totals = Totals {
+        several: root.as_os_str().is_empty(),
+        ..Totals::default()
+    };
     flatten(raw, NO_PARENT, &mut nodes, &mut totals);
     nodes.shrink_to_fit();
 
@@ -516,9 +562,27 @@ impl Scan {
         (parent != NO_PARENT).then_some(parent)
     }
 
+    /// True for a scan of several places, each a folder at the top.
+    pub fn covers_several(&self) -> bool {
+        self.root.as_os_str().is_empty()
+    }
+
+    /// True for what stands for a whole scanned place, such as a drive: the
+    /// top of the scan, and each folder under it when it covers several.
+    pub fn is_place(&self, index: u32) -> bool {
+        index == ROOT || (self.covers_several() && self.node(index).parent == ROOT)
+    }
+
     pub fn find(&self, path: &Path) -> Option<u32> {
-        let rest = path.strip_prefix(&self.root).ok()?;
-        let mut current = ROOT;
+        let (mut current, rest) = if self.covers_several() {
+            let top = &self.node(ROOT).children;
+            top.iter().find_map(|&place| {
+                let rest = path.strip_prefix(&*self.node(place).name).ok()?;
+                Some((place, rest))
+            })?
+        } else {
+            (ROOT, path.strip_prefix(&self.root).ok()?)
+        };
         for component in rest.components() {
             let name = component.as_os_str().to_string_lossy();
             let children = &self.node(current).children;
@@ -604,9 +668,9 @@ impl Scan {
 
     fn matching(&self, index: u32, query: &Query, now: SystemTime, words: u32) -> Option<RawDir> {
         let node = self.node(index);
-        // The scanned folder's own name is a whole path, and not a place to
+        // The name of a scanned place is a whole path, and not somewhere to
         // look for words.
-        let words = if index == ROOT {
+        let words = if self.is_place(index) {
             0
         } else {
             words | query.words_in(&node.name)
@@ -1054,6 +1118,41 @@ mod tests {
             assert_eq!(look.node(media).size, 5700);
             assert_eq!(look.largest.len(), 4);
         }
+    }
+
+    #[test]
+    fn several_places_make_one_tree() {
+        let first = fixture("several-a");
+        let second = fixture("several-b");
+        fs::write(second.join("extra.iso"), vec![0u8; 9000]).unwrap();
+        let progress = Progress::default();
+        let scan = scan_several(&[first.clone(), second.clone()], &progress).unwrap();
+        fs::remove_dir_all(&first).unwrap();
+        fs::remove_dir_all(&second).unwrap();
+
+        assert!(scan.covers_several());
+        assert_eq!(scan.total(), 6040 + 6040 + 9000);
+        assert_eq!(scan.node(ROOT).files, 9);
+        let top = &scan.node(ROOT).children;
+        assert_eq!(top.len(), 2);
+        assert_eq!(scan.path_of(top[0]), second);
+        assert_eq!(scan.node(top[0]).size, 15040);
+        assert!(scan.is_place(top[1]) && scan.is_place(ROOT));
+
+        let film = scan.find(&first.join("media/clips/holiday.mp4")).unwrap();
+        assert_eq!(scan.node(film).size, 5000);
+        assert!(!scan.is_place(film));
+        assert_eq!(scan.path_of(film), first.join("media/clips/holiday.mp4"));
+        assert!(scan.find(Path::new("Z:\\nowhere")).is_none());
+
+        let films = scan.filtered(&Query::parse(".mp4"), SystemTime::now());
+        assert!(films.covers_several());
+        assert_eq!(films.total(), 10000);
+        assert!(
+            films
+                .find(&second.join("media/clips/holiday.mp4"))
+                .is_some()
+        );
     }
 
     #[test]
