@@ -227,6 +227,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 - **Text and code**: a line under the name with the language, the size and the date on the left and "First 400 lines" or "214 lines" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
 - **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
 - **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
+- **A file in the cloud** (one that Windows says is offline, or fetched when it is opened or read) gets the "nothing to show" preview with "In the cloud, not on this disk. Opening it downloads it.", whatever its type, and F does not fill the window with it. Its browse row has the `cloud` icon at 12px after the name, in the colour of the size, and its thumbnail tile has it in `text-2` on an 18px `hold` square in the top right corner. The tile may still show a picture: Windows asks the provider for that one.
 - **No access**: lock glyph, the name, and a sentence explaining that Windows keeps the folder closed, plus the size from the scan.
 
 ## Keyboard map

@@ -197,6 +197,7 @@ impl Estiba {
         let tab = self.tab();
         if let Some(entry) = tab.current()
             && !entry.is_dir
+            && !entry.cloud
             && is_previewable_image(&entry.name)
         {
             let viewer = Viewer::new(tab.dir.clone(), entry.path.clone());
@@ -221,7 +222,7 @@ impl Estiba {
             .enumerate()
             .filter(|&(_, &index)| {
                 let entry = &tab.entries[index];
-                !entry.is_dir && is_previewable_image(&entry.name)
+                !entry.is_dir && !entry.cloud && is_previewable_image(&entry.name)
             })
             .map(|(place, _)| place)
             .collect()

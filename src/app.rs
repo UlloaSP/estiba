@@ -1616,6 +1616,9 @@ impl Estiba {
                     error: Some(read_error(&error).into()),
                 },
             },
+            // Showing what is in a file that lives in the cloud would
+            // download it.
+            Some(entry) if entry.cloud => Preview::Other,
             Some(entry) if is_previewable_image(&entry.name) => Preview::Image,
             Some(entry) if has_extension(&entry.name, "pdf") => Preview::Pdf,
             Some(entry) => match entry.category {
@@ -3900,6 +3903,7 @@ impl Estiba {
             size: info.size,
             modified: info.modified,
             hidden: false,
+            cloud: false,
             category: info.category,
         })
     }
