@@ -15,6 +15,8 @@ pub const LINE: u32 = 0x313A38;
 pub const LINE_2: u32 = 0x44504D;
 pub const METER_TRACK: u32 = 0x2E3735;
 pub const METER_TRACK_ON_BONE: u32 = 0xC3CCC8;
+/// The part of a waveform that has not played yet.
+pub const WAVE_REST: u32 = 0x414C49;
 pub const TEXT: u32 = 0xDDE3E0;
 pub const TEXT_2: u32 = 0x9AA6A2;
 pub const TEXT_3: u32 = 0x6B7774;

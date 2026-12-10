@@ -20,6 +20,7 @@ use crate::{
 
 impl Render for Estiba {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pump_media(window, cx);
         let width = f32::from(window.viewport_size().width);
         let narrow = width < 1200.;
         let short = f32::from(window.viewport_size().height) < 720.;
@@ -613,6 +614,21 @@ impl Estiba {
         let hints: &[(&str, &str)] = match self.mode {
             Mode::Browse if self.job.is_some() => &[
                 ("Esc", "Cancel"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse if self.media.as_ref().is_some_and(|media| media.state.loaded) => &[
+                (
+                    "P",
+                    if self.media.as_ref().is_some_and(|media| media.state.playing) {
+                        "Pause"
+                    } else {
+                        "Play"
+                    },
+                ),
+                (", .", "Back, forward 10 s"),
+                ("- +", "Volume"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("/", "Filter"),
