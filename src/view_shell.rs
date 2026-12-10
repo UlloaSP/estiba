@@ -221,7 +221,7 @@ impl Estiba {
                         icon_button("settings-button", "icons/settings.svg", true)
                             .occlude()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_settings();
+                                this.toggle_settings(cx);
                                 cx.notify();
                             })),
                     ),

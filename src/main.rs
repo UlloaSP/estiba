@@ -25,6 +25,7 @@ mod scan;
 mod session;
 mod settings;
 mod settings_dialog;
+mod shell;
 mod sizes;
 mod suggest;
 mod syntax;

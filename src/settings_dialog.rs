@@ -8,6 +8,7 @@ use gpui::{AppContext as _, Context};
 use crate::{
     app::{Action, Estiba, is_previewable_image},
     settings::{Choices, OnEnter, OnSpace, Settings, Start},
+    shell,
 };
 
 /// One line of the dialog. A new setting is a variant here, with its words
@@ -19,6 +20,10 @@ pub enum Row {
     StartFolder,
     Enter,
     Space,
+    /// "Open in Estiba" in the menu of a folder in Explorer.
+    Menu,
+    /// Whether folders and Win+E open Estiba.
+    Default,
 }
 
 impl Row {
@@ -28,17 +33,23 @@ impl Row {
             Row::StartFolder => "Start folder",
             Row::Enter => "Enter on a picture",
             Row::Space => "Space",
+            Row::Menu => "Explorer's menu",
+            Row::Default => "Default file manager",
         }
     }
 
-    /// What there is to choose from, in the order it is drawn. A row with a
-    /// single value is a button.
+    /// A row with one thing to press instead of values to choose from.
+    pub fn is_button(self) -> bool {
+        matches!(self, Row::StartFolder | Row::Menu | Row::Default)
+    }
+
+    /// What there is to choose from, in the order it is drawn.
     pub fn values(self) -> &'static [&'static str] {
         match self {
             Row::Start => &["Tabs from last time", "One folder"],
-            Row::StartFolder => &["Use the open folder"],
             Row::Enter => &["Opens it", "Fills the window"],
             Row::Space => &["Selects", "Looks"],
+            Row::StartFolder | Row::Menu | Row::Default => &[],
         }
     }
 
@@ -61,6 +72,22 @@ impl Row {
                 "Space fills the window with a picture and plays or pauses music and video. \
                  Insert selects."
             }
+            (Row::Menu, 0) => {
+                "Puts Open in Estiba in the menu of a folder in Explorer. Windows 11 keeps it \
+                 under Show more options."
+            }
+            (Row::Menu, _) => {
+                "A folder in Explorer has Open in Estiba in its menu. Windows 11 keeps it \
+                 under Show more options."
+            }
+            (Row::Default, 0) => {
+                "Win+E and a folder opened from another program go to Estiba. What was set \
+                 before is kept and can be put back here."
+            }
+            (Row::Default, _) => {
+                "Win+E and folders come here. Give them back before you move or delete \
+                 estiba.exe, or folders stop opening."
+            }
         }
     }
 }
@@ -72,7 +99,7 @@ pub fn rows(choices: &Choices) -> Vec<Row> {
     if choices.start == Start::Folder {
         rows.push(Row::StartFolder);
     }
-    rows.extend([Row::Enter, Row::Space]);
+    rows.extend([Row::Enter, Row::Space, Row::Menu, Row::Default]);
     rows
 }
 
@@ -80,7 +107,7 @@ pub fn rows(choices: &Choices) -> Vec<Row> {
 pub fn chosen(choices: &Choices, row: Row) -> usize {
     match row {
         Row::Start => (choices.start == Start::Folder) as usize,
-        Row::StartFolder => 0,
+        Row::StartFolder | Row::Menu | Row::Default => 0,
         Row::Enter => (choices.enter == OnEnter::Fill) as usize,
         Row::Space => (choices.space == OnSpace::Look) as usize,
     }
@@ -106,11 +133,13 @@ pub fn choose(choices: &mut Choices, row: Row, value: usize, open: &Path) {
         Row::Enter => choices.enter = OnEnter::Fill,
         Row::Space if value == 0 => choices.space = OnSpace::Select,
         Row::Space => choices.space = OnSpace::Look,
+        // These two are kept by Windows, not in the settings.
+        Row::Menu | Row::Default => {}
     }
 }
 
 impl Estiba {
-    pub fn toggle_settings(&mut self) {
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_dialog = match self.settings_dialog {
             Some(_) => None,
             None => Some(0),
@@ -118,6 +147,105 @@ impl Estiba {
         self.updates.panel = None;
         self.menu = None;
         self.input = None;
+        if self.settings_dialog.is_some() {
+            self.read_shell(cx);
+        }
+    }
+
+    /// Asks Windows whether Estiba is in Explorer's menu and whether folders
+    /// open in it. Another program can have changed either since last time.
+    fn read_shell(&mut self, cx: &mut Context<Self>) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let state = cx
+                .background_spawn(async move { shell::state(&shell::User, &exe) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.shell = Some(state);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Which value of a row is in force, for the rows Windows keeps too.
+    pub fn setting_now(&self, row: Row) -> usize {
+        let shell = self.shell.unwrap_or_default();
+        match row {
+            Row::Menu => shell.in_menu as usize,
+            Row::Default => shell.default as usize,
+            _ => chosen(&self.choices, row),
+        }
+    }
+
+    /// What a row with a button says next to it, and what is on the button.
+    /// There is no button while there is nothing to press.
+    pub fn setting_button(&self, row: Row) -> (String, Option<&'static str>) {
+        let ready = self.shell.is_some() && !self.shell_busy;
+        let on = self.setting_now(row) == 1;
+        match row {
+            Row::StartFolder => (
+                self.choices
+                    .start_folder
+                    .as_ref()
+                    .map(|folder| folder.display().to_string())
+                    .unwrap_or_default(),
+                Some("Use the open folder"),
+            ),
+            Row::Menu | Row::Default if !ready => ("Asking Windows\u{2026}".to_string(), None),
+            Row::Menu if on => (String::new(), Some("Remove Open in Estiba")),
+            Row::Menu => (String::new(), Some("Add Open in Estiba")),
+            Row::Default if on => ("Estiba".to_string(), Some("Give folders back")),
+            Row::Default => (String::new(), Some("Make Estiba the default")),
+            _ => (String::new(), None),
+        }
+    }
+
+    /// Does what the button of a row says.
+    pub fn press_setting(&mut self, row: Row, cx: &mut Context<Self>) {
+        match row {
+            Row::Menu | Row::Default => self.change_shell(row, cx),
+            _ => self.choose_setting(row, 0, cx),
+        }
+    }
+
+    /// Writes to the registry what the button of the row says, or takes it
+    /// back, and reads how things stand afterwards.
+    fn change_shell(&mut self, row: Row, cx: &mut Context<Self>) {
+        let (Some(_), false, Ok(exe)) = (self.shell, self.shell_busy, std::env::current_exe())
+        else {
+            return;
+        };
+        let on = self.setting_now(row) == 1;
+        self.shell_busy = true;
+        cx.spawn(async move |this, cx| {
+            let (done, state) = cx
+                .background_spawn(async move {
+                    let mut registry = shell::User;
+                    let done = match (row, on) {
+                        (Row::Menu, false) => shell::add_to_menu(&mut registry, &exe),
+                        (Row::Menu, true) => shell::remove_from_menu(&mut registry, &exe),
+                        (_, false) => shell::take_over(&mut registry, &exe),
+                        (_, true) => shell::give_back(&mut registry, &exe),
+                    };
+                    shell::tell_explorer();
+                    (done, shell::state(&registry, &exe))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.shell_busy = false;
+                this.shell = Some(state);
+                if let Err(error) = done {
+                    this.notice = Some(format!("Windows did not take the change: {error}").into());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn choose_setting(&mut self, row: Row, value: usize, cx: &mut Context<Self>) {
@@ -142,6 +270,7 @@ impl Estiba {
         let row = rows[cursor];
         let count = row.values().len();
         let now = chosen(&self.choices, row);
+        let button = row.is_button();
         match key {
             "escape" => self.settings_dialog = None,
             "," if control => self.settings_dialog = None,
@@ -149,6 +278,7 @@ impl Estiba {
             "up" | "k" => self.settings_dialog = Some((cursor + rows.len() - 1) % rows.len()),
             "right" | "l" if now + 1 < count => self.choose_setting(row, now + 1, cx),
             "left" | "h" if now > 0 => self.choose_setting(row, now - 1, cx),
+            "enter" | "space" if button => self.press_setting(row, cx),
             "enter" | "space" => self.choose_setting(row, (now + 1) % count, cx),
             _ => {}
         }
@@ -196,7 +326,10 @@ mod tests {
     fn one_folder_starts_as_the_open_one_and_brings_its_row() {
         let open = std::env::temp_dir();
         let mut choices = Choices::default();
-        assert_eq!(rows(&choices), [Row::Start, Row::Enter, Row::Space]);
+        assert_eq!(
+            rows(&choices),
+            [Row::Start, Row::Enter, Row::Space, Row::Menu, Row::Default]
+        );
 
         choose(&mut choices, Row::Start, 1, &open);
         assert_eq!(choices.start_folder.as_deref(), Some(open.as_path()));
