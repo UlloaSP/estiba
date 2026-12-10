@@ -25,7 +25,7 @@ use crate::{
     instance, media, mft, ops, pdf,
     scan::{self, Progress, Scan},
     session,
-    settings::{self, Session, Settings},
+    settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
     syntax,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
@@ -858,6 +858,10 @@ pub struct Estiba {
     pub session: session::Kept,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
+    /// What the settings dialog changes, as it is on disk.
+    pub choices: Choices,
+    /// The row of the settings dialog that has the keys, while it is open.
+    pub settings_dialog: Option<usize>,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -870,9 +874,10 @@ impl Estiba {
         if !restarted {
             session.marks.clear();
         }
+        let settings = Settings::load();
+        let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
-        let settings = Settings::load();
         for tab in &mut tabs {
             tab.layout = settings.layout;
             if let Some(other) = &mut tab.other {
@@ -906,6 +911,8 @@ impl Estiba {
             pdf_drawing: false,
             old_pictures: Vec::new(),
             viewer: None,
+            choices: settings.choices,
+            settings_dialog: None,
             width: 0.,
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
@@ -1906,6 +1913,26 @@ impl Estiba {
         }
     }
 
+    /// What Enter and a second press in a row do: a picture fills the window
+    /// when the settings say so, and anything else opens.
+    pub fn enter_current(&mut self, cx: &mut Context<Self>) {
+        if self.choices.enter == OnEnter::Fill {
+            self.open_viewer();
+        }
+        if self.viewer.is_none() {
+            self.open_current(cx);
+        }
+    }
+
+    /// What Space does when the settings give it to looking: a picture fills
+    /// the window, and music and video play or pause.
+    fn look_at_current(&mut self) {
+        self.open_viewer();
+        if self.viewer.is_none() {
+            self.toggle_playing();
+        }
+    }
+
     pub fn set_cursor(&mut self, position: usize) {
         let tab = &mut self.tabs[self.active];
         if tab.view.is_empty() {
@@ -1983,7 +2010,7 @@ impl Estiba {
             tab.selected.clear();
             tab.anchor = Some(place);
             if count >= 2 {
-                self.open_current(cx);
+                self.enter_current(cx);
             }
         }
     }
@@ -4179,6 +4206,7 @@ impl Estiba {
             }
         };
         self.input = None;
+        self.settings_dialog = None;
     }
 
     pub fn run_update_action(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
@@ -4207,12 +4235,11 @@ impl Estiba {
         }
     }
 
-    fn about_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+    fn about_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let actions = self.update_actions();
         let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);
         match key {
-            "escape" => self.updates.panel = None,
-            "," if control => self.updates.panel = None,
+            "escape" | "f1" => self.updates.panel = None,
             "tab" | "right" | "down" | "l" | "j" => {
                 self.updates.panel = Some((focused + 1) % actions.len());
             }
@@ -4260,7 +4287,11 @@ impl Estiba {
             return;
         }
         if self.updates.panel.is_some() {
-            self.about_key(key, modifiers.control, cx);
+            self.about_key(key, cx);
+            return;
+        }
+        if self.settings_dialog.is_some() {
+            self.settings_key(key, modifiers.control, cx);
             return;
         }
         if self.menu.is_some() {
@@ -4327,9 +4358,13 @@ impl Estiba {
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "j" => self.toggle_queue_panel(),
-                "," => self.toggle_about(),
+                "," => self.toggle_settings(),
                 _ => {}
             }
+            return;
+        }
+        if key == "f1" {
+            self.toggle_about();
             return;
         }
         if modifiers.alt {
@@ -4430,9 +4465,11 @@ impl Estiba {
             "g" if shift => self.set_cursor(usize::MAX),
             "end" => self.set_cursor(usize::MAX),
             "home" | "g" => self.set_cursor(0),
-            "right" | "l" | "enter" => self.open_current(cx),
+            "enter" => self.enter_current(cx),
+            "right" | "l" => self.open_current(cx),
             "left" | "h" | "backspace" => self.go_parent(),
-            "space" => {
+            "space" if self.choices.space == OnSpace::Look => self.look_at_current(),
+            "space" | "insert" => {
                 let cursor = self.tab().cursor;
                 self.toggle_selected(cursor);
                 self.move_cursor(1);

@@ -99,7 +99,8 @@ And what it does not:
 
 ## The app itself
 
-- [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
+- [x] Settings: start folder, what `Space` and `Enter` do
+- [ ] Settings: theme and text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
 - [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu

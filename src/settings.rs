@@ -26,6 +26,50 @@ pub struct Settings {
     pub layout: Layout,
     /// How loud previews play, from 0 to 1.
     pub volume: f64,
+    #[serde(flatten)]
+    pub choices: Choices,
+}
+
+/// What the settings dialog changes. A new one is a field here, with what it
+/// starts as in its `Default`, and a `Row` in `settings_dialog.rs`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choices {
+    pub start: Start,
+    /// The folder `Start::Folder` opens.
+    pub start_folder: Option<PathBuf>,
+    pub enter: OnEnter,
+    pub space: OnSpace,
+}
+
+/// What a start opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    #[default]
+    LastTabs,
+    Folder,
+}
+
+/// What Enter does on a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnEnter {
+    /// Hands it to the program Windows opens it with.
+    #[default]
+    Open,
+    /// Gives it the whole window.
+    Fill,
+}
+
+/// What Space does in a folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnSpace {
+    #[default]
+    Select,
+    /// Gives a picture the whole window, and plays or pauses music and video.
+    Look,
 }
 
 impl Default for Settings {
@@ -36,6 +80,7 @@ impl Default for Settings {
             sort_descending: false,
             layout: Layout::default(),
             volume: 1.,
+            choices: Choices::default(),
         }
     }
 }
@@ -108,6 +153,14 @@ impl Settings {
             let _ = write(&path, self);
         }
     }
+
+    /// Changes what is on disk and leaves the rest of the file as it is.
+    /// It reads and writes, so call it from the background.
+    pub fn change(edit: impl FnOnce(&mut Settings)) {
+        let mut settings = Settings::load();
+        edit(&mut settings);
+        settings.save();
+    }
 }
 
 impl Session {
@@ -118,6 +171,19 @@ impl Session {
 
     pub fn load() -> Session {
         session_file().map(|path| read(&path)).unwrap_or_default()
+    }
+
+    /// What a start opens: the tabs of last time, or the one folder the
+    /// settings name. A restart comes back to its tabs either way.
+    pub fn starting(self, choices: &Choices, restarted: bool) -> Session {
+        match &choices.start_folder {
+            Some(folder) if choices.start == Start::Folder && !restarted => Session {
+                tabs: vec![folder.clone()],
+                marks: self.marks,
+                ..Session::default()
+            },
+            _ => self,
+        }
     }
 }
 
@@ -135,6 +201,12 @@ mod tests {
             sort_descending: true,
             layout: Layout::Grid,
             volume: 0.4,
+            choices: Choices {
+                start: Start::Folder,
+                start_folder: Some(PathBuf::from(r"C:\one")),
+                enter: OnEnter::Fill,
+                space: OnSpace::Look,
+            },
         };
         write(&path, &settings).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("\"nightly\""));
@@ -143,13 +215,53 @@ mod tests {
         assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
         assert_eq!(loaded.layout, Layout::Grid);
         assert_eq!(loaded.volume, 0.4);
+        assert_eq!(loaded.choices, settings.choices);
 
         // A file from a newer or broken Estiba falls back to the defaults.
         fs::write(&path, "{\"update_track\": \"weekly\", \"theme\": 3}").unwrap();
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, None);
         assert_eq!(loaded.volume, 1.);
+
+        // One from before a setting existed keeps what it has.
+        fs::write(&path, "{\"volume\": 0.5, \"space\": \"look\"}").unwrap();
+        let loaded: Settings = read(&path);
+        assert_eq!(loaded.volume, 0.5);
+        assert_eq!(loaded.choices.space, OnSpace::Look);
+        assert_eq!(loaded.choices.enter, OnEnter::Open);
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_start_opens_the_tabs_or_the_one_folder() {
+        let last = Session {
+            tabs: vec![PathBuf::from(r"C:\one"), PathBuf::from(r"C:\two")],
+            active: 1,
+            marks: vec![PathBuf::from(r"C:\two\x")],
+            cursors: vec![None, Some(PathBuf::from(r"C:\two\x"))],
+            ..Session::default()
+        };
+        let copy = || Session {
+            tabs: last.tabs.clone(),
+            marks: last.marks.clone(),
+            cursors: last.cursors.clone(),
+            ..Session::default()
+        };
+        let mut choices = Choices::default();
+        assert_eq!(copy().starting(&choices, false).tabs, last.tabs);
+
+        // Asked for one folder before one was named: the tabs still.
+        choices.start = Start::Folder;
+        assert_eq!(copy().starting(&choices, false).tabs, last.tabs);
+
+        choices.start_folder = Some(PathBuf::from(r"D:\work"));
+        let start = copy().starting(&choices, false);
+        assert_eq!(start.tabs, [PathBuf::from(r"D:\work")]);
+        assert_eq!((start.active, start.cursors.len()), (0, 0));
+        assert_eq!(start.marks, last.marks);
+
+        // A restart for an update comes back to where it was.
+        assert_eq!(copy().starting(&choices, true).tabs, last.tabs);
     }
 
     #[test]
