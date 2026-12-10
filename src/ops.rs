@@ -2,7 +2,8 @@
 //! all of it is meant to run on a background thread.
 //!
 //! Nothing in this module overwrites or deletes what was already there: a
-//! name that is taken gets a number instead.
+//! name that is taken gets a number instead. Only when asked to replace does
+//! a copy or a move send what was there to the Recycle Bin first.
 
 use std::{
     ffi::c_void,
@@ -13,6 +14,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use windows::{
@@ -34,14 +36,37 @@ pub enum Kind {
     Move,
 }
 
+/// What happens to an item whose name is taken where it is going.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Clash {
+    /// It gets a number, and both stay.
+    #[default]
+    KeepBoth,
+    /// It stays where it was.
+    Skip,
+    /// What was there goes to the Recycle Bin, and it takes the name.
+    Replace,
+}
+
 /// Shared with the UI while a copy or a move runs.
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
+    /// Set to make the copy wait where it is, and cleared to let it go on.
+    pub hold: AtomicBool,
     /// The file being written.
     pub current: Mutex<String>,
+}
+
+impl Progress {
+    /// Stays here for as long as the copy is held and not cancelled.
+    fn wait(&self) {
+        while self.hold.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -51,6 +76,10 @@ pub struct Outcome {
     pub failures: Vec<(PathBuf, String)>,
     /// Items that got a new name because theirs was taken.
     pub renamed: usize,
+    /// Items left where they were because their name was taken.
+    pub skipped: usize,
+    /// What went to the Recycle Bin to make room.
+    pub replaced: Vec<PathBuf>,
     /// Junctions and folder links that were left out of a copy.
     pub links_skipped: u64,
     pub cancelled: bool,
@@ -177,6 +206,7 @@ unsafe extern "system" fn on_progress(
         .done
         .fetch_add(transferred.saturating_sub(state.counted), Ordering::Relaxed);
     state.counted = transferred;
+    state.progress.wait();
     if state.progress.cancel.load(Ordering::Relaxed) {
         PROGRESS_CANCEL
     } else {
@@ -224,6 +254,7 @@ fn copy_file(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
 }
 
 fn copy_tree(from: &Path, to: &Path, progress: &Progress, outcome: &mut Outcome) -> io::Result<()> {
+    progress.wait();
     if progress.cancel.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -256,9 +287,48 @@ fn describe(error: &io::Error) -> String {
     }
 }
 
-/// Copies or moves `sources` into `folder`. An item whose name is taken
-/// there gets a number. A folder is never put inside itself.
-pub fn transfer(kind: Kind, sources: &[PathBuf], folder: &Path, progress: &Progress) -> Outcome {
+/// Whether putting `source` into `folder` meets something with its name.
+/// An item already in that folder does not count: a copy of it gets a
+/// number, and a move of it is nothing to do.
+fn in_the_way(source: &Path, folder: &Path) -> Option<PathBuf> {
+    if source.parent() == Some(folder) || folder.starts_with(source) {
+        return None;
+    }
+    let there = folder.join(source.file_name()?);
+    fs::symlink_metadata(&there).is_ok().then_some(there)
+}
+
+/// What is in `folder` under the name of one of `sources`.
+pub fn clashes(sources: &[PathBuf], folder: &Path) -> Vec<PathBuf> {
+    sources
+        .iter()
+        .filter_map(|source| in_the_way(source, folder))
+        .collect()
+}
+
+/// Copies or moves `sources` into `folder`. `clash` says what happens to an
+/// item whose name is taken there. A folder is never put inside itself.
+pub fn transfer(
+    kind: Kind,
+    sources: &[PathBuf],
+    folder: &Path,
+    clash: Clash,
+    progress: &Progress,
+) -> Outcome {
+    transfer_with(kind, sources, folder, clash, progress, &|path| {
+        trash::delete(path).map_err(|error| error.to_string())
+    })
+}
+
+/// `transfer`, with the way to the Recycle Bin handed in.
+fn transfer_with(
+    kind: Kind,
+    sources: &[PathBuf],
+    folder: &Path,
+    clash: Clash,
+    progress: &Progress,
+    recycle: &dyn Fn(&Path) -> Result<(), String>,
+) -> Outcome {
     let mut outcome = Outcome::default();
 
     // A move within one volume is a rename and needs no byte count.
@@ -281,6 +351,22 @@ pub fn transfer(kind: Kind, sources: &[PathBuf], folder: &Path, progress: &Progr
             continue;
         }
         let is_dir = fs::symlink_metadata(source).is_ok_and(|meta| meta.is_dir());
+        // Replacing what holds the source would take the source with it.
+        let taken = in_the_way(source, folder).filter(|there| !source.starts_with(there));
+        if let (Some(there), true) = (&taken, clash != Clash::KeepBoth) {
+            if clash == Clash::Skip {
+                outcome.skipped += 1;
+                continue;
+            }
+            if let Err(reason) = recycle(there) {
+                outcome.failures.push((
+                    source.clone(),
+                    format!("What has its name could not go to the Recycle Bin: {reason}"),
+                ));
+                continue;
+            }
+            outcome.replaced.push(there.clone());
+        }
         let target = free_name(folder, &name.to_string_lossy(), is_dir);
         if target.file_name() != Some(name) {
             outcome.renamed += 1;
@@ -308,6 +394,7 @@ pub fn transfer(kind: Kind, sources: &[PathBuf], folder: &Path, progress: &Progr
     progress.total.store(total, Ordering::Relaxed);
 
     for (source, target) in plan {
+        progress.wait();
         if progress.cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -424,7 +511,7 @@ mod tests {
         let sources = [from.join("album"), from.join("notes.txt")];
         let progress = Progress::default();
 
-        let first = transfer(Kind::Copy, &sources, &to, &progress);
+        let first = transfer(Kind::Copy, &sources, &to, Clash::KeepBoth, &progress);
         assert!(first.failures.is_empty(), "{:?}", first.failures);
         assert_eq!(first.done.len(), 2);
         assert_eq!(first.renamed, 0);
@@ -436,7 +523,13 @@ mod tests {
         );
         assert!(from.join("album/cover.png").exists());
 
-        let second = transfer(Kind::Copy, &sources, &to, &Progress::default());
+        assert_eq!(
+            clashes(&sources, &to),
+            [to.join("album"), to.join("notes.txt")]
+        );
+        assert!(clashes(&[to.join("notes.txt")], &to).is_empty());
+        let keep = Clash::KeepBoth;
+        let second = transfer(Kind::Copy, &sources, &to, keep, &Progress::default());
         assert_eq!(second.renamed, 2);
         assert!(to.join("album (2)/cover.png").exists());
         assert_eq!(fs::read(to.join("notes (2).txt")).unwrap(), b"hello");
@@ -453,6 +546,7 @@ mod tests {
             Kind::Move,
             &[from.join("album"), from.join("notes.txt")],
             &to,
+            Clash::KeepBoth,
             &Progress::default(),
         );
         assert!(moved.failures.is_empty(), "{:?}", moved.failures);
@@ -466,6 +560,7 @@ mod tests {
             Kind::Move,
             &[to.join("notes.txt")],
             &to,
+            Clash::Replace,
             &Progress::default(),
         );
         assert!(same.done.is_empty() && same.failures.is_empty() && same.renamed == 0);
@@ -474,6 +569,7 @@ mod tests {
             Kind::Copy,
             &[to.join("album")],
             &to.join("album/disc"),
+            Clash::KeepBoth,
             &Progress::default(),
         );
         assert_eq!(inside.failures.len(), 1);
@@ -488,11 +584,75 @@ mod tests {
         let (from, to) = (folder.join("from"), folder.join("to"));
         let progress = Progress::default();
         progress.cancel.store(true, Ordering::Relaxed);
-        let outcome = transfer(Kind::Copy, &[from.join("album")], &to, &progress);
+        let sources = [from.join("album")];
+        let outcome = transfer(Kind::Copy, &sources, &to, Clash::KeepBoth, &progress);
         assert!(outcome.cancelled);
         assert!(outcome.done.is_empty() && outcome.failures.is_empty());
         assert!(!to.join("album").exists());
         assert!(from.join("album/disc/track.flac").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_taken_name_is_skipped_or_replaced_when_asked() {
+        let folder = scratch("clash");
+        let (from, to, bin) = (folder.join("from"), folder.join("to"), folder.join("bin"));
+        fs::create_dir(&bin).unwrap();
+        fs::write(to.join("notes.txt"), b"older").unwrap();
+        fs::create_dir(to.join("album")).unwrap();
+        fs::write(to.join("album/old.png"), b"old").unwrap();
+        let sources = [from.join("album"), from.join("notes.txt")];
+        // The Recycle Bin of a test is a folder beside it.
+        let aside = |path: &Path| {
+            fs::rename(path, bin.join(path.file_name().unwrap())).map_err(|error| error.to_string())
+        };
+        let run =
+            |kind, clash| transfer_with(kind, &sources, &to, clash, &Progress::default(), &aside);
+
+        let skipped = run(Kind::Move, Clash::Skip);
+        assert_eq!(skipped.skipped, 2);
+        assert!(skipped.done.is_empty() && skipped.replaced.is_empty());
+        assert_eq!(fs::read(to.join("notes.txt")).unwrap(), b"older");
+        assert!(from.join("notes.txt").exists());
+
+        let replaced = run(Kind::Copy, Clash::Replace);
+        assert!(replaced.failures.is_empty(), "{:?}", replaced.failures);
+        assert_eq!(replaced.replaced, [to.join("album"), to.join("notes.txt")]);
+        assert_eq!(replaced.renamed, 0);
+        assert_eq!(fs::read(to.join("notes.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(bin.join("notes.txt")).unwrap(), b"older");
+        assert!(to.join("album/cover.png").exists());
+        assert!(!to.join("album/old.png").exists());
+        assert!(bin.join("album/old.png").exists());
+
+        // Nothing is replaced when the way to the Recycle Bin fails.
+        let refuse = |_: &Path| Err("no bin".to_string());
+        let kept = transfer_with(
+            Kind::Copy,
+            &sources[1..],
+            &to,
+            Clash::Replace,
+            &Progress::default(),
+            &refuse,
+        );
+        assert_eq!(kept.failures.len(), 1);
+        assert!(kept.done.is_empty() && !to.join("notes (2).txt").exists());
+
+        // A folder is never replaced by something inside it.
+        let inner = [to.join("album/disc/album")];
+        fs::create_dir(&inner[0]).unwrap();
+        let outer = to.join("album/disc");
+        let up = transfer_with(
+            Kind::Copy,
+            &inner,
+            &to,
+            Clash::Replace,
+            &Progress::default(),
+            &aside,
+        );
+        assert!(up.replaced.is_empty());
+        assert_eq!(up.done, [(inner[0].clone(), to.join("album (2)"))]);
+        assert!(outer.exists());
         fs::remove_dir_all(&folder).unwrap();
     }
 }
