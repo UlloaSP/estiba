@@ -1,9 +1,8 @@
 //! The list of folders to go to, drawn over the window.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    uniform_list,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::{
@@ -11,7 +10,7 @@ use crate::{
     jump::PlaceKind,
     places,
     theme::*,
-    ui::{clipped, icon, list_item},
+    ui::{clipped, editing, icon, list_item},
 };
 
 const WIDTH: f32 = 560.;
@@ -155,12 +154,42 @@ impl Estiba {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
+                            .h(px(30.))
+                            .mb(px(6.))
                             .px(px(8.))
-                            .pt(px(4.))
-                            .pb(px(6.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Go to a folder"),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(4.))
+                            .bg(c(HOLD))
+                            .border_1()
+                            .border_color(c(BONE))
+                            .child(icon("icons/search.svg", 14., TEXT_3))
+                            .child(if list.query.is_empty() {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                                    .child(
+                                        clipped("Go to a folder: type part of its name")
+                                            .text_color(c(TEXT_3)),
+                                    )
+                            } else {
+                                editing(&list.query, list.query.len(), None)
+                            }),
                     )
+                    .when(count == 0, |panel| {
+                        panel.child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(4.))
+                                .text_color(c(TEXT_3))
+                                .child("No folder you have been in has that in its name."),
+                        )
+                    })
                     .child(rows),
             )
             .into_any_element()
