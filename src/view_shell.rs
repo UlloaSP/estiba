@@ -12,7 +12,6 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, Layout, format_size},
-    ops,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -67,8 +66,14 @@ impl Render for Estiba {
             .when(self.menu.is_some(), |root| {
                 root.child(self.render_menu(window, cx))
             })
+            .when(self.queue_panel.is_some(), |root| {
+                root.child(self.render_queue(cx))
+            })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
+            })
+            .when(self.clash.is_some(), |root| {
+                root.child(self.render_clash(cx))
             })
     }
 }
@@ -618,8 +623,9 @@ impl Estiba {
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
         let hints: &[(&str, &str)] = match self.mode {
-            Mode::Browse if self.job.is_some() => &[
-                ("Esc", "Cancel"),
+            Mode::Browse if !self.jobs.is_empty() => &[
+                ("Esc", "Stop"),
+                ("Ctrl+J", "Copies"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("/", "Filter"),
@@ -763,62 +769,8 @@ impl Estiba {
                         )),
                 )
             })
-            .child(match (&self.job, &self.notice) {
-                (Some(job), _) => {
-                    let done = job.progress.done.load(Ordering::Relaxed);
-                    let total = job.progress.total.load(Ordering::Relaxed);
-                    let what = format!(
-                        "{} {}",
-                        if job.kind == ops::Kind::Move {
-                            "Moving"
-                        } else {
-                            "Copying"
-                        },
-                        files::plural(job.count as u64, "item", "items")
-                    );
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(meter(
-                            if total > 0 {
-                                done as f32 / total as f32
-                            } else {
-                                0.
-                            },
-                            120.,
-                            4.,
-                            BONE,
-                            METER_TRACK,
-                        ))
-                        .child(
-                            clipped(if total > 0 {
-                                format!("{what}: {} of {}", format_size(done), format_size(total))
-                            } else {
-                                format!("{what}\u{2026}")
-                            })
-                            .text_color(c(TEXT)),
-                        )
-                        .child(
-                            div()
-                                .id("cancel-job")
-                                .size(px(18.))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(3.))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(c(RAISED)))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.cancel_job();
-                                    cx.notify();
-                                }))
-                                .child(icon("icons/x.svg", 12., TEXT_2)),
-                        )
-                }
+            .child(match (self.shown_job(), &self.notice) {
+                (Some(job), _) => self.render_job_status(job, cx),
                 (None, Some(notice)) => clipped(notice.clone()).flex_1().text_color(c(TEXT)),
                 (None, None) => div().flex_1(),
             })

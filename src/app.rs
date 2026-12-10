@@ -451,12 +451,43 @@ pub struct Clip {
     pub own: bool,
 }
 
-/// A copy or a move that is under way.
+/// A copy or a move, running or waiting its turn.
 pub struct Job {
+    id: u64,
     pub kind: ops::Kind,
     pub count: usize,
+    /// Where the items are going.
+    pub folder: PathBuf,
     pub progress: Arc<ops::Progress>,
+    /// Held by the user until they let it go on.
+    pub paused: bool,
+    /// Its turn has come at least once.
+    pub started: bool,
+    sources: Vec<PathBuf>,
+    clash: ops::Clash,
 }
+
+/// A copy or a move that found names taken where it is going, and waits to
+/// hear what to do about them.
+pub struct ClashAsk {
+    pub kind: ops::Kind,
+    pub count: usize,
+    sources: Vec<PathBuf>,
+    pub folder: PathBuf,
+    /// What is there under those names.
+    pub taken: Vec<PathBuf>,
+    /// Which answer has the focus, as a place in `CLASH_ANSWERS`.
+    pub focused: usize,
+}
+
+/// The answers to a clash in the order of their buttons. `None` calls the
+/// copy off. The last has the focus when the question opens.
+pub const CLASH_ANSWERS: [Option<ops::Clash>; 4] = [
+    None,
+    Some(ops::Clash::Skip),
+    Some(ops::Clash::Replace),
+    Some(ops::Clash::KeepBoth),
+];
 
 /// Something Ctrl+Z can take back.
 enum Undo {
@@ -702,7 +733,15 @@ pub struct Estiba {
     /// The state of the Windows clipboard when `clipboard` was last read
     /// from it or written to it.
     clipboard_seen: u32,
-    pub job: Option<Job>,
+    /// Copies and moves in the order they were asked for. The first that is
+    /// not paused runs, and the rest wait.
+    pub jobs: Vec<Job>,
+    next_job: u64,
+    /// The timer that redraws the progress of a running copy is going.
+    ticking: bool,
+    /// The list of copies is open, with the cursor on this one.
+    pub queue_panel: Option<usize>,
+    pub clash: Option<ClashAsk>,
     pub menu: Option<Menu>,
     undo: Vec<Undo>,
     pub media: Option<Media>,
@@ -813,7 +852,11 @@ impl Estiba {
             unwatched: HashSet::new(),
             clipboard: None,
             clipboard_seen: 0,
-            job: None,
+            jobs: Vec::new(),
+            next_job: 0,
+            ticking: false,
+            queue_panel: None,
+            clash: None,
             menu: None,
             undo: Vec::new(),
             marks: Vec::new(),
@@ -2526,7 +2569,8 @@ impl Estiba {
         self.transfer(kind, sources, folder, cx);
     }
 
-    /// Copies or moves `sources` into `folder`, in the background.
+    /// Copies or moves `sources` into `folder`, in the background and in its
+    /// turn. When names are taken there, it asks what to do first.
     fn transfer(
         &mut self,
         kind: ops::Kind,
@@ -2534,56 +2578,241 @@ impl Estiba {
         folder: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        if self.job.is_some() {
-            self.notice = Some("Wait for the copy that is running, or cancel it.".into());
-            return;
-        }
-        if kind == ops::Kind::Move {
-            self.release_media();
-        }
-        let progress = Arc::new(ops::Progress::default());
-        self.job = Some(Job {
-            kind,
-            count: sources.len(),
-            progress: progress.clone(),
-        });
         self.notice = None;
-
-        let ticker = progress.clone();
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
-                let running = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        this.job
-                            .as_ref()
-                            .is_some_and(|job| Arc::ptr_eq(&job.progress, &ticker))
-                    })
-                    .unwrap_or(false);
-                if !running {
-                    break;
-                }
-            }
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move { ops::transfer(kind, &sources, &folder, &progress) })
+            let (sources, folder, taken) = cx
+                .background_spawn(async move {
+                    let taken = ops::clashes(&sources, &folder);
+                    (sources, folder, taken)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_transfer(kind, outcome, cx);
+                if taken.is_empty() {
+                    this.queue_job(kind, sources, folder, ops::Clash::KeepBoth, cx);
+                } else {
+                    this.menu = None;
+                    this.clash = Some(ClashAsk {
+                        kind,
+                        count: sources.len(),
+                        sources,
+                        folder,
+                        taken,
+                        focused: CLASH_ANSWERS.len() - 1,
+                    });
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn finish_transfer(&mut self, kind: ops::Kind, outcome: ops::Outcome, cx: &mut Context<Self>) {
-        self.job = None;
+    /// Takes the answer to a clash, as a place in `CLASH_ANSWERS`.
+    pub fn answer_clash(&mut self, answer: usize, cx: &mut Context<Self>) {
+        let Some(ask) = self.clash.take() else {
+            return;
+        };
+        match CLASH_ANSWERS.get(answer).copied().flatten() {
+            Some(clash) => self.queue_job(ask.kind, ask.sources, ask.folder, clash, cx),
+            None => {
+                self.notice = Some(
+                    if ask.kind == ops::Kind::Move {
+                        "Nothing was moved."
+                    } else {
+                        "Nothing was copied."
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
+    fn clash_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(ask) = &mut self.clash else {
+            return;
+        };
+        let last = CLASH_ANSWERS.len() - 1;
+        match key {
+            "escape" => self.answer_clash(0, cx),
+            "left" | "up" => ask.focused = ask.focused.saturating_sub(1),
+            "right" | "down" => ask.focused = (ask.focused + 1).min(last),
+            "tab" => ask.focused = (ask.focused + 1) % (last + 1),
+            "enter" | "space" => {
+                let focused = ask.focused;
+                self.answer_clash(focused, cx);
+            }
+            "s" => self.answer_clash(1, cx),
+            "r" => self.answer_clash(2, cx),
+            "k" => self.answer_clash(3, cx),
+            _ => {}
+        }
+    }
+
+    fn queue_job(
+        &mut self,
+        kind: ops::Kind,
+        sources: Vec<PathBuf>,
+        folder: PathBuf,
+        clash: ops::Clash,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_job += 1;
+        self.jobs.push(Job {
+            id: self.next_job,
+            kind,
+            count: sources.len(),
+            folder,
+            progress: Arc::new(ops::Progress::default()),
+            paused: false,
+            started: false,
+            sources,
+            clash,
+        });
+        self.notice = None;
+        self.run_queue(cx);
+    }
+
+    /// The copy or move that has its turn: the first that is not paused.
+    pub fn running_job(&self) -> Option<usize> {
+        self.jobs.iter().position(|job| !job.paused)
+    }
+
+    /// Gives the turn to the first copy that is not paused and holds the
+    /// rest where they are. Run after anything that changes the list.
+    fn run_queue(&mut self, cx: &mut Context<Self>) {
+        let runner = self.running_job();
+        for (index, job) in self.jobs.iter().enumerate() {
+            job.progress
+                .hold
+                .store(Some(index) != runner, Ordering::Relaxed);
+        }
+        if let Some(cursor) = &mut self.queue_panel {
+            *cursor = (*cursor).min(self.jobs.len().saturating_sub(1));
+        }
+        let Some(runner) = runner else {
+            return;
+        };
+        if !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    let running = this
+                        .update(cx, |this, cx| {
+                            cx.notify();
+                            this.ticking = this.running_job().is_some();
+                            this.ticking
+                        })
+                        .unwrap_or(false);
+                    if !running {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        let job = &mut self.jobs[runner];
+        if job.started {
+            return;
+        }
+        job.started = true;
+        let (id, kind, clash) = (job.id, job.kind, job.clash);
+        let sources = std::mem::take(&mut job.sources);
+        let (folder, progress) = (job.folder.clone(), job.progress.clone());
+        if kind == ops::Kind::Move {
+            self.release_media();
+        }
+        let started = SystemTime::now();
+        cx.spawn(async move |this, cx| {
+            let (outcome, replaced) = cx
+                .background_spawn(async move {
+                    // What a replace sends to the Recycle Bin is measured
+                    // for the log while it is still there.
+                    let mut before: Vec<deleted::Item> = if clash == ops::Clash::Replace {
+                        ops::clashes(&sources, &folder)
+                            .iter()
+                            .map(|path| deleted::measure(path))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let outcome = ops::transfer(kind, &sources, &folder, clash, &progress);
+                    before.retain(|item| outcome.replaced.contains(&item.path));
+                    (outcome, before)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_transfer(id, kind, started, outcome, replaced, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pauses a copy, or lets a paused one go on when its turn comes.
+    pub fn pause_job(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(job) = self.jobs.get_mut(index) {
+            job.paused = !job.paused;
+            self.run_queue(cx);
+        }
+    }
+
+    /// Stops a copy. One whose turn never came just leaves the list.
+    pub fn cancel_job(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.get(index) else {
+            return;
+        };
+        if job.started {
+            job.progress.cancel.store(true, Ordering::Relaxed);
+        } else {
+            self.jobs.remove(index);
+        }
+        self.run_queue(cx);
+    }
+
+    /// The copy the status bar shows: the one running, or else the first.
+    pub fn shown_job(&self) -> Option<usize> {
+        self.running_job().or((!self.jobs.is_empty()).then_some(0))
+    }
+
+    pub fn toggle_queue_panel(&mut self) {
+        self.queue_panel = match self.queue_panel {
+            Some(_) => None,
+            None => Some(self.shown_job().unwrap_or(0)),
+        };
+        self.menu = None;
+    }
+
+    fn queue_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+        let Some(cursor) = self.queue_panel else {
+            return;
+        };
+        let last = self.jobs.len().saturating_sub(1);
+        match key {
+            "escape" => self.queue_panel = None,
+            "j" if control => self.queue_panel = None,
+            "down" | "j" => self.queue_panel = Some((cursor + 1).min(last)),
+            "up" | "k" => self.queue_panel = Some(cursor.saturating_sub(1)),
+            "home" => self.queue_panel = Some(0),
+            "end" => self.queue_panel = Some(last),
+            "space" | "p" | "enter" => self.pause_job(cursor, cx),
+            "delete" | "backspace" | "x" => self.cancel_job(cursor, cx),
+            _ => {}
+        }
+    }
+
+    fn finish_transfer(
+        &mut self,
+        id: u64,
+        kind: ops::Kind,
+        started: SystemTime,
+        outcome: ops::Outcome,
+        replaced: Vec<deleted::Item>,
+        cx: &mut Context<Self>,
+    ) {
+        self.jobs.retain(|job| job.id != id);
         let count = outcome.done.len() as u64;
         let mut parts = Vec::new();
         let verb = if kind == ops::Kind::Move {
@@ -2591,8 +2820,10 @@ impl Estiba {
         } else {
             "Copied"
         };
-        if count > 0 || (outcome.failures.is_empty() && !outcome.cancelled) {
+        if count > 0 {
             parts.push(format!("{verb} {}.", files::plural(count, "item", "items")));
+        } else if outcome.failures.is_empty() && !outcome.cancelled {
+            parts.push(format!("Nothing was {}.", verb.to_lowercase()));
         }
         if outcome.cancelled {
             parts.push(if count > 0 {
@@ -2605,6 +2836,23 @@ impl Estiba {
             parts.push(format!(
                 "{} got a number because the name was taken.",
                 files::plural(outcome.renamed as u64, "item", "items")
+            ));
+        }
+        if outcome.skipped > 0 {
+            parts.push(format!(
+                "{} stayed where {} because the name was taken.",
+                files::plural(outcome.skipped as u64, "item", "items"),
+                if outcome.skipped == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                },
+            ));
+        }
+        if !outcome.replaced.is_empty() {
+            parts.push(format!(
+                "{} went to the Recycle Bin to make room.",
+                files::plural(outcome.replaced.len() as u64, "item", "items")
             ));
         }
         if outcome.links_skipped > 0 {
@@ -2633,12 +2881,12 @@ impl Estiba {
         self.notice = Some(parts.join(" ").into());
 
         let moved = kind == ops::Kind::Move;
+        let mut gone = outcome.replaced.clone();
+        if moved {
+            gone.extend(outcome.done.iter().map(|(from, _)| from.clone()));
+        }
         let change = Change {
-            gone: if moved {
-                outcome.done.iter().map(|(from, _)| from.clone()).collect()
-            } else {
-                Vec::new()
-            },
+            gone,
             appeared: outcome.done.iter().map(|(_, to)| to.clone()).collect(),
             renamed: if moved {
                 outcome.done.clone()
@@ -2647,19 +2895,22 @@ impl Estiba {
             },
             select: outcome.done.first().map(|(_, to)| to.clone()),
         };
+        // Two steps to take back: the copy first, then what made room for it.
+        if !outcome.replaced.is_empty() {
+            self.undo.push(Undo::Recycle {
+                paths: outcome.replaced,
+                at: started,
+            });
+        }
         if !outcome.done.is_empty() {
             self.undo.push(Undo::Transfer {
                 kind,
                 pairs: outcome.done,
             });
         }
+        self.log_deletion(started, false, replaced, cx);
         self.files_changed(change, cx);
-    }
-
-    pub fn cancel_job(&mut self) {
-        if let Some(job) = &self.job {
-            job.progress.cancel.store(true, Ordering::Relaxed);
-        }
+        self.run_queue(cx);
     }
 
     /// Edits the name of the entry under the cursor in its row. The name is
@@ -2784,7 +3035,7 @@ impl Estiba {
     /// Takes back the last copy, move, rename, new folder or trip to the
     /// Recycle Bin. A copy is undone by sending the copies to the Recycle Bin.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.deleting {
+        if !self.jobs.is_empty() || self.deleting {
             self.notice = Some("Wait for the running operation to finish.".into());
             return;
         }
@@ -2814,10 +3065,8 @@ impl Estiba {
     pub fn action_enabled(&self, action: Action) -> bool {
         let on_entry = self.tab().current().is_some();
         match action {
-            Action::Paste => self.clipboard.is_some() && self.job.is_none(),
-            Action::CopyAcross | Action::MoveAcross => {
-                on_entry && self.job.is_none() && self.other_dir().is_some()
-            }
+            Action::Paste => self.clipboard.is_some(),
+            Action::CopyAcross | Action::MoveAcross => on_entry && self.other_dir().is_some(),
             Action::NewFolder => self.tab().error.is_none(),
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
@@ -3726,6 +3975,14 @@ impl Estiba {
             self.confirm_key(key, cx);
             return;
         }
+        if self.clash.is_some() {
+            self.clash_key(key, cx);
+            return;
+        }
+        if self.queue_panel.is_some() {
+            self.queue_key(key, modifiers.control, cx);
+            return;
+        }
         if self.updates.panel.is_some() {
             self.about_key(key, modifiers.control, cx);
             return;
@@ -3789,6 +4046,7 @@ impl Estiba {
                 }
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
+                "j" => self.toggle_queue_panel(),
                 "," => self.toggle_about(),
                 _ => {}
             }
@@ -3910,8 +4168,8 @@ impl Estiba {
                     if !self.tab().filter.is_empty() {
                         self.set_filter(String::new());
                     }
-                } else if self.job.is_some() {
-                    self.cancel_job();
+                } else if let Some(job) = self.shown_job() {
+                    self.cancel_job(job, cx);
                 } else if self.clipboard.as_ref().is_some_and(|clip| clip.own) {
                     clip::clear();
                     self.clipboard = None;
@@ -4344,6 +4602,7 @@ fn undo_step(step: Undo) -> (Change, String) {
                                 ops::Kind::Move,
                                 std::slice::from_ref(&to),
                                 folder,
+                                ops::Clash::KeepBoth,
                                 &ops::Progress::default(),
                             );
                             moved
@@ -4379,12 +4638,24 @@ fn undo_step(step: Undo) -> (Change, String) {
                 .map_or(0, |elapsed| elapsed.as_secs() as i64)
                 - 2;
             let wanted: HashSet<&PathBuf> = paths.iter().collect();
-            let found: Vec<trash::TrashItem> = trash::os_limited::list()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|item| item.time_deleted >= since && wanted.contains(&item.original_path()))
-                .collect();
-            let restored = trash::os_limited::restore_all(found);
+            // The Recycle Bin may hold several items that came from one
+            // path, and it restores none of them when asked for two. The
+            // one this step sent there is the first since then: a later one
+            // is a copy that took its place and was deleted in turn.
+            let mut found: HashMap<PathBuf, trash::TrashItem> = HashMap::new();
+            for item in trash::os_limited::list().unwrap_or_default() {
+                let path = item.original_path();
+                if item.time_deleted < since || !wanted.contains(&path) {
+                    continue;
+                }
+                let earlier = found
+                    .get(&path)
+                    .is_none_or(|other| item.time_deleted < other.time_deleted);
+                if earlier {
+                    found.insert(path, item);
+                }
+            }
+            let restored = trash::os_limited::restore_all(found.into_values());
             let back: Vec<PathBuf> = paths.into_iter().filter(|path| path.exists()).collect();
             let notice = match restored {
                 Ok(()) if !back.is_empty() => format!(

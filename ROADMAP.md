@@ -18,7 +18,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Copy, move, rename, new folder, with undo
 - [x] Copy and paste to and from Windows Explorer and other apps
 - [x] Progress and cancel for long copies and moves
-- [ ] A queue for copies and moves: several at once, pause, a choice on a name clash
+- [x] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [ ] Bulk rename
 - [ ] User bookmarks and recent folders
 - [ ] Jump to any folder by typing part of its name

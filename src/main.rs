@@ -32,6 +32,7 @@ mod view_browse;
 mod view_cleanup;
 mod view_delete;
 mod view_disk;
+mod view_queue;
 mod view_shell;
 mod watch;
 
