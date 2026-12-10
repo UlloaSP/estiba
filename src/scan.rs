@@ -1,7 +1,8 @@
 //! Measuring a drive or folder.
 //!
 //! This is the folder-by-folder scanner: it walks the tree on every core and
-//! works on any file system without special rights. Reading the NTFS file
+//! works on any file system without special rights. A file with several hard
+//! links is counted under the first of its names that the walk meets. Reading the NTFS file
 //! table directly is faster and is tracked in ROADMAP.md.
 
 use std::{
@@ -19,6 +20,7 @@ use std::{
 use rayon::prelude::*;
 
 use crate::{
+    listing,
     query::Query,
     theme::{CATEGORY_COUNT, Category},
 };
@@ -31,6 +33,11 @@ pub struct Node {
     pub name: Box<str>,
     pub parent: u32,
     pub size: u64,
+    /// The space taken on disk. For a folder, the sum of what is inside.
+    pub allocated: u64,
+    /// A second name for a file that was already counted under another. Its
+    /// size and space are zero here, so that no byte is counted twice.
+    pub linked: bool,
     /// Number of files inside. One for a file.
     pub files: u64,
     pub modified: Option<SystemTime>,
@@ -79,7 +86,13 @@ pub struct Progress {
 pub(crate) struct RawFile {
     pub(crate) name: Box<str>,
     pub(crate) size: u64,
+    pub(crate) allocated: u64,
     pub(crate) modified: Option<SystemTime>,
+    /// The number Windows gives the file, the same for each of its hard
+    /// links. Zero when there is none.
+    pub(crate) id: u64,
+    /// Already known to be a second name for a file counted elsewhere.
+    pub(crate) linked: bool,
 }
 
 pub(crate) struct RawDir {
@@ -89,20 +102,16 @@ pub(crate) struct RawDir {
     pub(crate) dirs: Vec<RawDir>,
 }
 
-fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
+fn walk(path: &Path, name: Box<str>, modified: Option<SystemTime>, progress: &Progress) -> RawDir {
     let mut dir = RawDir {
         name,
-        modified: None,
+        modified,
         files: Vec::new(),
         dirs: Vec::new(),
     };
     if progress.cancel.load(Ordering::Relaxed) {
         return dir;
     }
-    let Ok(reader) = fs::read_dir(path) else {
-        progress.unreadable.fetch_add(1, Ordering::Relaxed);
-        return dir;
-    };
     if let Ok(mut current) = progress.current.try_lock() {
         current.clear();
         current.push_str(&path.to_string_lossy());
@@ -110,33 +119,31 @@ fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
 
     let mut subdirs = Vec::new();
     let mut bytes = 0u64;
-    for item in reader.flatten() {
-        let Ok(kind) = item.file_type() else { continue };
-        // Junctions and symlinks point at files that are counted where they
-        // really live, and can loop.
-        if kind.is_symlink() {
-            continue;
-        }
-        let name: Box<str> = item.file_name().to_string_lossy().into();
-        if kind.is_dir() {
-            subdirs.push((item.path(), name));
-        } else if let Ok(meta) = item.metadata() {
-            bytes += meta.len();
+    let listed = listing::list(path, |item| {
+        if item.is_dir {
+            subdirs.push((path.join(&*item.name), item.name, item.modified));
+        } else {
+            bytes += item.size;
             dir.files.push(RawFile {
-                name,
-                size: meta.len(),
-                modified: meta.modified().ok(),
+                name: item.name,
+                size: item.size,
+                allocated: item.allocated,
+                modified: item.modified,
+                id: item.id,
+                linked: false,
             });
         }
+    });
+    if listed.is_err() {
+        progress.unreadable.fetch_add(1, Ordering::Relaxed);
     }
     progress
         .files
         .fetch_add(dir.files.len() as u64, Ordering::Relaxed);
     progress.bytes.fetch_add(bytes, Ordering::Relaxed);
-    dir.modified = fs::metadata(path).and_then(|meta| meta.modified()).ok();
     dir.dirs = subdirs
         .into_par_iter()
-        .map(|(path, name)| walk(&path, name, progress))
+        .map(|(path, name, modified)| walk(&path, name, modified, progress))
         .collect();
     dir
 }
@@ -145,6 +152,8 @@ fn walk(path: &Path, name: Box<str>, progress: &Progress) -> RawDir {
 struct Totals {
     extensions: HashMap<Box<str>, (u64, u64)>,
     files: Vec<u32>,
+    /// The files met so far, by the number Windows gives them.
+    seen: HashSet<u64>,
 }
 
 /// Lower case, without the dot. Empty when the name has none.
@@ -161,6 +170,8 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
         name: raw.name,
         parent,
         size: 0,
+        allocated: 0,
+        linked: false,
         files: 0,
         modified: raw.modified,
         is_dir: true,
@@ -172,13 +183,20 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
     let mut children = Vec::with_capacity(raw.files.len() + raw.dirs.len());
     let mut by_category = [0u64; CATEGORY_COUNT];
     let mut size = 0u64;
+    let mut allocated = 0u64;
     let mut files = 0u64;
 
-    for file in raw.files {
+    for mut file in raw.files {
         let category = Category::from_name(&file.name);
         let child = nodes.len() as u32;
+        if file.linked || (file.id != 0 && !totals.seen.insert(file.id)) {
+            file.linked = true;
+            file.size = 0;
+            file.allocated = 0;
+        }
         by_category[category as usize] += file.size;
         size += file.size;
+        allocated += file.allocated;
         files += 1;
 
         let stat = totals
@@ -194,6 +212,8 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
             name: file.name,
             parent: index,
             size: file.size,
+            allocated: file.allocated,
+            linked: file.linked,
             files: 1,
             modified: file.modified,
             is_dir: false,
@@ -208,6 +228,7 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
         let child = flatten(dir, index, nodes, totals);
         let node = &nodes[child as usize];
         size += node.size;
+        allocated += node.allocated;
         files += node.files;
         if let Some(child_categories) = &node.by_category {
             for (sum, bytes) in by_category.iter_mut().zip(child_categories.iter()) {
@@ -220,6 +241,7 @@ fn flatten(raw: RawDir, parent: u32, nodes: &mut Vec<Node>, totals: &mut Totals)
     children.sort_by_key(|&child| Reverse(nodes[child as usize].size));
     let node = &mut nodes[index as usize];
     node.size = size;
+    node.allocated = allocated;
     node.files = files;
     node.category = dominant(&by_category);
     node.children = children;
@@ -261,7 +283,8 @@ fn sorted_extensions(extensions: &HashMap<Box<str>, (u64, u64)>) -> Vec<Extensio
 /// Returns `None` when the scan was cancelled.
 pub fn scan(root: &Path, progress: &Progress) -> Option<Scan> {
     let started = Instant::now();
-    let raw = walk(root, root.to_string_lossy().into(), progress);
+    let modified = fs::metadata(root).and_then(|meta| meta.modified()).ok();
+    let raw = walk(root, root.to_string_lossy().into(), modified, progress);
     if progress.cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -315,6 +338,8 @@ pub fn scan_any(path: &Path, progress: &Progress) -> Option<Scan> {
             name: name.into(),
             parent: NO_PARENT,
             size: meta.len(),
+            allocated: listing::allocated(path).unwrap_or(meta.len()),
+            linked: false,
             files: 1,
             modified: meta.modified().ok(),
             is_dir: false,
@@ -471,7 +496,10 @@ impl Scan {
                 dir.files.push(RawFile {
                     name: info.name.clone(),
                     size: info.size,
+                    allocated: info.allocated,
                     modified: info.modified,
+                    id: 0,
+                    linked: info.linked,
                 });
             }
         }
@@ -487,6 +515,7 @@ impl Scan {
         };
         let offset = self.nodes.len() as u32;
         let size = other.total();
+        let allocated = other.node(ROOT).allocated;
         let files = other.node(ROOT).files;
         let mut by_category = [0u64; CATEGORY_COUNT];
         match &other.node(ROOT).by_category {
@@ -536,6 +565,7 @@ impl Scan {
         while let Some(ancestor) = current {
             let node = &mut self.nodes[ancestor as usize];
             node.size += size;
+            node.allocated += allocated;
             node.files += files;
             if let Some(categories) = &mut node.by_category {
                 for (sum, bytes) in categories.iter_mut().zip(by_category) {
@@ -556,6 +586,7 @@ impl Scan {
             return;
         };
         let size = self.node(index).size;
+        let allocated = self.node(index).allocated;
         let files = self.node(index).files;
         let mut by_category = [0u64; CATEGORY_COUNT];
         match &self.node(index).by_category {
@@ -603,6 +634,7 @@ impl Scan {
         while let Some(ancestor) = current {
             let node = &mut self.nodes[ancestor as usize];
             node.size = node.size.saturating_sub(size);
+            node.allocated = node.allocated.saturating_sub(allocated);
             node.files = node.files.saturating_sub(files);
             if let Some(categories) = &mut node.by_category {
                 for (sum, bytes) in categories.iter_mut().zip(by_category) {
@@ -803,6 +835,60 @@ mod tests {
         let clip = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
         assert_eq!(scan.path_of(clip), dir.join("media/clips/holiday.mp4"));
         assert_eq!(scan.node(scan.find(&dir.join("media")).unwrap()).size, 5700);
+    }
+
+    #[test]
+    fn a_hard_link_is_counted_once() {
+        let dir = fixture("links");
+        if fs::hard_link(
+            dir.join("media/clips/holiday.mp4"),
+            dir.join("src/same-film.mp4"),
+        )
+        .is_err()
+        {
+            fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(scan.total(), 6040);
+        assert_eq!(scan.node(ROOT).files, 5);
+        let first = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
+        let second = scan.find(&dir.join("src/same-film.mp4")).unwrap();
+        assert!(!scan.node(first).linked);
+        assert_eq!(scan.node(first).size, 5000);
+        assert!(scan.node(second).linked);
+        assert_eq!(scan.node(second).size, 0);
+        assert_eq!(scan.node(second).allocated, 0);
+        let src = scan.find(&dir.join("src")).unwrap();
+        assert_eq!(scan.node(src).size, 300);
+
+        // Narrowing the scan does not bring the second name's bytes back.
+        let films = scan.filtered(&Query::parse(".mp4"), SystemTime::now());
+        assert_eq!(films.total(), 5000);
+        assert_eq!(films.node(ROOT).files, 2);
+    }
+
+    #[test]
+    fn space_on_disk_adds_up() {
+        let dir = fixture("allocated");
+        let mut scan = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let film = scan.find(&dir.join("media/clips/holiday.mp4")).unwrap();
+        let on_disk = scan.node(film).allocated;
+        assert!(on_disk >= 5000);
+        let whole = scan.node(ROOT).allocated;
+        let sum: u64 = scan
+            .largest
+            .iter()
+            .map(|&file| scan.node(file).allocated)
+            .sum();
+        assert_eq!(whole, sum);
+
+        scan.remove(scan.find(&dir.join("media/clips")).unwrap());
+        assert_eq!(scan.node(ROOT).allocated, whole - on_disk);
     }
 
     #[test]

@@ -28,7 +28,7 @@ impl Render for Estiba {
         self.sync_cleanup(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
-            Mode::Disk => self.render_disk(narrow, short, cx).into_any_element(),
+            Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
             Mode::Deletion => self.render_deletion(cx).into_any_element(),
         };
 

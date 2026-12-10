@@ -97,7 +97,7 @@ Most changes need no new documentation. The code can be read.
 - `src/view_shell.rs`, `src/view_browse.rs`, `src/view_disk.rs`, `src/view_delete.rs`, `src/view_cleanup.rs`: drawing. The shell is the title bar, toolbar, rail, status bar and dialogs.
 - `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter.
 - `src/cleanup.rs`: the state of clearing out beyond the marks: the look for warnings before something is deleted, the pages of the deletion list, and the suggestions with their cursor. `src/caution.rs`: what makes a warning, without GPUI: the places that belong to Windows, and the files a program has open. `src/suggest.rs`: what a scan suggests clearing and why, also without GPUI.
-- `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
+- `src/scan.rs`: the parallel scan and its tree. `src/listing.rs`: one folder read with sizes on disk and file numbers. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
 - `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
 - `src/settings.rs`: what is kept between runs.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
