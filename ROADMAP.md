@@ -10,7 +10,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Editable path with a breadcrumb
 - [x] Drives and bookmarks
 - [x] Back and forward history
-- [ ] Second pane
+- [x] Second pane
 - [x] Sort by name, size, date or type
 - [ ] Details view with date, type and size columns; thumbnail grid for photo folders
 - [ ] Folders refresh by themselves when their contents change
