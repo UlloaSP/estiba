@@ -275,6 +275,31 @@ impl Estiba {
         self.rebuild_mark_index();
     }
 
+    /// Puts a newer measurement of the same place on show, and leaves the
+    /// tree, the cursor, the zoom and the lists where they were.
+    pub fn replace_scan(&mut self, scan: Scan) {
+        let narrowed = self.disk.filtered.is_some();
+        let places = if narrowed { None } else { self.places() };
+        let hover = self
+            .hover_node
+            .zip(self.scan.as_ref())
+            .filter(|&(node, old)| old.is_attached(node))
+            .map(|(node, old)| old.path_of(node));
+        let lists = (self.disk.types_cursor, self.disk.files_cursor);
+        if self.disk.scan_stamp == self.scan.as_ref().map(|old| old.finished) {
+            self.disk.scan_stamp = Some(scan.finished);
+        }
+        self.scan = Some(Arc::new(scan));
+        self.scan_generation += 1;
+        if narrowed {
+            // `sync_disk` narrows the new one, and the views move over then.
+            return;
+        }
+        self.restore_places(places);
+        (self.disk.types_cursor, self.disk.files_cursor) = lists;
+        self.hover_node = hover.and_then(|path| self.scan.as_ref()?.find(&path));
+    }
+
     /// Narrows the scan to `filter`, or shows all of it again when the text
     /// is empty.
     pub fn set_scan_filter(&mut self, filter: String, cx: &mut Context<Self>) {
@@ -562,8 +587,20 @@ impl Estiba {
         }
     }
 
+    /// True, with a word to the user, while the scan on show is not whole.
+    fn wait_for_scan(&mut self) -> bool {
+        let live = self.scan_is_live();
+        if live {
+            self.notice = Some("The scan is still running. Save it when it is done.".into());
+        }
+        live
+    }
+
     /// Asks where, then writes what disk usage shows as a table.
     pub fn export_scan(&mut self, cx: &mut Context<Self>) {
+        if self.wait_for_scan() {
+            return;
+        }
         let Some(scan) = self.shown_scan() else {
             return;
         };
@@ -592,6 +629,9 @@ impl Estiba {
 
     /// Asks where, then writes the treemap as it is on screen as a picture.
     pub fn save_map_picture(&mut self, cx: &mut Context<Self>) {
+        if self.wait_for_scan() {
+            return;
+        }
         let Some(scan) = self.shown_scan() else {
             return;
         };

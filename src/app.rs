@@ -468,6 +468,18 @@ pub struct Scanning {
     pub progress: Arc<Progress>,
     /// Bytes in use on the volume, when the scan covers a whole drive.
     pub expected: Option<u64>,
+    /// What was on show before this scan's first results took its place. It
+    /// comes back when the scan is stopped.
+    pub before: Option<Shown>,
+    /// What was deleted while the scan ran. The walk may have counted it
+    /// already.
+    gone: Vec<PathBuf>,
+}
+
+pub struct Shown {
+    scan: Option<Arc<Scan>>,
+    free: u64,
+    opened_from: Option<PathBuf>,
 }
 
 pub enum UpdateState {
@@ -703,7 +715,7 @@ impl Estiba {
     fn reload_pane(&mut self, select: Option<PathBuf>) {
         let show_hidden = self.show_hidden;
         let order = (self.sort, self.sort_descending);
-        let scan = self.scan.clone();
+        let scan = self.settled_scan();
         let tab = &mut self.tabs[self.active];
         let wanted = select
             .or_else(|| tab.current().map(|entry| entry.path.clone()))
@@ -788,7 +800,7 @@ impl Estiba {
     }
 
     fn refresh_sizes(&mut self) {
-        let scan = self.scan.clone();
+        let scan = self.settled_scan();
         Self::each_pane(&mut self.tabs, |tab| {
             Self::fill_sizes(tab, scan.as_deref());
         });
@@ -1355,7 +1367,7 @@ impl Estiba {
                 .retain(|mark| !mark.path.starts_with(&entry.path));
 
             let scanned = self
-                .scan
+                .settled_scan()
                 .as_ref()
                 .and_then(|scan| scan.find(&entry.path).map(|node| scan.node(node)))
                 .map(|node| (node.size, node.files));
@@ -1506,6 +1518,7 @@ impl Estiba {
             }
             self.scan_generation += 1;
         }
+        self.tell_running_scan(gone, &[]);
         let gone_paths: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
         if self.scan.is_none() {
             freed += self
@@ -1646,6 +1659,7 @@ impl Estiba {
                 self.scan_generation += 1;
             }
         }
+        self.tell_running_scan(&change.gone, &change.appeared);
         self.after_files_changed(change.select);
 
         if measure.is_empty() {
@@ -2135,9 +2149,7 @@ impl Estiba {
     // ---- Disk usage --------------------------------------------------------
 
     pub fn start_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if let Some(running) = &self.scanning {
-            running.progress.cancel.store(true, Ordering::Relaxed);
-        }
+        self.stop_scan();
         let progress = Arc::new(Progress::default());
         let is_drive_root = root.parent().is_none();
         let expected = files::disk_space(&root)
@@ -2147,6 +2159,8 @@ impl Estiba {
             root: root.clone(),
             progress: progress.clone(),
             expected,
+            before: None,
+            gone: Vec::new(),
         });
         self.mode = Mode::Disk;
         self.notice = None;
@@ -2160,9 +2174,41 @@ impl Estiba {
                 let running = this
                     .update(cx, |this, cx| {
                         cx.notify();
-                        this.scanning
-                            .as_ref()
-                            .is_some_and(|scanning| Arc::ptr_eq(&scanning.progress, &ticker))
+                        this.is_running(&ticker)
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // What the scan has found so far goes on show while it runs. Putting
+        // it together takes longer the more there is, so the looks are spaced
+        // by what the last one cost.
+        let watched = progress.clone();
+        let place = root.clone();
+        cx.spawn(async move |this, cx| {
+            let mut pause = Duration::from_millis(400);
+            loop {
+                cx.background_executor().timer(pause).await;
+                let (worker, target) = (watched.clone(), place.clone());
+                let began = Instant::now();
+                let partial = cx
+                    .background_spawn(async move { scan::so_far(&target, &worker) })
+                    .await;
+                pause = (began.elapsed() * 4).max(Duration::from_secs(1));
+                let running = this
+                    .update(cx, |this, cx| {
+                        if !this.is_running(&watched) {
+                            return false;
+                        }
+                        if let Some(partial) = partial {
+                            this.show_partial(partial);
+                            cx.notify();
+                        }
+                        true
                     })
                     .unwrap_or(false);
                 if !running {
@@ -2179,20 +2225,28 @@ impl Estiba {
                 .background_spawn(async move { scan::scan(&target, &worker) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let current = this
-                    .scanning
-                    .as_ref()
-                    .is_some_and(|scanning| Arc::ptr_eq(&scanning.progress, &progress));
-                if !current {
+                if !this.is_running(&progress) {
                     return;
                 }
-                this.scanning = None;
-                if let Some(scan) = result {
-                    let free = if is_drive_root {
-                        files::disk_space(&root).map_or(0, |(free, _)| free)
-                    } else {
-                        0
-                    };
+                let Some(mut scan) = result else {
+                    this.stop_scan();
+                    cx.notify();
+                    return;
+                };
+                let Some(scanning) = this.scanning.take() else {
+                    return;
+                };
+                let free = if is_drive_root {
+                    files::disk_space(&root).map_or(0, |(free, _)| free)
+                } else {
+                    0
+                };
+                forget(&mut scan, &scanning.gone);
+                if scanning.before.is_some() {
+                    this.scan_free = free;
+                    this.replace_scan(scan);
+                    this.refresh_sizes();
+                } else {
                     this.adopt_scan(scan, free, None);
                 }
                 cx.notify();
@@ -2201,12 +2255,81 @@ impl Estiba {
         .detach();
     }
 
+    fn is_running(&self, progress: &Arc<Progress>) -> bool {
+        self.scanning
+            .as_ref()
+            .is_some_and(|scanning| Arc::ptr_eq(&scanning.progress, progress))
+    }
+
+    /// True while disk usage shows what a running scan has found so far.
+    pub fn scan_is_live(&self) -> bool {
+        matches!(&self.scanning, Some(scanning) if scanning.before.is_some())
+    }
+
+    /// The scan whose numbers are final: not the one that is still running.
+    fn settled_scan(&self) -> Option<Arc<Scan>> {
+        match &self.scanning {
+            Some(Scanning {
+                before: Some(before),
+                ..
+            }) => before.scan.clone(),
+            _ => self.scan.clone(),
+        }
+    }
+
+    fn show_partial(&mut self, mut partial: Scan) {
+        let Some(scanning) = &mut self.scanning else {
+            return;
+        };
+        forget(&mut partial, &scanning.gone);
+        if scanning.before.is_some() {
+            self.replace_scan(partial);
+            return;
+        }
+        scanning.before = Some(Shown {
+            scan: self.scan.take(),
+            free: self.scan_free,
+            opened_from: self.disk.opened_from.take(),
+        });
+        self.adopt_scan(partial, 0, None);
+    }
+
+    /// Has a running scan leave out what was deleted meanwhile, and takes it
+    /// out of the scan that waits behind the running one.
+    fn tell_running_scan(&mut self, gone: &[PathBuf], appeared: &[PathBuf]) {
+        let Some(scanning) = &mut self.scanning else {
+            return;
+        };
+        scanning.gone.retain(|path| !appeared.contains(path));
+        scanning.gone.extend(
+            gone.iter()
+                .filter(|path| path.starts_with(&scanning.root))
+                .cloned(),
+        );
+        if let Some(Shown {
+            scan: Some(scan), ..
+        }) = &mut scanning.before
+        {
+            forget(Arc::make_mut(scan), gone);
+        }
+    }
+
     /// Makes `scan` the one every view shows. `opened_from` is the file it
     /// was read from, when it was not measured just now.
     pub fn adopt_scan(&mut self, scan: Scan, free: u64, opened_from: Option<PathBuf>) {
+        self.show_scan(Some(Arc::new(scan)), free, opened_from);
+    }
+
+    /// Leaves disk usage with nothing measured, ready to choose what to scan.
+    pub fn close_scan(&mut self) {
+        self.show_scan(None, 0, None);
+    }
+
+    fn show_scan(&mut self, scan: Option<Arc<Scan>>, free: u64, opened_from: Option<PathBuf>) {
         self.scan_free = free;
-        self.scan = Some(Arc::new(scan));
+        self.scan = scan;
         self.disk.opened_from = opened_from;
+        self.disk.filtered = None;
         self.scan_generation += 1;
         self.expanded = HashSet::from([scan::ROOT]);
         self.disk_cursor = 0;
@@ -2216,9 +2339,14 @@ impl Estiba {
         self.refresh_sizes();
     }
 
+    /// Stops a running scan and puts back what was on show before it.
     pub fn stop_scan(&mut self) {
-        if let Some(scanning) = self.scanning.take() {
-            scanning.progress.cancel.store(true, Ordering::Relaxed);
+        let Some(scanning) = self.scanning.take() else {
+            return;
+        };
+        scanning.progress.cancel.store(true, Ordering::Relaxed);
+        if let Some(before) = scanning.before {
+            self.show_scan(before.scan, before.free, before.opened_from);
         }
     }
 
@@ -2927,7 +3055,9 @@ impl Estiba {
     }
 
     fn disk_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
-        if key == "escape" && self.scanning.is_some() {
+        // With results on show, Escape first backs out of the filter, the
+        // zoom and the lists, as it does once the scan is done.
+        if key == "escape" && self.scanning.is_some() && !self.scan_is_live() {
             self.stop_scan();
             return;
         }
@@ -2935,6 +3065,7 @@ impl Estiba {
             return;
         }
         match key {
+            "escape" => self.stop_scan(),
             "down" | "j" => self.set_disk_cursor(self.disk_cursor + 1),
             "up" | "k" => self.set_disk_cursor(self.disk_cursor.saturating_sub(1)),
             "pagedown" => self.set_disk_cursor(self.disk_cursor + 20),
@@ -2957,7 +3088,13 @@ impl Estiba {
             }
             "delete" => {
                 if let Some(entry) = self.disk_node().and_then(|node| self.node_entry(node)) {
-                    if shift {
+                    if entry.is_dir && self.scan_is_live() {
+                        self.notice = Some(
+                            "This folder is still being measured. Delete it when the scan is \
+                             done, or mark it with M."
+                                .into(),
+                        );
+                    } else if shift {
                         self.ask_permanent_delete(vec![entry.path], entry.size);
                     } else {
                         self.delete(vec![entry.path], false, cx);
@@ -3360,6 +3497,15 @@ fn undo_step(step: Undo) -> (Change, String) {
                 },
                 notice,
             )
+        }
+    }
+}
+
+/// Takes out of `scan` what is no longer on the disk.
+fn forget(scan: &mut Scan, gone: &[PathBuf]) {
+    for path in gone {
+        if let Some(node) = scan.find(path) {
+            scan.remove(node);
         }
     }
 }

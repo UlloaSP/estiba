@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     io::{self, BufRead, Write},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -123,9 +124,9 @@ impl Folder {
 
     fn into_raw(self, name: Box<str>) -> RawDir {
         RawDir {
-            name,
+            name: name.into(),
             modified: self.modified,
-            files: self.files,
+            files: Arc::new(self.files),
             dirs: self
                 .folders
                 .into_iter()

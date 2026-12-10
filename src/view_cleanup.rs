@@ -371,7 +371,7 @@ impl Estiba {
 
     fn render_no_suggestions(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, detail): (&str, String) = match &self.scan {
-            None if self.scanning.is_some() => (
+            _ if self.scanning.is_some() => (
                 "Scanning",
                 "Suggestions show here when the scan ends.".to_string(),
             ),

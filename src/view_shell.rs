@@ -666,6 +666,14 @@ impl Estiba {
                 ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
             ],
+            Mode::Disk if self.scanning.is_some() => &[
+                ("Esc", "Stop the scan"),
+                ("M", "Mark for deletion"),
+                ("Z", "Zoom the map"),
+                ("/", "Filter"),
+                ("Tab", "Next list"),
+                ("Enter", "Show in browse"),
+            ],
             Mode::Disk => &[
                 ("M", "Mark for deletion"),
                 ("Z", "Zoom the map"),

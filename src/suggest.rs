@@ -8,6 +8,7 @@ use std::{
     fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -94,7 +95,7 @@ pub struct Suggestion {
     /// Its node in the scan it was found in.
     pub node: u32,
     pub path: PathBuf,
-    pub name: Box<str>,
+    pub name: Arc<str>,
     pub is_dir: bool,
     pub size: u64,
     pub files: u64,
