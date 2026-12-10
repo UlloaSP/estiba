@@ -83,7 +83,7 @@ And what it does not:
 
 - [ ] Live updates from the change journal, so a scan never goes stale
 - [ ] Compare two scans to see what grew
-- [ ] Duplicate finder
+- [x] Duplicate finder
 
 ## Clearing out
 

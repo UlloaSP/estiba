@@ -7,6 +7,7 @@ mod caution;
 mod cleanup;
 mod deleted;
 mod disk;
+mod duplicates;
 mod export;
 mod files;
 mod held;

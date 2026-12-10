@@ -31,7 +31,8 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
-- **What Windows is holding.** A third page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
+- **Duplicates.** The next page finds the files of a scan that have the same content. It compares sizes first, which the scan already knows, and reads only the files that share one. Each group says how much its extra copies take, and the groups that give back most come first. `M` adds a copy to the list and `A` adds all but one. One copy of a group always stays. Files under 64 KB are left out, and two names of one file (a hard link) are not two copies.
+- **What Windows is holding.** Another page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
@@ -94,7 +95,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `/`                          | Filter the folder, or the scan       |
 | `Tab` `Shift+Tab`            | Next list or page, previous          |
 | `Z` `Shift+Z`                | Zoom the map into the folder, out    |
-| `A`                          | File types or ages; add a group      |
+| `A`                          | File types or ages; add a group, or every copy but one |
 | `Ctrl+S` `Ctrl+Shift+S`      | Export the scan, save the map        |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
 | `Ctrl+L`                     | Type a path                          |
@@ -102,8 +103,8 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
 | `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
 | `Alt+←` `Alt+→`              | Back, forward                        |
-| `F5`                         | Refresh, or rescan in disk usage     |
-| `Esc`                        | Back out, or stop a running scan     |
+| `F5`                         | Refresh, rescan in disk usage, or look for duplicates again |
+| `Esc`                        | Back out, or stop a running scan or search |
 | `Ctrl+,`                     | Version and updates                  |
 
 ## "Why another file explorer?"

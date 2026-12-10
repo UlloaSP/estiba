@@ -22,6 +22,7 @@ impl Estiba {
         let body = match self.cleanup.page {
             Page::Marked => self.render_marked(cx).into_any_element(),
             Page::Suggestions => self.render_suggestions(cx).into_any_element(),
+            Page::Duplicates => self.render_dupes(cx),
             Page::Windows => self.render_held(cx).into_any_element(),
             Page::Log => self.render_log(cx).into_any_element(),
         };
