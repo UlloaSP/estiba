@@ -18,6 +18,7 @@ mod scan;
 mod settings;
 mod syntax;
 mod theme;
+mod thumb;
 mod treemap;
 mod ui;
 mod update;

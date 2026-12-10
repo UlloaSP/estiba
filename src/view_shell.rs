@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
-    files::{self, format_size},
+    files::{self, Layout, format_size},
     ops,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
@@ -27,6 +27,7 @@ impl Render for Estiba {
         self.sync_disk(cx);
         self.sync_cleanup(cx);
         self.sync_pdf(cx);
+        self.fit_panes(width);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
@@ -659,12 +660,22 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if tab.layout == Layout::Grid => &[
+                ("Enter", "Open"),
+                ("Backspace", "Up a folder"),
+                ("V", "Layout"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse => &[
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
                 ("F3", "Second pane"),
+                ("V", "Layout"),
                 ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
             ],

@@ -12,7 +12,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Back and forward history
 - [x] Second pane
 - [x] Sort by name, size, date or type
-- [ ] Details view with date, type and size columns; thumbnail grid for photo folders
+- [x] Details view with date, type and size columns; thumbnail grid for photo folders
 - [ ] Folders refresh by themselves when their contents change
 - [ ] Select a range with `Shift`, toggle with `Ctrl`, drag a box, select all, invert
 - [x] Copy, move, rename, new folder, with undo

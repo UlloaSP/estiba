@@ -1,18 +1,19 @@
-//! Browse mode: parent column, current column, preview.
+//! Browse mode: the folder as a list beside its parent, as a list with
+//! columns, or as thumbnails, and the preview.
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
     HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, canvas, div, fill, img,
-    point, prelude::FluentBuilder, px, relative, size, uniform_list,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, RenderImage, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, canvas, div,
+    fill, img, point, prelude::FluentBuilder, px, relative, size, uniform_list,
 };
 
 use crate::{
     app::{Estiba, Input, InputKind, Media, Preview, Slider},
-    files::{self, Entry, SortKey, format_duration, format_size, format_time},
+    files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     syntax,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon, icon_button},
@@ -40,6 +41,9 @@ struct RowData<'a> {
     /// Shown in place of the meter and the size: the date, when that is the
     /// order.
     detail: Option<String>,
+    /// The details layout: whether the date and the type have a column,
+    /// each where the pane has room for it.
+    details: Option<(bool, bool)>,
     /// The name is being edited.
     rename: Option<&'a Input>,
 }
@@ -55,6 +59,7 @@ impl<'a> RowData<'a> {
             marked: false,
             cut: false,
             detail: None,
+            details: None,
             rename: None,
         }
     }
@@ -78,6 +83,7 @@ fn entry_row(data: RowData) -> gpui::Div {
         marked,
         cut,
         detail,
+        details,
         rename,
     } = data;
     let on_bone = state == RowState::Cursor;
@@ -160,6 +166,29 @@ fn entry_row(data: RowData) -> gpui::Div {
                     .child(detail),
             )
         })
+        .when_some(details.filter(|_| rename.is_none()), |row, (date, kind)| {
+            // Each starts under the name of its order in the head, which is
+            // a button with room around its label.
+            let cell = |width: f32, text: String| {
+                clipped(text)
+                    .w(px(width))
+                    .pl(px(12.))
+                    .flex_none()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(c(size_color))
+            };
+            row.when(date, |row| {
+                row.child(cell(DETAIL_DATE_W, format_time(entry.modified)))
+            })
+            .when(kind, |row| {
+                row.child(cell(DETAIL_TYPE_W, files::kind(entry)))
+            })
+            // A folder nobody has measured keeps the columns in line.
+            .when(size.is_none() && !by_date, |row| {
+                row.child(div().w(px(DETAIL_SIZE_W)).flex_none())
+            })
+        })
         .when(size.is_some() && rename.is_none() && !by_date, |row| {
             row.child(share_meter(size, total, fill, on_bone)).child(
                 div()
@@ -171,6 +200,114 @@ fn entry_row(data: RowData) -> gpui::Div {
                     .line_height(px(16.))
                     .text_color(c(size_color))
                     .child(size.map(format_size).unwrap_or_default()),
+            )
+        })
+}
+
+struct TileData<'a> {
+    entry: &'a Entry,
+    picture: Option<Arc<RenderImage>>,
+    state: RowState,
+    selected: bool,
+    marked: bool,
+    cut: bool,
+    rename: Option<&'a Input>,
+}
+
+/// An entry of the thumbnail layout: its picture, or its icon when Windows
+/// has no picture of it, over its name.
+fn entry_tile(data: TileData) -> gpui::Div {
+    let TileData {
+        entry,
+        picture,
+        state,
+        selected,
+        marked,
+        cut,
+        rename,
+    } = data;
+    let on_bone = state == RowState::Cursor;
+    let name_color = match (on_bone, entry.hidden) {
+        (true, _) => ON_BONE,
+        (false, true) => TEXT_2,
+        (false, false) => TEXT,
+    };
+    let icon_color = match (on_bone, entry.is_dir) {
+        (true, _) => ON_BONE,
+        (false, true) => TEXT_2,
+        (false, false) => entry.category.color(),
+    };
+
+    div()
+        .h(px(GRID_ROW_H - 4.))
+        .mx(px(2.))
+        .p(px(5.))
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .map(|tile| match (state, selected) {
+            (RowState::Cursor, true) => tile.bg(c(BONE)).border_2().border_color(c(SELECT_2)),
+            (RowState::Cursor, false) => tile.bg(c(BONE)),
+            (_, true) => tile.bg(c(SELECT)),
+            (RowState::Trail, false) => tile.bg(c(TRAIL)),
+            (RowState::Rest, false) => tile.hover(|style| style.bg(c(HOVER))),
+        })
+        .child(
+            div()
+                .w_full()
+                .h(px(GRID_THUMB_H))
+                .flex_none()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(cut, |picture| picture.opacity(0.45))
+                .child(match picture {
+                    Some(picture) => whole(img(picture)).into_any_element(),
+                    None => icon(entry_icon(entry, false), 40., icon_color).into_any_element(),
+                }),
+        )
+        .child(match rename {
+            Some(input) => div()
+                .w_full()
+                .h(px(18.))
+                .px(px(3.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded(px(3.))
+                .bg(c(HOLD))
+                .border_1()
+                .border_color(c(BONE))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c(TEXT))
+                .child(editing(&input.text, input.caret, input.selection())),
+            None => clipped(entry.name.clone())
+                .w_full()
+                .h(px(18.))
+                .flex_none()
+                .text_center()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(c(name_color))
+                .when(cut, |name| name.opacity(0.45)),
+        })
+        .when(marked, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(px(4.))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .child(icon("icons/trash-2.svg", 12., DANGER)),
             )
         })
 }
@@ -262,10 +399,10 @@ impl Estiba {
                 .child(div().flex_1().min_h_0().py(px(4.)).child(list))
         };
 
-        let sorts = SortKey::ALL.into_iter().enumerate().map(|(index, key)| {
+        let sort_label = |key: SortKey, cx: &mut Context<Self>| {
             let on = key == self.sort;
             div()
-                .id(("sort", index))
+                .id(("sort", key as usize))
                 .h(px(20.))
                 .px(px(6.))
                 .flex()
@@ -292,7 +429,7 @@ impl Estiba {
                         TEXT_2,
                     ))
                 })
-        });
+        };
         let head_button = |id: &'static str, glyph: &'static str| {
             div()
                 .id(id)
@@ -323,12 +460,15 @@ impl Estiba {
                 cx.notify();
             }))
         };
-        let own_side = !tab.other_on_left;
-        // The head of the pane with the keys: the orders, a new folder, and
-        // the second pane, to open or to close.
-        let own_head = head()
-            .children(sorts)
-            .child(div().flex_1())
+        let own_side = !(split && tab.other_on_left);
+        let (parent_width, left_width, right_width) = self.browse_widths();
+        // What the pane with the keys can do: a new folder, the next layout,
+        // and the second pane, to open or to close.
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
             .child(
                 head_button("new-folder", "icons/folder-plus.svg").on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
@@ -337,16 +477,52 @@ impl Estiba {
                     },
                 )),
             )
+            .child(
+                head_button(
+                    "layout",
+                    match tab.layout {
+                        Layout::Columns => "icons/columns-3.svg",
+                        Layout::Details => "icons/list.svg",
+                        Layout::Grid => "icons/layout-grid.svg",
+                    },
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.set_layout(this.tab().layout.next(), cx);
+                    cx.notify();
+                })),
+            )
             .child(if split {
                 close(own_side, cx)
             } else {
-                head_button("second-pane", "icons/columns-2.svg").on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+                head_button("second-pane", "icons/square-split-horizontal.svg").on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.toggle_second_pane();
                         cx.notify();
-                    },
-                ))
+                    }),
+                )
             });
+        let own_width = if own_side { left_width } else { right_width };
+        // With room for every column, each order stands over its own.
+        let own_head = if tab.layout == Layout::Details && own_width >= DETAIL_TYPE_FROM {
+            let over = |width: f32| div().w(px(width)).flex().flex_none();
+            head()
+                .gap(px(8.))
+                .child(sort_label(SortKey::Name, cx))
+                .child(div().flex_1())
+                .child(buttons)
+                .child(over(DETAIL_DATE_W).child(sort_label(SortKey::Date, cx)))
+                .child(over(DETAIL_TYPE_W).child(sort_label(SortKey::Type, cx)))
+                .child(
+                    over(DETAIL_SIZE_W)
+                        .justify_end()
+                        .child(sort_label(SortKey::Size, cx)),
+                )
+        } else {
+            head()
+                .children(SortKey::ALL.map(|key| sort_label(key, cx)))
+                .child(div().flex_1())
+                .child(buttons)
+        };
         let pane = |left: bool, head: gpui::Div, cx: &mut Context<Self>| {
             column(head, self.pane_list(left, cx))
                 .id(if left { "pane-left" } else { "pane-right" })
@@ -366,16 +542,21 @@ impl Estiba {
                         cx.notify();
                     }),
                 )
+                .w(px(if left { left_width } else { right_width }))
                 .flex_none()
         };
         let preview = div()
             .flex_1()
-            .min_w(px(280.))
+            .min_w(px(PREVIEW_MIN_W))
             .h_full()
             .overflow_hidden()
             .child(self.render_preview(cx));
 
         let Some(other) = &tab.other else {
+            let list = pane(true, own_head, cx);
+            if tab.layout != Layout::Columns {
+                return div().size_full().flex().child(list).child(preview);
+            }
             let parent_name = tab
                 .dir
                 .parent()
@@ -389,14 +570,10 @@ impl Estiba {
                 .flex()
                 .child(
                     column(head().child(clipped(parent_name).px(px(6.))), parent)
-                        .w(relative(PARENT_SHARE))
-                        .min_w(px(PARENT_MIN_W)),
+                        .w(px(parent_width))
+                        .flex_none(),
                 )
-                .child(
-                    pane(true, own_head, cx)
-                        .w(relative(0.36))
-                        .min_w(px(PANE_MIN_W)),
-                )
+                .child(list)
                 .child(preview);
         };
 
@@ -416,23 +593,49 @@ impl Estiba {
         div()
             .size_full()
             .flex()
-            .child(
-                pane(true, left_head, cx)
-                    .w(relative(PANE_SHARE))
-                    .min_w(px(PANE_MIN_W)),
-            )
-            .child(
-                pane(false, right_head, cx)
-                    .w(relative(PANE_SHARE))
-                    .min_w(px(PANE_MIN_W)),
-            )
+            .child(pane(true, left_head, cx))
+            .child(pane(false, right_head, cx))
             .child(preview)
+    }
+
+    /// What an entry of a pane answers to, as a row or as a thumbnail: a
+    /// click puts the cursor on it, a second one opens it, and the right
+    /// button opens its menu.
+    fn entry_target(
+        left: bool,
+        position: usize,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        div()
+            .id((if left { "entry-left" } else { "entry-right" }, position))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.input = None;
+                this.focus_pane(left);
+                this.set_cursor(position);
+                if event.click_count() >= 2 {
+                    this.open_current(cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.focus_pane(left);
+                    this.set_cursor(position);
+                    if !this.tab().selected.contains(&path) {
+                        this.tab_mut().selected.clear();
+                    }
+                    this.open_menu(f32::from(event.position.x), f32::from(event.position.y));
+                    cx.notify();
+                }),
+            )
     }
 
     /// The list of a pane. With one pane, `left` makes no difference.
     fn pane_list(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
         let (tab, _) = self.pane(left);
-        let typing = self.input.is_some();
         if let Some(error) = &tab.error {
             return message(error.clone()).into_any_element();
         }
@@ -444,6 +647,13 @@ impl Estiba {
             })
             .into_any_element();
         }
+        if tab.layout == Layout::Grid {
+            return self.pane_grid(left, cx);
+        }
+        let width = self.pane_width(left);
+        let details = (tab.layout == Layout::Details)
+            .then_some((width >= DETAIL_DATE_FROM, width >= DETAIL_TYPE_FROM));
+        let dated = details.is_some_and(|(date, _)| date);
         uniform_list(
             if left {
                 "pane-list-left"
@@ -453,6 +663,7 @@ impl Estiba {
             tab.view.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let (tab, with_keys) = this.pane(left);
+                let typing = this.input.is_some();
                 let entries = tab.entries.clone();
                 let renaming = this
                     .input
@@ -464,35 +675,8 @@ impl Estiba {
                     .map(|position| {
                         let index = tab.view[position];
                         let entry = &entries[index];
-                        let path = entry.path.clone();
-                        div()
-                            .id((if left { "row-left" } else { "row-right" }, position))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                this.input = None;
-                                this.focus_pane(left);
-                                this.set_cursor(position);
-                                if event.click_count() >= 2 {
-                                    this.open_current(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_pane(left);
-                                    this.set_cursor(position);
-                                    if !this.tab().selected.contains(&path) {
-                                        this.tab_mut().selected.clear();
-                                    }
-                                    this.open_menu(
-                                        f32::from(event.position.x),
-                                        f32::from(event.position.y),
-                                    );
-                                    cx.notify();
-                                }),
-                            )
-                            .child(entry_row(RowData {
+                        Self::entry_target(left, position, entry.path.clone(), cx).child(entry_row(
+                            RowData {
                                 entry,
                                 size: tab.sizes[index],
                                 total: tab.folder_total,
@@ -506,10 +690,83 @@ impl Estiba {
                                 selected: tab.selected.contains(&entry.path),
                                 marked: this.is_marked(&entry.path),
                                 cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
-                                detail: (this.sort == SortKey::Date)
+                                detail: (this.sort == SortKey::Date && !dated)
                                     .then(|| files::format_date(entry.modified)),
+                                details,
                                 rename: renaming.filter(|_| position == tab.cursor),
-                            }))
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&tab.scroll)
+        .size_full()
+        .into_any_element()
+    }
+
+    /// A pane as thumbnails: as many to a line as fit across it.
+    fn pane_grid(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (tab, _) = self.pane(left);
+        uniform_list(
+            if left {
+                "pane-grid-left"
+            } else {
+                "pane-grid-right"
+            },
+            tab.view.len().div_ceil(tab.across),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let (tab, _) = this.pane(left);
+                let across = tab.across;
+                let entries = tab.entries.clone();
+                let last = (range.end * across).min(tab.view.len());
+                let first = (range.start * across).min(last);
+                let shown = tab.view[first..last].to_vec();
+                let pictures: Vec<_> = shown
+                    .iter()
+                    .map(|&index| this.thumbnail(&entries[index], cx))
+                    .collect();
+
+                let (tab, with_keys) = this.pane(left);
+                let typing = this.input.is_some();
+                let renaming = this
+                    .input
+                    .as_ref()
+                    .filter(|input| with_keys && input.kind == InputKind::Rename);
+                let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
+                range
+                    .map(|line| {
+                        let tiles = (line * across..(line + 1) * across).map(|position| {
+                            let Some(&index) = tab.view.get(position) else {
+                                return div().flex_1().into_any_element();
+                            };
+                            let entry = &entries[index];
+                            Self::entry_target(left, position, entry.path.clone(), cx)
+                                .flex_1()
+                                .min_w_0()
+                                .child(entry_tile(TileData {
+                                    entry,
+                                    picture: pictures[position - first].clone(),
+                                    state: if position != tab.cursor {
+                                        RowState::Rest
+                                    } else if with_keys && !typing {
+                                        RowState::Cursor
+                                    } else {
+                                        RowState::Trail
+                                    },
+                                    selected: tab.selected.contains(&entry.path),
+                                    marked: this.is_marked(&entry.path),
+                                    cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
+                                    rename: renaming.filter(|_| position == tab.cursor),
+                                }))
+                                .into_any_element()
+                        });
+                        div()
+                            .w_full()
+                            .h(px(GRID_ROW_H))
+                            .px(px(GRID_PAD))
+                            .flex()
+                            .children(tiles)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -537,17 +794,7 @@ impl Estiba {
             .child(entry.name.clone());
 
         let mut facts: Vec<(&'static str, String)> = Vec::new();
-        let kind = if entry.is_dir {
-            "Folder".to_string()
-        } else {
-            match entry.name.rsplit_once('.') {
-                Some((stem, extension)) if !stem.is_empty() => {
-                    format!("{} file", extension.to_uppercase())
-                }
-                _ => "File".to_string(),
-            }
-        };
-        facts.push(("Type", kind));
+        facts.push(("Type", files::kind(entry)));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
         if let Some(media) = media {
             let tags = &media.state.tags;
@@ -1422,7 +1669,7 @@ fn nothing_to_show(
         )
         .child(title)
         .child(div().text_color(c(TEXT_2)).child(why))
-        .child(div().w(px(320.)).child(fact_list))
+        .child(div().w_full().max_w(px(320.)).child(fact_list))
         .child(actions)
         .into_any_element()
 }

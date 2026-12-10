@@ -104,7 +104,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
 | Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
-| Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; a new-folder icon button at the right |
+| Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; at the right, three 22px icon buttons: new folder, the layout (the icon of the one in use; a press goes to the next), and the second pane |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
 | Disk-usage tree row | 24px, 14px indent per level |
 | Extension row | 24px. Files-by-size row 36px (name + folder line) |
@@ -134,7 +134,10 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
-- **Two panes**: F3, or the `columns-2` button at the right of the column header, puts a second folder list where the parent column was. Each pane takes 30% of the width (290px at least) and the preview keeps the rest, so all three fit at 960px. One pane has the keys: its cursor is the `bone` bar and its header has the orders and the new-folder button. The other shows its cursor as a `trail` row and its header names its folder (14px `folder` icon, the name in `text-3`). Each header ends in a 22px `x` that closes that pane. A press anywhere in a pane gives it the keys. The path, the filter and the preview follow the pane with the keys. The tab is named after both folders, left then right: "quay | hold".
+- **Layouts**: each pane shows its folder in one of three, and V or the layout button goes to the next. A new tab starts in the one chosen last. *Columns* (`columns-3`) is the three columns above. *Details* (`list`) and *thumbnails* (`layout-grid`) drop the parent column: the preview takes 36% of the width (280px at least) and the list has the rest.
+  - Details: a row is the browse row with two more columns before the meter and the size, in Small `text-2`: the date and time (124px) and the type, "PDF file" (96px). A pane narrower than 560px drops the type, and one narrower than 460px the date. With both columns on show the header puts each order over its column, Name at the left and Size over the sizes, with the buttons between Name and Date.
+  - Thumbnails: tiles at least 116px wide, as many to a line as fit, sharing the width evenly; a line is 120px tall. A tile is an 84px picture area over the name (Small, centred, one line, ellipsis), radius 4, with the states of a browse row. The picture is the thumbnail Windows keeps for photos and videos, fitted whole; anything else shows its category icon at 40px. A marked tile has `trash-2` 12px in `danger` on an 18px `hold` square in its top left corner. The arrows and `h j k l` move among the tiles, so only Enter opens and only Backspace goes up.
+- **Two panes**: F3, or the `square-split-horizontal` button at the right of the column header, puts a second folder list where the parent column was. Each pane takes 30% of the width (290px at least) and the preview keeps the rest, so all three fit at 960px. When either pane is in details or thumbnails, the preview takes 25% (280px at least) and the panes share the rest. One pane has the keys: its cursor is the `bone` bar and its header has the orders and the new-folder button. The other shows its cursor as a `trail` row and its header names its folder (14px `folder` icon, the name in `text-3`). Each header ends in a 22px `x` that closes that pane. A press anywhere in a pane gives it the keys. The path, the filter and the preview follow the pane with the keys. The tab is named after both folders, left then right: "quay | hold".
 - Disk usage: tree 520px (340px under 1200px wide, without the Files column; 590px from 1440px wide, with an "On disk" column after Size). A second name for a hard-linked file shows "link" in place of a size. Bottom panels are 268px tall (172px when the window is 640px tall), split 50/50.
 
 ## Disk usage and browsing
@@ -222,6 +225,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
 | Ctrl+Shift+N | New folder | — | — |
 | Ctrl+Z | Undo the last file operation | — | — |
+| V | Next layout: columns, details, thumbnails | — | — |
 | F3 | Open a second pane, or close the one without the keys | — | — |
 | Tab | Go to the other pane | Next list | — |
 | Ctrl+Shift+C, Ctrl+Shift+X | Copy, move to the other pane | — | — |
@@ -248,7 +252,7 @@ The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shif
 
 ## Icons
 
-**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-2`, `columns-3`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
 ## Light theme (tokens only)
 
