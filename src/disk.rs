@@ -751,6 +751,7 @@ fn file_name(path: &Path) -> String {
 /// extension.
 fn suggested_name(scan: &Scan) -> String {
     let place: String = match scan.root.file_name() {
+        _ if scan.covers_several() => "all-drives".into(),
         Some(name) => name.to_string_lossy().into_owned(),
         None => scan
             .root

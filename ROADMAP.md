@@ -76,7 +76,7 @@ Everything WizTree does:
 - [x] Click a file type to see only its files
 - [x] Files by age: what has not been touched in years
 - [x] Every file in one list sorted by size, not only the largest few
-- [ ] Scan several drives into one map
+- [x] Scan several drives into one map
 - [x] Treemap saved as an image
 
 And what it does not:

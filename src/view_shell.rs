@@ -678,6 +678,12 @@ impl Estiba {
                 ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
             ],
+            Mode::Disk if self.choosing_scan() => &[
+                ("Enter", "Scan the open folder"),
+                ("C", "Scan the drive with that letter"),
+                ("Ctrl+A", "Scan every drive"),
+                ("Ctrl+O", "Open a saved scan"),
+            ],
             Mode::Disk if self.scanning.is_some() => &[
                 ("Esc", "Stop the scan"),
                 ("M", "Mark for deletion"),

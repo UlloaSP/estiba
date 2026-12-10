@@ -387,7 +387,7 @@ impl Estiba {
                 "Nothing to suggest",
                 format!(
                     "The scan of {} holds no temp files, caches, old downloads, empty folders, installers of what is installed or developer leftovers.",
-                    scan.root.display()
+                    files::place_name(&scan.root)
                 ),
             ),
         };
