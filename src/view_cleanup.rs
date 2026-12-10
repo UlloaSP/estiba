@@ -1,0 +1,435 @@
+//! The pages of the deletion list mode beyond the list itself: what a scan
+//! suggests clearing.
+
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, uniform_list,
+};
+
+use crate::{
+    app::{Estiba, Mode},
+    cleanup::{Page, Row},
+    files::{self, format_clock, format_size},
+    theme::*,
+    ui::{ButtonKind, button, clipped, icon, keycap, list_item},
+};
+
+const SUGGESTION_ROW_H: f32 = 36.;
+
+impl Estiba {
+    /// The row that switches between the pages, with what each one holds.
+    pub fn render_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (suggested, suggested_size) = self.suggested_total();
+        let segments = Page::ALL.into_iter().enumerate().map(|(index, page)| {
+            let on = self.cleanup.page == page;
+            let count = match page {
+                Page::Marked if !self.marks.is_empty() => Some(self.marks.len().to_string()),
+                Page::Suggestions if suggested > 0 => Some(format_size(suggested_size)),
+                _ => None,
+            };
+            div()
+                .id(("page", index))
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(if on { TEXT } else { TEXT_2 }))
+                .when(on, |segment| segment.bg(c(RAISED)))
+                .when(!on, |segment| segment.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_page(page);
+                    cx.notify();
+                }))
+                .child(page.label())
+                .when_some(count, |segment, count| {
+                    segment.child(div().text_color(c(TEXT_2)).child(count))
+                })
+        });
+
+        let context = match (self.cleanup.page, &self.scan) {
+            (Page::Suggestions, Some(scan)) if self.cleanup.finding => {
+                format!(
+                    "Looking through the scan of {}\u{2026}",
+                    scan.root.display()
+                )
+            }
+            (Page::Suggestions, Some(scan)) => format!(
+                "From the scan of {} at {}",
+                scan.root.display(),
+                format_clock(scan.finished)
+            ),
+            _ => String::new(),
+        };
+
+        div()
+            .h(px(40.))
+            .px(px(12.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .border_b_1()
+            .border_color(c(LINE))
+            .child(
+                div()
+                    .p(px(2.))
+                    .flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .rounded(px(4.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(LINE))
+                    .children(segments),
+            )
+            .child(
+                clipped(context)
+                    .flex_1()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(c(TEXT_2)),
+            )
+    }
+
+    pub fn render_suggestions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.cleanup.rows.is_empty() {
+            return self.render_no_suggestions(cx);
+        }
+        let list = uniform_list(
+            "suggestions",
+            self.cleanup.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| match this.cleanup.rows[index] {
+                        Row::Group(group) => this.render_group_row(index, group, cx),
+                        Row::Item(group, item) => this.render_item_row(index, group, item, cx),
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.cleanup.scroll)
+        .flex_1()
+        .min_h_0();
+
+        div()
+            .size_full()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_group_row(&self, index: usize, group: usize, cx: &mut Context<Self>) -> AnyElement {
+        let info = &self.cleanup.groups[group];
+        let on_bone = index == self.cleanup.cursor;
+        let open = self.group_is_open(info);
+        let marked = self.marked_in(info);
+        let all_marked = marked == info.items.len();
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+
+        list_item(
+            div()
+                .id(("suggestion-group", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_group_open(group);
+                    cx.notify();
+                }))
+                .child(icon(
+                    if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    },
+                    12.,
+                    secondary,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(info.kind.title()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(c(secondary))
+                        .child(files::plural(info.items.len() as u64, "item", "items")),
+                )
+                .child(
+                    clipped(info.kind.about())
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 })),
+                )
+                .when(marked > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(c(if on_bone { DANGER_ON_BONE } else { DANGER }))
+                            .child(format!("{marked} on the list")),
+                    )
+                })
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format_size(info.size)),
+                )
+                .child(
+                    div()
+                        .id(("suggestion-group-add", index))
+                        .w(px(84.))
+                        .h(px(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(c(LINE_2))
+                        .bg(c(RAISED))
+                        .text_size(px(12.))
+                        .text_color(c(TEXT))
+                        .hover(|style| style.bg(c(RAISED_HOVER)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cleanup.cursor = index;
+                            this.toggle_group_marks(group, cx);
+                            cx.notify();
+                        }))
+                        .child(if all_marked { "Remove all" } else { "Add all" }),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_item_row(
+        &self,
+        index: usize,
+        group: usize,
+        item: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = &self.cleanup.groups[group].items[item];
+        let on_bone = index == self.cleanup.cursor;
+        let marked = self.is_marked(&item.path);
+        let category = Category::from_name(&item.name);
+        let text = if on_bone { ON_BONE } else { TEXT };
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+        let tertiary = if on_bone { ON_BONE_2 } else { TEXT_3 };
+        let danger = if on_bone { DANGER_ON_BONE } else { DANGER };
+        let button_hover = if on_bone { METER_TRACK_ON_BONE } else { RAISED };
+        let location = item
+            .path
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        let row_button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id((id, index))
+                .size(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .hover(move |style| style.bg(c(button_hover)))
+                .child(icon(glyph, 14., secondary))
+        };
+
+        list_item(
+            div()
+                .id(("suggestion", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(26.))
+                .pr(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_color(c(text))
+                .when(on_bone, |row| row.bg(c(BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.cleanup.cursor = index;
+                    cx.notify();
+                }))
+                .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
+                    gutter.child(icon("icons/trash-2.svg", 12., danger))
+                }))
+                .child(if item.is_dir {
+                    icon("icons/folder.svg", 16., secondary)
+                } else {
+                    icon(
+                        category.icon(),
+                        16.,
+                        if on_bone { ON_BONE } else { category.color() },
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(clipped(item.name.to_string()).line_height(px(17.)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .text_size(px(12.))
+                                .line_height(px(15.))
+                                .child(
+                                    clipped(item.why.clone())
+                                        .flex_none()
+                                        .max_w(px(420.))
+                                        .text_color(c(secondary)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
+                                        .text_color(c(tertiary))
+                                        .child(location),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .text_color(c(if marked { danger } else { secondary }))
+                        .child(format_size(item.size)),
+                )
+                .child(
+                    row_button("suggestion-show", "icons/folder-open.svg").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.show_suggestion_in_browse(index);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    row_button(
+                        "suggestion-add",
+                        if marked {
+                            "icons/x.svg"
+                        } else {
+                            "icons/plus.svg"
+                        },
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cleanup.cursor = index;
+                            this.toggle_suggestion(index, cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_no_suggestions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, detail): (&str, String) = match &self.scan {
+            None if self.scanning.is_some() => (
+                "Scanning",
+                "Suggestions show here when the scan ends.".to_string(),
+            ),
+            None => (
+                "Suggestions come from a scan",
+                "Scan a drive or a folder, and what is usually safe to clear is listed here: temp files, caches, old downloads, empty folders, installers of what is installed, and what developer tools leave behind.".to_string(),
+            ),
+            Some(_) if self.cleanup.finding => (
+                "Looking through the scan",
+                "This takes a moment on a large drive.".to_string(),
+            ),
+            Some(scan) => (
+                "Nothing to suggest",
+                format!(
+                    "The scan of {} holds no temp files, caches, old downloads, empty folders, installers of what is installed or developer leftovers.",
+                    scan.root.display()
+                ),
+            ),
+        };
+        let needs_scan = self.scan.is_none() && self.scanning.is_none();
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(520.))
+                    .px(px(20.))
+                    .text_color(c(TEXT_2))
+                    .text_center()
+                    .child(detail),
+            )
+            .when(needs_scan, |block| {
+                block.child(
+                    div()
+                        .pt(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            button(
+                                "suggestions-scan",
+                                "Go to disk usage",
+                                ButtonKind::Primary,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.set_mode(Mode::Disk);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(keycap("Enter")),
+                )
+            })
+            .into_any_element()
+    }
+}

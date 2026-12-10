@@ -183,6 +183,10 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 - The summary panel shows the total (big number), a drive bar (used, marked with hatching, free), Used now, Free now, Free after deleting, a warning when the total is larger than the Recycle Bin can hold, then the two actions. "Move to Recycle Bin" is primary (Enter). "Delete permanently" is a danger outline (Shift+Del). Under them: "Moving to the Recycle Bin frees the space only after you empty the bin."
 - Permanent deletion always opens a dialog: red 1px border, title "Delete N items permanently?", what will be erased and that it cannot be restored, the first five full paths, one line per warning (14px `triangle-alert`, the item's name, the warning in `text-2`; four lines, then "and N more with a warning"), then **Cancel** (default focus) and **Delete 113 GB permanently** (`danger-fill`). The button repeats the amount, so the user confirms a number and not a generic "OK". Esc and clicking the scrim cancel. The dialog opens at once and the look for files in use runs behind it: "Looking for files in use…" in `text-3` until it ends.
 - Moving to the Recycle Bin asks only when something carries a warning. It is the same dialog with a `line-2` border, the title "Move N items to the Recycle Bin?", the warnings, **Cancel** (default focus) and **Move to Recycle Bin** (primary).
+- The deletion list has pages. A 40px row under the toolbar holds a segmented control like the one for the views: **Marked** with the number of marks, **Suggestions** with their total size. **Tab** and **Shift+Tab** go from page to page. On Suggestions, the rest of the row says which scan they come from, in `text-3`.
+- **Suggestions** are found in a finished scan and grouped by kind, in this order: temporary files, caches, old downloads, installers already installed, empty folders, build output and dependencies, package caches. A group's heading is a 36px row: chevron, title in 600, the count and one sentence on why the kind is safe in `text-3`, "N on the list" in `danger` when some are marked, the group's size, and **Add all** (which reads **Remove all** when all of it is marked). A group of more than twelve starts closed. An item is a 36px row with two lines: the name, then the reason in `text-2` ("Not touched for 5 months", "Git is installed", "Node packages. npm install brings them back") and its folder in `text-3`. On the right: the size, a button that shows the item in Browse, and a plus that adds it to the list. A marked item shows the red bin in the gutter, its size in `danger`, and an x in place of the plus.
+- A suggestion is never marked for the user. Adding one makes an ordinary mark, with the same warnings and the same review before anything is deleted. After a deletion the suggestions update with the scan.
+- Without a scan the page says where suggestions come from and offers **Go to disk usage** (Enter).
 
 ## Scan states
 
@@ -234,6 +238,8 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget a cut | Stop scan while scanning | Close dialog |
 | Ctrl+, | Version and updates | | |
 | ? | Show all keys | | |
+
+On the Suggestions page of the deletion list the keys act on suggestions: ↓ ↑ j k, Home, End and the page keys move. → / l opens a group, ← / h closes it or goes to its heading. M or Space adds the item to the list or takes it off. A does the same for its whole group. Enter shows the item in Browse, or opens and closes a group. Tab goes to the next page.
 
 The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shift+arrows, Ctrl+A, M, /, Ctrl+L, Esc, Ctrl/Alt+1–3, the disk-usage tree keys, and Shift+Delete and Esc in the deletion list.
 
