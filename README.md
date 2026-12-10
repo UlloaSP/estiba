@@ -30,6 +30,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
 - **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. What you copy or cut here pastes in Explorer and in other programs, and what you copy or cut there pastes here. When a name is taken, Estiba asks before it copies anything: keep both and the new one gets a number, skip it, or replace what is there, which goes to the Recycle Bin. A long copy shows its progress in the status bar, where you can pause it or stop it. Start another one meanwhile and it waits its turn; `Ctrl+J` lists them all. `Ctrl+Z` undoes the last step.
+- **Rename many at once.** Select several and press `F2`. Write the new name once, with `#` where a number goes and `*` where the old name stays, or say what text to find and what to put in its place. Every new name shows before any is given, and one that is taken or not allowed stops the whole rename. `Ctrl+Z` gives all the old names back.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
 - **Duplicates.** The next page finds the files of a scan that have the same content. It compares sizes first, which the scan already knows, and reads only the files that share one. Each group says how much its extra copies take, and the groups that give back most come first. `M` adds a copy to the list and `A` adds all but one. One copy of a group always stays. Files under 64 KB are left out, and two names of one file (a hard link) are not two copies.
@@ -80,7 +81,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Shift` with a key that moves | Select from where you started to the cursor |
 | `Ctrl+A` `Ctrl+I`            | Select all, invert the selection     |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
-| `F2`                         | Rename                               |
+| `F2`                         | Rename; with several selected, rename them all |
 | `Ctrl+Shift+N`               | New folder                           |
 | `Ctrl+Z`                     | Undo the last file operation         |
 | `Ctrl+J`                     | List the copies and moves: `Space` pauses one, `Delete` stops it |
