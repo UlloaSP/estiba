@@ -1454,6 +1454,9 @@ impl Estiba {
                 ("Tab", "Held by Windows"),
             ],
             None if running => &[("Esc", "Stop"), ("Tab", "Held by Windows")],
+            None if self.scan.is_none() && self.scanning.is_none() => {
+                &[("Enter", "Go to disk usage"), ("Tab", "Held by Windows")]
+            }
             None if self.dupes_scan().is_none() => &[("Tab", "Held by Windows")],
             None => match (dupes.search, dupes.candidates) {
                 (Search::NotRun, Some((0, _))) => &[("Tab", "Held by Windows")],

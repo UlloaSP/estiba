@@ -84,7 +84,7 @@ impl Estiba {
                     _ => format!(
                         "{} compared, from the scan of {} at {}",
                         files::plural(dupes.compared, "file", "files"),
-                        scan.root.display(),
+                        files::place_name(&scan.root),
                         format_clock(scan.finished)
                     ),
                 }
@@ -414,7 +414,7 @@ impl Estiba {
                 "Nothing to suggest",
                 format!(
                     "The scan of {} holds no temp files, caches, old downloads, empty folders, installers of what is installed or developer leftovers.",
-                    scan.root.display()
+                    files::place_name(&scan.root)
                 ),
             ),
         };
@@ -1350,7 +1350,7 @@ impl Estiba {
                     "No two files have the same size",
                     format!(
                         "The scan of {} holds no two files of {SAME_SIZE_FLOOR} or more with the same size, so none is a copy of another.",
-                        scan.root.display()
+                        files::place_name(&scan.root)
                     ),
                     Next::Nothing,
                 ),

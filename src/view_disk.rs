@@ -93,10 +93,7 @@ impl Estiba {
         let narrowed = self.disk.filtered.is_some();
 
         let finished = DateTime::<Local>::from(scan.finished).format("%H:%M");
-        let place = match scan.root.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => scan.root.display().to_string(),
-        };
+        let place = files::place_name(&scan.root);
         let nothing = narrowed && scan.node(scan::ROOT).files == 0;
         let mut summary = if nothing {
             format!(
@@ -1072,10 +1069,7 @@ impl Estiba {
             .expected
             .filter(|&expected| expected > 0)
             .map(|expected| (bytes as f32 / expected as f32).min(1.));
-        let place = match scanning.root.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
-            None => scanning.root.display().to_string(),
-        };
+        let place = files::place_name(&scanning.root);
         div()
             .h(px(40.))
             .px(px(12.))
@@ -1132,7 +1126,11 @@ impl Estiba {
                     .text_size(px(18.))
                     .line_height(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Scanning {}", scanning.root.display())),
+                    .child(if scanning.root.as_os_str().is_empty() {
+                        "Scanning all drives".to_string()
+                    } else {
+                        format!("Scanning {}", scanning.root.display())
+                    }),
             )
             .child(div().text_color(c(TEXT_2)).child(found_so_far(scanning)))
             .when_some(fraction, |view, fraction| {
@@ -1239,10 +1237,32 @@ impl Estiba {
                     .gap(px(16.))
                     .child(
                         div()
-                            .text_size(px(18.))
-                            .line_height(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Choose a drive to scan"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Choose a drive to scan"),
+                            )
+                            .when(self.drives.len() > 1, |row| {
+                                row.child(
+                                    button(
+                                        "scan-all",
+                                        "Scan every drive",
+                                        ButtonKind::Plain,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.start_scan(std::path::PathBuf::new(), cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1297,6 +1317,9 @@ impl Estiba {
 
 /// The scanned folder's own name, or the drive.
 fn root_label(scan: &Scan) -> String {
+    if scan.covers_several() {
+        return scan::SEVERAL.into();
+    }
     match scan.root.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
         None => scan.root.display().to_string(),

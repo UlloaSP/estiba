@@ -28,6 +28,7 @@ impl Render for Estiba {
         self.sync_cleanup(cx);
         self.sync_pdf(cx);
         self.fit_panes(width);
+        self.sync_watches(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
@@ -676,6 +677,12 @@ impl Estiba {
                 ("V", "Layout"),
                 ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
+            ],
+            Mode::Disk if self.choosing_scan() => &[
+                ("Enter", "Scan the open folder"),
+                ("C", "Scan the drive with that letter"),
+                ("Ctrl+A", "Scan every drive"),
+                ("Ctrl+O", "Open a saved scan"),
             ],
             Mode::Disk if self.scanning.is_some() => &[
                 ("Esc", "Stop the scan"),
