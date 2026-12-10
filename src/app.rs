@@ -8,19 +8,19 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window,
+    AppContext as _, Context, FocusHandle, KeyDownEvent, RenderImage, ScrollStrategy, SharedString,
+    Task, UniformListScrollHandle, Window,
 };
 
 use crate::{
     caution::Caution,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
-    ops,
+    media, ops,
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
     theme::Category,
@@ -42,12 +42,37 @@ pub enum Preview {
         error: Option<SharedString>,
     },
     Image,
+    /// Audio or video. What plays it is in [`Estiba::media`].
+    Media,
     Text {
         lines: Rc<Vec<SharedString>>,
         truncated: bool,
     },
     Other,
 }
+
+/// The audio or video file under the cursor, and what is known about it.
+pub struct Media {
+    pub path: PathBuf,
+    player: media::Player,
+    /// As of the last frame that was drawn.
+    pub state: media::State,
+    /// The newest video frame, or the cover of an audio file.
+    pub picture: Option<Arc<RenderImage>>,
+    /// The track the pointer is dragging along, if any.
+    pub sliding: Option<Slider>,
+    /// Keep drawing until then: an answer to a command is on its way.
+    awake_until: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Slider {
+    Position,
+    Volume,
+}
+
+const SEEK_STEP: f64 = 10.;
+const VOLUME_STEP: f64 = 0.1;
 
 pub struct Tab {
     pub dir: PathBuf,
@@ -463,6 +488,13 @@ pub struct Estiba {
     pub job: Option<Job>,
     pub menu: Option<Menu>,
     undo: Vec<Undo>,
+    pub media: Option<Media>,
+    /// How loud previews play, from 0 to 1.
+    pub volume: f64,
+    /// What `M` in the volume control goes back to.
+    volume_before_mute: f64,
+    /// Pictures GPUI still holds a texture for, to be let go on the next draw.
+    old_pictures: Vec<Arc<RenderImage>>,
 
     pub marks: Vec<Mark>,
     pub marked_paths: HashSet<PathBuf>,
@@ -530,6 +562,10 @@ impl Estiba {
             notice: None,
             sort: settings.sort,
             sort_descending: settings.sort_descending,
+            media: None,
+            volume: settings.volume.clamp(0., 1.),
+            volume_before_mute: 1.,
+            old_pictures: Vec::new(),
             clipboard: None,
             job: None,
             menu: None,
@@ -733,12 +769,163 @@ impl Estiba {
             },
             Some(entry) if is_previewable_image(&entry.name) => Preview::Image,
             Some(entry) => match entry.category {
-                Category::Video | Category::Audio | Category::Archives | Category::Apps => {
-                    Preview::Other
-                }
+                Category::Video | Category::Audio => Preview::Media,
+                Category::Archives | Category::Apps => Preview::Other,
                 _ => read_text_preview(&entry.path).unwrap_or(Preview::Other),
             },
         };
+        let playable = match (&tab.preview, tab.current()) {
+            (Preview::Media, Some(entry)) => Some((entry.path.clone(), entry.category)),
+            _ => None,
+        };
+        if playable.as_ref().map(|(path, _)| path) == self.media.as_ref().map(|media| &media.path) {
+            return;
+        }
+        self.close_media();
+        if let Some((path, category)) = playable {
+            self.media = Some(Media {
+                player: media::Player::open(path.clone(), self.volume, category == Category::Audio),
+                path,
+                state: media::State {
+                    volume: self.volume,
+                    ..media::State::default()
+                },
+                picture: None,
+                sliding: None,
+                awake_until: Instant::now(),
+            });
+        }
+    }
+
+    fn close_media(&mut self) -> Option<media::Player> {
+        let media = self.media.take()?;
+        self.old_pictures.extend(media.picture);
+        Some(media.player)
+    }
+
+    /// Lets go of the file being played, and waits until Windows agrees.
+    /// A file that is open cannot be deleted, moved or renamed.
+    fn release_media(&mut self) {
+        if let Some(player) = self.close_media() {
+            player.release();
+        }
+    }
+
+    /// Takes in what the player has found since the last draw, and asks for
+    /// another draw while more is on its way.
+    pub fn pump_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for picture in self.old_pictures.drain(..) {
+            cx.drop_image(picture, Some(window));
+        }
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        let newest = media
+            .player
+            .take_frame()
+            .or_else(|| media.player.take_cover());
+        if let Some(frame) = newest
+            && let Some(pixels) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)
+        {
+            let picture = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                pixels
+            )]));
+            if let Some(old) = media.picture.replace(picture) {
+                cx.drop_image(old, Some(window));
+            }
+        }
+        media.state = media.player.state();
+        if media.state.busy() || media.sliding.is_some() || Instant::now() < media.awake_until {
+            window.request_animation_frame();
+        }
+    }
+
+    fn with_media(&mut self, act: impl FnOnce(&mut Media)) {
+        if let Some(media) = &mut self.media
+            && media.state.loaded
+        {
+            act(media);
+            media.awake_until = Instant::now() + Duration::from_millis(600);
+        }
+    }
+
+    pub fn toggle_playing(&mut self) {
+        self.with_media(|media| {
+            if media.state.playing {
+                media.player.pause();
+            } else {
+                media.player.play();
+            }
+        });
+    }
+
+    pub fn seek_to(&mut self, seconds: f64) {
+        self.with_media(|media| {
+            let seconds = seconds.clamp(0., media.state.duration);
+            media.player.seek(seconds);
+            media.state.position = seconds;
+        });
+    }
+
+    pub fn seek_by(&mut self, seconds: f64) {
+        if let Some(media) = &self.media {
+            self.seek_to(media.state.position + seconds);
+        }
+    }
+
+    /// `keep` writes the level to the settings; a drag only does so when it
+    /// ends.
+    pub fn set_volume(&mut self, volume: f64, keep: bool, cx: &mut Context<Self>) {
+        // Whole hundredths, so ten steps down from full end at silence.
+        let volume = (volume.clamp(0., 1.) * 100.).round() / 100.;
+        self.volume = volume;
+        if let Some(media) = &mut self.media {
+            media.player.set_volume(volume);
+            media.state.volume = volume;
+            media.awake_until = Instant::now() + Duration::from_millis(600);
+        }
+        if keep {
+            cx.background_spawn(async move {
+                let mut settings = Settings::load();
+                settings.volume = volume;
+                settings.save();
+            })
+            .detach();
+        }
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if self.volume > 0. {
+            self.volume_before_mute = self.volume;
+            self.set_volume(0., true, cx);
+        } else {
+            self.set_volume(self.volume_before_mute.max(VOLUME_STEP), true, cx);
+        }
+    }
+
+    /// A press or a drag on one of the tracks of the player. `fraction` is
+    /// how far along the track the pointer is.
+    pub fn slide(&mut self, slider: Slider, fraction: f32, cx: &mut Context<Self>) {
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        media.sliding = Some(slider);
+        match slider {
+            Slider::Position => {
+                let duration = media.state.duration;
+                self.seek_to(duration * fraction as f64);
+            }
+            Slider::Volume => self.set_volume(fraction as f64, false, cx),
+        }
+    }
+
+    pub fn end_slide(&mut self, cx: &mut Context<Self>) {
+        let Some(slider) = self.media.as_mut().and_then(|media| media.sliding.take()) else {
+            return;
+        };
+        if slider == Slider::Volume {
+            self.set_volume(self.volume, true, cx);
+        }
     }
 
     pub fn navigate(&mut self, dir: PathBuf, select: Option<PathBuf>) {
@@ -875,6 +1062,7 @@ impl Estiba {
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        self.refresh_preview();
     }
 
     pub fn select_tab(&mut self, index: usize) {
@@ -889,6 +1077,11 @@ impl Estiba {
         self.input = None;
         if mode == Mode::Browse {
             self.reload_tab(None);
+        } else if let Some(media) = &self.media
+            && media.state.playing
+        {
+            // The player is out of sight in the other views.
+            self.toggle_playing();
         }
     }
 
@@ -1041,6 +1234,7 @@ impl Estiba {
         if paths.is_empty() || self.deleting {
             return;
         }
+        self.release_media();
         self.confirm = None;
         self.deleting = true;
         self.notice = Some(if permanently {
@@ -1146,6 +1340,7 @@ impl Estiba {
             self.reload_tab(select.clone().filter(|_| index == active));
             self.active = active;
         }
+        self.refresh_preview();
     }
 
     // ---- Copying, moving, renaming -----------------------------------------
@@ -1287,6 +1482,9 @@ impl Estiba {
             ops::Kind::Copy
         };
         let sources = clip.paths.clone();
+        if kind == ops::Kind::Move {
+            self.release_media();
+        }
         let folder = self.tab().dir.clone();
         let progress = Arc::new(ops::Progress::default());
         self.job = Some(Job {
@@ -1436,6 +1634,7 @@ impl Estiba {
             self.input = Some(Input::new(InputKind::Rename, name));
             return;
         }
+        self.release_media();
         cx.spawn(async move |this, cx| {
             let from = entry.path.clone();
             let wanted = name.clone();
@@ -1538,6 +1737,7 @@ impl Estiba {
             self.notice = Some("Nothing to undo.".into());
             return;
         };
+        self.release_media();
         cx.spawn(async move |this, cx| {
             let (change, notice) = cx.background_spawn(async move { undo_step(step) }).await;
             let _ = this.update(cx, |this, cx| {
@@ -2354,6 +2554,14 @@ impl Estiba {
             "f10" if shift => self.open_menu_at_cursor(window),
             "apps" | "menu" => self.open_menu_at_cursor(window),
             "f2" => self.run_action(Action::Rename, cx),
+            "p" if self.media.is_some() => self.toggle_playing(),
+            // Keys that need no modifier on a Spanish keyboard either.
+            "," if self.media.is_some() => self.seek_by(-SEEK_STEP),
+            "." if self.media.is_some() => self.seek_by(SEEK_STEP),
+            "-" if self.media.is_some() => self.set_volume(self.volume - VOLUME_STEP, true, cx),
+            "+" | "=" if self.media.is_some() => {
+                self.set_volume(self.volume + VOLUME_STEP, true, cx);
+            }
             "s" if shift => self.set_sort(self.sort, cx),
             "s" => {
                 let position = SortKey::ALL
