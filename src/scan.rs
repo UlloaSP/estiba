@@ -585,12 +585,47 @@ impl Scan {
         };
         for component in rest.components() {
             let name = component.as_os_str().to_string_lossy();
-            current = *self.node(current).children.iter().find(|&&child| {
-                let candidate = &*self.node(child).name;
-                candidate == name || candidate.to_lowercase() == name.to_lowercase()
+            let children = &self.node(current).children;
+            let exact = children
+                .iter()
+                .find(|&&child| *self.node(child).name == *name);
+            current = *exact.or_else(|| {
+                let name = name.to_lowercase();
+                children
+                    .iter()
+                    .find(|&&child| self.node(child).name.to_lowercase() == name)
             })?;
         }
         Some(current)
+    }
+
+    /// [`Scan::find`] for many paths at once. Thousands of them in one
+    /// folder would otherwise each walk all of its children.
+    pub fn find_all<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> HashSet<u32> {
+        let mut folders: HashMap<&Path, Option<HashMap<String, u32>>> = HashMap::new();
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                    return self.find(path);
+                };
+                if path == self.root {
+                    return Some(ROOT);
+                }
+                let children = folders.entry(parent).or_insert_with(|| {
+                    let folder = self.find(parent)?;
+                    let children = &self.node(folder).children;
+                    Some(
+                        children
+                            .iter()
+                            .map(|&child| (self.node(child).name.to_lowercase(), child))
+                            .collect(),
+                    )
+                });
+                let name = name.to_string_lossy().to_lowercase();
+                children.as_ref()?.get(&name).copied()
+            })
+            .collect()
     }
 
     /// Whether `index` is `ancestor` or somewhere inside it.
@@ -861,6 +896,18 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(scan.find(&dir.join("MEDIA").join("Cover.PNG")).is_some());
         assert!(scan.find(&dir.join("missing")).is_none());
+
+        let wanted = [
+            dir.clone(),
+            dir.join("MEDIA").join("Cover.PNG"),
+            dir.join("media/clips"),
+            dir.join("missing"),
+            dir.join("missing/inside"),
+        ];
+        let found = scan.find_all(wanted.iter().map(PathBuf::as_path));
+        let one_by_one: HashSet<u32> = wanted.iter().filter_map(|path| scan.find(path)).collect();
+        assert_eq!(found, one_by_one);
+        assert_eq!(found.len(), 3);
     }
 
     #[test]
