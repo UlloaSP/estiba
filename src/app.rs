@@ -18,13 +18,14 @@ use gpui::{
 
 use crate::{
     caution::Caution,
+    cleanup::Cleanup,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, SortKey},
     media, ops, pdf,
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
     syntax,
-    theme::Category,
+    theme::{Category, PANE_MIN_W, PANE_SHARE, PARENT_MIN_W, PARENT_SHARE},
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
 };
@@ -118,6 +119,11 @@ pub struct Tab {
     pub parent_scroll: UniformListScrollHandle,
     /// Where the cursor was the last time each folder was open.
     places: HashMap<PathBuf, PathBuf>,
+    /// The pane beside this one, when the tab shows two. This one has the
+    /// keys, and everything that acts on a tab acts on it.
+    pub other: Option<Box<Tab>>,
+    /// Whether `other` is the pane on the left.
+    pub other_on_left: bool,
 }
 
 impl Tab {
@@ -140,7 +146,30 @@ impl Tab {
             scroll: UniformListScrollHandle::new(),
             parent_scroll: UniformListScrollHandle::new(),
             places: HashMap::new(),
+            other: None,
+            other_on_left: false,
         }
+    }
+
+    /// What the tab strip calls the tab: both folders when it shows two.
+    pub fn label(&self) -> String {
+        match &self.other {
+            Some(other) if self.other_on_left => format!("{} | {}", other.title(), self.title()),
+            Some(other) => format!("{} | {}", self.title(), other.title()),
+            None => self.title(),
+        }
+    }
+
+    /// Changes places with the pane beside, which gets the keys. Says
+    /// whether there was one.
+    fn swap_panes(&mut self) -> bool {
+        let Some(mut other) = self.other.take() else {
+            return false;
+        };
+        std::mem::swap(self, &mut *other);
+        self.other_on_left = !other.other_on_left;
+        self.other = Some(other);
+        true
     }
 
     pub fn title(&self) -> String {
@@ -334,6 +363,9 @@ pub enum Action {
     Copy,
     Cut,
     Paste,
+    /// Straight into the folder of the other pane.
+    CopyAcross,
+    MoveAcross,
     Rename,
     NewFolder,
     Mark,
@@ -350,6 +382,8 @@ impl Action {
             Action::Copy => "Copy",
             Action::Cut => "Cut",
             Action::Paste => "Paste",
+            Action::CopyAcross => "Copy to other pane",
+            Action::MoveAcross => "Move to other pane",
             Action::Rename => "Rename",
             Action::NewFolder => "New folder",
             Action::Mark => "Mark for deletion",
@@ -366,6 +400,8 @@ impl Action {
             Action::Copy => "Ctrl+C",
             Action::Cut => "Ctrl+X",
             Action::Paste => "Ctrl+V",
+            Action::CopyAcross => "Ctrl+Shift+C",
+            Action::MoveAcross => "Ctrl+Shift+X",
             Action::Rename => "F2",
             Action::NewFolder => "Ctrl+Shift+N",
             Action::Mark => "M",
@@ -385,13 +421,15 @@ pub struct Menu {
     pub focused: usize,
 }
 
-const MENU: [Option<Action>; 15] = [
+const MENU: [Option<Action>; 17] = [
     Some(Action::Open),
     Some(Action::Reveal),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
     Some(Action::Paste),
+    Some(Action::CopyAcross),
+    Some(Action::MoveAcross),
     None,
     Some(Action::Rename),
     Some(Action::NewFolder),
@@ -559,6 +597,7 @@ pub struct Estiba {
     pub marked_nodes: Rc<HashSet<u32>>,
 
     pub updates: Updates,
+    pub cleanup: Cleanup,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -641,6 +680,7 @@ impl Estiba {
                 recheck: false,
                 feed: None,
             },
+            cleanup: Cleanup::default(),
         };
         app.reload_tab(None);
         let marks: Vec<Entry> = session
@@ -665,6 +705,13 @@ impl Estiba {
 
     /// Re-reads the active tab's folder. `select` puts the cursor on that path.
     pub fn reload_tab(&mut self, select: Option<PathBuf>) {
+        self.reload_pane(select);
+        self.refresh_preview();
+    }
+
+    /// Re-reads the folder without touching the preview, which a tab or a
+    /// pane out of sight does not have.
+    fn reload_pane(&mut self, select: Option<PathBuf>) {
         let show_hidden = self.show_hidden;
         let order = (self.sort, self.sort_descending);
         let scan = self.settled_scan();
@@ -712,7 +759,16 @@ impl Estiba {
             tab.parent_scroll
                 .scroll_to_item(cursor, ScrollStrategy::Center);
         }
-        self.refresh_preview();
+    }
+
+    /// Runs `change` on every pane of every tab, the ones out of sight too.
+    fn each_pane(tabs: &mut [Tab], mut change: impl FnMut(&mut Tab)) {
+        for tab in tabs {
+            change(tab);
+            if let Some(other) = &mut tab.other {
+                change(other);
+            }
+        }
     }
 
     fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>) {
@@ -744,9 +800,9 @@ impl Estiba {
 
     fn refresh_sizes(&mut self) {
         let scan = self.settled_scan();
-        for tab in &mut self.tabs {
+        Self::each_pane(&mut self.tabs, |tab| {
             Self::fill_sizes(tab, scan.as_deref());
-        }
+        });
         if self.sort == SortKey::Size {
             self.resort();
         }
@@ -757,14 +813,14 @@ impl Estiba {
     fn resort(&mut self) {
         let show_hidden = self.show_hidden;
         let order = (self.sort, self.sort_descending);
-        for tab in &mut self.tabs {
+        Self::each_pane(&mut self.tabs, |tab| {
             let keep = tab.current().map(|entry| entry.path.clone());
             tab.apply_filter(show_hidden, order);
             if let Some(keep) = keep {
                 tab.put_cursor_on(&keep);
             }
             tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
-        }
+        });
     }
 
     /// Orders the current column by `key`. Choosing the same key again turns
@@ -1194,6 +1250,59 @@ impl Estiba {
         }
     }
 
+    /// The pane on one side when the tab shows two, and whether it has the
+    /// keys. With one pane, that pane on either side.
+    pub fn pane(&self, left: bool) -> (&Tab, bool) {
+        let tab = self.tab();
+        match &tab.other {
+            Some(other) if tab.other_on_left == left => (other, false),
+            _ => (tab, true),
+        }
+    }
+
+    /// Gives the keys to the pane on one side, if it does not have them.
+    pub fn focus_pane(&mut self, left: bool) {
+        if !self.pane(left).1 {
+            self.switch_pane();
+        }
+    }
+
+    /// The folder of the pane beside the one with the keys.
+    pub fn other_dir(&self) -> Option<&Path> {
+        self.tab().other.as_deref().map(|other| other.dir.as_path())
+    }
+
+    /// Opens a second pane on the same folder and gives it the keys, or
+    /// closes the pane that does not have them.
+    pub fn toggle_second_pane(&mut self) {
+        self.input = None;
+        let tab = &mut self.tabs[self.active];
+        if tab.other.take().is_some() {
+            return;
+        }
+        let select = tab.current().map(|entry| entry.path.clone());
+        tab.other = Some(Box::new(Tab::new(tab.dir.clone())));
+        tab.other_on_left = false;
+        tab.swap_panes();
+        self.reload_tab(select);
+    }
+
+    /// Gives the keys to the other pane.
+    pub fn switch_pane(&mut self) {
+        if self.tabs[self.active].swap_panes() {
+            self.input = None;
+            self.reload_tab(None);
+        }
+    }
+
+    /// Closes the pane on one side. The one that stays has the keys.
+    pub fn close_pane(&mut self, left: bool) {
+        if self.tab().other.is_some() {
+            self.focus_pane(!left);
+            self.tabs[self.active].other = None;
+        }
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.input = None;
@@ -1230,11 +1339,7 @@ impl Estiba {
             .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
         self.marked_paths = self.marks.iter().map(|mark| mark.path.clone()).collect();
         let nodes = match &self.shown_scan() {
-            Some(scan) => self
-                .marks
-                .iter()
-                .filter_map(|mark| scan.find(&mark.path))
-                .collect(),
+            Some(scan) => scan.find_all(self.marks.iter().map(|mark| mark.path.as_path())),
             None => HashSet::new(),
         };
         self.marked_nodes = Rc::new(nodes);
@@ -1366,12 +1471,16 @@ impl Estiba {
         });
         let started = SystemTime::now();
         cx.spawn(async move |this, cx| {
-            let targets = paths.clone();
-            let failures = cx
-                .background_spawn(async move { delete_paths(&targets, permanently) })
+            let (failures, gone) = cx
+                .background_spawn(async move {
+                    let failures = delete_paths(&paths, permanently);
+                    let gone: Vec<PathBuf> =
+                        paths.into_iter().filter(|path| !path.exists()).collect();
+                    (failures, gone)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let gone = this.finish_delete(paths, failures, permanently);
+                this.finish_delete(&gone, failures, permanently);
                 if !permanently && !gone.is_empty() {
                     this.undo.push(Undo::Recycle {
                         paths: gone,
@@ -1384,20 +1493,19 @@ impl Estiba {
         .detach();
     }
 
-    /// Returns the paths that are really gone.
+    /// Takes the paths that are really gone out of the scan and the marks.
     fn finish_delete(
         &mut self,
-        paths: Vec<PathBuf>,
+        gone: &[PathBuf],
         failures: Vec<(PathBuf, String)>,
         permanently: bool,
-    ) -> Vec<PathBuf> {
+    ) {
         self.deleting = false;
-        let gone: Vec<PathBuf> = paths.into_iter().filter(|path| !path.exists()).collect();
         let mut freed = 0;
 
         if let Some(scan) = &mut self.scan {
             let scan = Arc::make_mut(scan);
-            for path in &gone {
+            for path in gone {
                 if let Some(node) = scan.find(path) {
                     freed += scan.node(node).size;
                     scan.remove(node);
@@ -1405,16 +1513,22 @@ impl Estiba {
             }
             self.scan_generation += 1;
         }
-        self.tell_running_scan(&gone, &[]);
-        for path in &gone {
-            if let Some(mark) = self.marks.iter().find(|mark| &mark.path == path)
-                && self.scan.is_none()
-            {
-                freed += mark.size.unwrap_or(0);
-            }
+        self.tell_running_scan(gone, &[]);
+        let gone_paths: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
+        if self.scan.is_none() {
+            freed += self
+                .marks
+                .iter()
+                .filter(|mark| gone_paths.contains(mark.path.as_path()))
+                .filter_map(|mark| mark.size)
+                .sum::<u64>();
         }
-        self.marks
-            .retain(|mark| !gone.iter().any(|path| mark.path.starts_with(path)));
+        self.marks.retain(|mark| {
+            !mark
+                .path
+                .ancestors()
+                .any(|above| gone_paths.contains(above))
+        });
         self.after_files_changed(None);
 
         self.notice = Some(match failures.first() {
@@ -1440,7 +1554,6 @@ impl Estiba {
                 }
             }
         });
-        gone
     }
 
     /// Brings the lists, the totals and every tab up to date after files
@@ -1454,13 +1567,25 @@ impl Estiba {
         }
         for index in 0..self.tabs.len() {
             let active = std::mem::replace(&mut self.active, index);
-            while !self.tabs[index].dir.is_dir() {
-                let Some(parent) = self.tabs[index].dir.parent().map(Path::to_path_buf) else {
-                    break;
-                };
-                self.tabs[index].dir = parent;
+            // With two panes, the one beside comes first and the one with
+            // the keys last, so that it ends up where it was.
+            let panes = if self.tabs[index].other.is_some() {
+                2
+            } else {
+                1
+            };
+            for pane in 1..=panes {
+                if panes == 2 {
+                    self.tabs[index].swap_panes();
+                }
+                while !self.tabs[index].dir.is_dir() {
+                    let Some(parent) = self.tabs[index].dir.parent().map(Path::to_path_buf) else {
+                        break;
+                    };
+                    self.tabs[index].dir = parent;
+                }
+                self.reload_pane(select.clone().filter(|_| index == active && pane == panes));
             }
-            self.reload_tab(select.clone().filter(|_| index == active));
             self.active = active;
         }
         self.refresh_preview();
@@ -1493,12 +1618,12 @@ impl Estiba {
         }
         self.marks
             .retain(|mark| !change.gone.iter().any(|path| mark.path.starts_with(path)));
-        for tab in &mut self.tabs {
+        Self::each_pane(&mut self.tabs, |tab| {
             if let Some(dir) = moved(&tab.dir) {
                 tab.dir = dir;
             }
             tab.selected.clear();
-        }
+        });
         if let Some(clip) = &mut self.clipboard {
             clip.paths
                 .retain(|path| !change.gone.iter().any(|gone| path.starts_with(gone)));
@@ -1596,20 +1721,31 @@ impl Estiba {
                 Some("Nothing to paste. Copy with Ctrl+C or cut with Ctrl+X first.".into());
             return;
         };
-        if self.job.is_some() {
-            self.notice = Some("Wait for the copy that is running, or cancel it.".into());
-            return;
-        }
         let kind = if clip.cut {
             ops::Kind::Move
         } else {
             ops::Kind::Copy
         };
         let sources = clip.paths.clone();
+        let folder = self.tab().dir.clone();
+        self.transfer(kind, sources, folder, cx);
+    }
+
+    /// Copies or moves `sources` into `folder`, in the background.
+    fn transfer(
+        &mut self,
+        kind: ops::Kind,
+        sources: Vec<PathBuf>,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.job.is_some() {
+            self.notice = Some("Wait for the copy that is running, or cancel it.".into());
+            return;
+        }
         if kind == ops::Kind::Move {
             self.release_media();
         }
-        let folder = self.tab().dir.clone();
         let progress = Arc::new(ops::Progress::default());
         self.job = Some(Job {
             kind,
@@ -1877,6 +2013,9 @@ impl Estiba {
         let on_entry = self.tab().current().is_some();
         match action {
             Action::Paste => self.clipboard.is_some() && self.job.is_none(),
+            Action::CopyAcross | Action::MoveAcross => {
+                on_entry && self.job.is_none() && self.other_dir().is_some()
+            }
             Action::NewFolder => self.tab().error.is_none(),
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
@@ -1898,6 +2037,17 @@ impl Estiba {
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
+            Action::CopyAcross | Action::MoveAcross => {
+                if let Some(folder) = self.other_dir().map(Path::to_path_buf) {
+                    let sources = self.targets().into_iter().map(|entry| entry.path).collect();
+                    let kind = if action == Action::MoveAcross {
+                        ops::Kind::Move
+                    } else {
+                        ops::Kind::Copy
+                    };
+                    self.transfer(kind, sources, folder, cx);
+                }
+            }
             Action::Rename => self.start_rename(),
             Action::NewFolder => self.new_folder(cx),
             Action::Undo => self.undo(cx),
@@ -1926,14 +2076,22 @@ impl Estiba {
     /// cursor.
     pub fn open_menu(&mut self, x: f32, y: f32) {
         self.input = None;
-        let focused = MENU
+        // What goes to the other pane is only offered when there is one.
+        let across =
+            |item: &Option<Action>| matches!(item, Some(Action::CopyAcross | Action::MoveAcross));
+        let split = self.other_dir().is_some();
+        let items: Vec<Option<Action>> = MENU
+            .into_iter()
+            .filter(|item| split || !across(item))
+            .collect();
+        let focused = items
             .iter()
             .position(|item| item.is_some_and(|action| self.action_enabled(action)))
             .unwrap_or(0);
         self.menu = Some(Menu {
             x,
             y,
-            items: MENU.to_vec(),
+            items,
             focused,
         });
     }
@@ -2740,6 +2898,12 @@ impl Estiba {
                         .map(|&index| tab.entries[index].path.clone())
                         .collect();
                 }
+                "c" if modifiers.shift && self.mode == Mode::Browse => {
+                    self.run_action(Action::CopyAcross, cx);
+                }
+                "x" if modifiers.shift && self.mode == Mode::Browse => {
+                    self.run_action(Action::MoveAcross, cx);
+                }
                 "c" if self.mode == Mode::Browse => self.run_action(Action::Copy, cx),
                 "x" if self.mode == Mode::Browse => self.run_action(Action::Cut, cx),
                 "v" if self.mode == Mode::Browse => self.run_action(Action::Paste, cx),
@@ -2792,6 +2956,8 @@ impl Estiba {
             "f10" if shift => self.open_menu_at_cursor(window),
             "apps" | "menu" => self.open_menu_at_cursor(window),
             "f2" => self.run_action(Action::Rename, cx),
+            "f3" => self.toggle_second_pane(),
+            "tab" => self.switch_pane(),
             "p" if self.media.is_some() => self.toggle_playing(),
             // Keys that need no modifier on a Spanish keyboard either.
             "," if self.media.is_some() => self.seek_by(-SEEK_STEP),
@@ -2863,12 +3029,17 @@ impl Estiba {
         } else {
             crate::theme::RAIL_W
         };
-        let parent = ((width - rail) * 0.2).max(150.);
         let tab = self.tab();
+        // What lies to the left of the column with the keys.
+        let before = match &tab.other {
+            None => ((width - rail) * PARENT_SHARE).max(PARENT_MIN_W),
+            Some(_) if tab.other_on_left => ((width - rail) * PANE_SHARE).max(PANE_MIN_W),
+            Some(_) => 0.,
+        };
         let scrolled = f32::from(tab.scroll.0.borrow().base_handle.offset().y);
         let row = tab.cursor as f32 * crate::theme::ROW_H + scrolled;
         let top = crate::theme::TITLE_BAR_H + crate::theme::TOOLBAR_H + crate::theme::COLUMN_HEAD_H;
-        self.open_menu(rail + parent + 48., top + row.max(0.) + crate::theme::ROW_H);
+        self.open_menu(rail + before + 48., top + row.max(0.) + crate::theme::ROW_H);
     }
 
     fn disk_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
@@ -2929,6 +3100,9 @@ impl Estiba {
     }
 
     fn deletion_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        if self.cleanup_key(key, shift, cx) {
+            return;
+        }
         let last = self.marks.len().saturating_sub(1);
         let mut moved = true;
         match key {
@@ -3339,4 +3513,31 @@ fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> 
         }
     }
     failures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panes_change_places_and_keep_their_sides() {
+        let mut tab = Tab::new(PathBuf::from("left"));
+        assert!(!tab.swap_panes());
+        tab.other = Some(Box::new(Tab::new(PathBuf::from("right"))));
+        assert_eq!(tab.label(), "left | right");
+
+        assert!(tab.swap_panes());
+        assert_eq!(tab.dir, PathBuf::from("right"));
+        assert!(tab.other_on_left);
+        assert_eq!(tab.label(), "left | right");
+
+        assert!(tab.swap_panes());
+        assert_eq!(tab.dir, PathBuf::from("left"));
+        assert!(!tab.other_on_left);
+        assert!(
+            tab.other
+                .as_ref()
+                .is_some_and(|other| other.other.is_none())
+        );
+    }
 }

@@ -10,7 +10,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Editable path with a breadcrumb
 - [x] Drives and bookmarks
 - [x] Back and forward history
-- [ ] Second pane
+- [x] Second pane
 - [x] Sort by name, size, date or type
 - [ ] Details view with date, type and size columns; thumbnail grid for photo folders
 - [ ] Folders refresh by themselves when their contents change
@@ -92,9 +92,9 @@ And what it does not:
 - [x] Recycle Bin or permanent delete, with a confirmation that names the amount
 - [x] Totals and views update after deleting, without a rescan
 - [x] Warnings for system and in-use files
-- [ ] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
-- [ ] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
-- [ ] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
+- [x] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
+- [x] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
+- [x] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
 - [ ] A log of what was deleted and how much it freed
 
 ## The app itself

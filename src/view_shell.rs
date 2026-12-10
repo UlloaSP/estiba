@@ -94,7 +94,7 @@ impl Estiba {
                     cx.notify();
                 }))
                 .child(icon("icons/folder.svg", 14., TEXT_2))
-                .child(clipped(tab.title()).flex_1())
+                .child(clipped(tab.label()).flex_1())
                 .when(active, |tab| {
                     tab.child(
                         div()
@@ -609,9 +609,7 @@ impl Estiba {
                     ));
                 }
             }
-            Mode::Deletion => {
-                left.push(files::plural(self.marks.len() as u64, "item", "items"));
-            }
+            Mode::Deletion => left.push(self.cleanup_summary()),
         }
 
         let hints: &[(&str, &str)] = match self.mode {
@@ -643,6 +641,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if self.tab().other.is_some() && self.clipboard.is_none() => &[
+                ("Tab", "Other pane"),
+                ("Ctrl+Shift+C", "Copy across"),
+                ("Ctrl+Shift+X", "Move across"),
+                ("F3", "Close the other pane"),
+                ("M", "Mark for deletion"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.clipboard.is_some() => &[
                 ("Ctrl+V", "Paste"),
                 ("Esc", "Forget"),
@@ -656,6 +662,7 @@ impl Estiba {
                 ("Space", "Select"),
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
+                ("F3", "Second pane"),
                 ("/", "Filter"),
                 ("Ctrl+2", "Disk usage"),
             ],
@@ -677,12 +684,7 @@ impl Estiba {
                 ("Ctrl+S", "Export"),
                 ("F5", "Rescan"),
             ],
-            Mode::Deletion => &[
-                ("Space", "Keep or skip"),
-                ("Del", "Remove from list"),
-                ("Enter", "Move to Recycle Bin"),
-                ("Shift+Del", "Delete permanently"),
-            ],
+            Mode::Deletion => self.cleanup_hints(),
         };
         let shown = if narrow { 2 } else { hints.len() };
 

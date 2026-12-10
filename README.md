@@ -26,8 +26,11 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too.
 - **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture.
+- **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
+- **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
+- **What Windows is holding.** A third page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
 - **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
@@ -73,6 +76,9 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `F2`                         | Rename                               |
 | `Ctrl+Shift+N`               | New folder                           |
 | `Ctrl+Z`                     | Undo the last file operation         |
+| `F3`                         | Open a second pane, or close it      |
+| `Tab`                        | Go to the other pane                 |
+| `Ctrl+Shift+C` `Ctrl+Shift+X` | Copy, move to the other pane        |
 | `S` `Shift+S`                | Next sort order, reverse it          |
 | `Shift+F10`                  | Menu for the item under the cursor   |
 | `P`                          | Play or pause the music or video     |
@@ -82,9 +88,9 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
 | `Delete`                     | Move to the Recycle Bin              |
 | `Shift+Delete`               | Delete permanently, after confirming |
 | `/`                          | Filter the folder, or the scan       |
-| `Tab` `Shift+Tab`            | Next list in disk usage, previous    |
+| `Tab` `Shift+Tab`            | Next list or page, previous          |
 | `Z` `Shift+Z`                | Zoom the map into the folder, out    |
-| `A`                          | File types, or files by age          |
+| `A`                          | File types or ages; add a group      |
 | `Ctrl+S` `Ctrl+Shift+S`      | Export the scan, save the map        |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
 | `Ctrl+L`                     | Type a path                          |
