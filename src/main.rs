@@ -12,6 +12,7 @@ mod duplicates;
 mod export;
 mod files;
 mod held;
+mod instance;
 mod listing;
 mod media;
 mod ops;
@@ -40,9 +41,20 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*
 use gpui_platform::application;
 
 fn main() {
+    let (restarted, asked) = app::started_with();
+    let others = match instance::start(
+        &std::env::current_exe().unwrap_or_default(),
+        &settings::settings_folder(),
+        asked.as_deref(),
+        restarted,
+    ) {
+        instance::Start::First(others) => Some(others),
+        instance::Start::Handed => return,
+        instance::Start::Alone => None,
+    };
     application()
         .with_assets(assets::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             if let Err(error) = assets::load_fonts(cx) {
                 eprintln!("Could not load the bundled fonts: {error:#}");
             }
@@ -60,6 +72,9 @@ fn main() {
                 },
                 |window, cx| {
                     let view = cx.new(app::Estiba::new);
+                    if let Some(others) = others {
+                        view.update(cx, |app, cx| app.hear_other_copies(others, window, cx));
+                    }
                     let focus = view.read(cx).focus.clone();
                     window.focus(&focus, cx);
                     view
