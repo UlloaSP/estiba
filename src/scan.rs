@@ -647,6 +647,42 @@ impl Scan {
         (index as usize) < self.nodes.len() && self.is_inside(index, ROOT)
     }
 
+    /// What each node of this scan measured in `before`, an earlier scan of
+    /// the same place. `None` for what was not there. A name has to be the
+    /// same to the letter, so a renamed folder counts as a new one.
+    pub fn sizes_in(&self, before: &Scan) -> Vec<Option<u64>> {
+        let mut sizes = vec![None; self.nodes.len()];
+        let mut pending = vec![(ROOT, ROOT)];
+        while let Some((now, then)) = pending.pop() {
+            sizes[now as usize] = Some(before.node(then).size);
+            let children = &self.node(now).children;
+            if children.is_empty() {
+                continue;
+            }
+            let earlier: HashMap<&str, u32> = before
+                .node(then)
+                .children
+                .iter()
+                .map(|&child| (&*before.node(child).name, child))
+                .collect();
+            for &child in children {
+                let info = self.node(child);
+                let Some(&was) = earlier.get(&*info.name) else {
+                    continue;
+                };
+                if before.node(was).is_dir != info.is_dir {
+                    continue;
+                }
+                if info.is_dir {
+                    pending.push((child, was));
+                } else {
+                    sizes[child as usize] = Some(before.node(was).size);
+                }
+            }
+        }
+        sizes
+    }
+
     /// The same scan with only the files that pass `query`, and the folders
     /// that still hold something. Node numbers are not the same as here.
     pub fn filtered(&self, query: &Query, now: SystemTime) -> Scan {
@@ -1153,6 +1189,29 @@ mod tests {
                 .find(&second.join("media/clips/holiday.mp4"))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_scan_knows_what_it_measured_before() {
+        let dir = fixture("before");
+        let before = scan(&dir, &Progress::default()).unwrap();
+        fs::write(dir.join("media/clips/holiday.mp4"), vec![0u8; 8000]).unwrap();
+        fs::write(dir.join("media/clips/party.mp4"), vec![0u8; 100]).unwrap();
+        fs::remove_file(dir.join("src/main.rs")).unwrap();
+        fs::remove_file(dir.join("notes.txt")).unwrap();
+        fs::create_dir(dir.join("notes.txt")).unwrap();
+        let after = scan(&dir, &Progress::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let sizes = after.sizes_in(&before);
+        let was = |path: &str| sizes[after.find(&dir.join(path)).unwrap() as usize];
+        assert_eq!(sizes[ROOT as usize], Some(6040));
+        assert_eq!(was("media"), Some(5700));
+        assert_eq!(was("media/clips/holiday.mp4"), Some(5000));
+        assert_eq!(was("media/clips/party.mp4"), None);
+        assert_eq!(was("src"), Some(300));
+        // A folder that took the name of a file is not that file.
+        assert_eq!(was("notes.txt"), None);
     }
 
     #[test]
