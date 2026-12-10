@@ -1,6 +1,7 @@
 //! Clearing out beyond the list of marks: the warnings an item carries, the
 //! look at the disk that finds them before anything is deleted, the
-//! suggestions a scan gives, and what Windows itself is holding.
+//! suggestions a scan gives, what Windows itself is holding, and the log of
+//! what was deleted.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,8 +16,10 @@ use gpui::{AppContext as _, ClipboardItem, Context, ScrollStrategy, UniformListS
 use crate::{
     app::{Checked, Confirm, Estiba, Mark, Mode},
     caution::{self, Caution},
+    deleted::{self, Entry},
     files,
     held::{self, Held},
+    settings,
     suggest::{self, Kind, Suggestion},
 };
 
@@ -25,6 +28,7 @@ impl Estiba {
     /// and starts the look for warnings that an open dialog is waiting for.
     pub fn sync_cleanup(&mut self, cx: &mut Context<Self>) {
         self.sync_suggestions(cx);
+        self.load_log(cx);
         let Some(confirm) = &mut self.confirm else {
             return;
         };
@@ -199,18 +203,44 @@ pub enum Page {
     Marked,
     Suggestions,
     Windows,
+    Log,
 }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Marked, Page::Suggestions, Page::Windows];
+    pub const ALL: [Page; 4] = [Page::Marked, Page::Suggestions, Page::Windows, Page::Log];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Marked => "Marked",
             Page::Suggestions => "Suggestions",
             Page::Windows => "Held by Windows",
+            Page::Log => "Log",
         }
     }
+}
+
+/// A row of the log: a deletion, one of the items it took, or the count of
+/// the items it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogRow {
+    Entry(usize),
+    Item(usize, usize),
+    More(usize),
+}
+
+/// The log of what was deleted, as the page shows it.
+#[derive(Default)]
+pub struct Log {
+    /// Oldest first, as in the file.
+    pub entries: Vec<Entry>,
+    /// The deletions that show their items, by when they were made.
+    opened: HashSet<u64>,
+    /// Newest deletion first.
+    pub rows: Vec<LogRow>,
+    pub cursor: usize,
+    pub scroll: UniformListScrollHandle,
+    loading: bool,
+    loaded: bool,
 }
 
 /// What Windows is holding, as the page shows it.
@@ -259,6 +289,7 @@ pub struct Cleanup {
     scan_stamp: Option<SystemTime>,
     seen_generation: u64,
     pub held: HeldList,
+    pub log: Log,
 }
 
 impl Estiba {
@@ -718,6 +749,10 @@ impl Estiba {
                 self.held_key(key, shift, cx);
                 true
             }
+            Page::Log => {
+                self.log_key(key, shift);
+                true
+            }
         }
     }
 
@@ -799,21 +834,26 @@ impl Estiba {
                     Some(held::Action::Copy(_)) => &[
                         ("Enter", "Copy the command"),
                         ("F5", "Look again"),
-                        ("Tab", "Marked"),
+                        ("Tab", "Log"),
                     ],
                     Some(held::Action::Open(_)) => &[
                         ("Enter", "Open Storage settings"),
                         ("F5", "Look again"),
-                        ("Tab", "Marked"),
+                        ("Tab", "Log"),
                     ],
                     Some(held::Action::Run(_)) => &[
                         ("Enter", "Open the setting"),
                         ("F5", "Look again"),
-                        ("Tab", "Marked"),
+                        ("Tab", "Log"),
                     ],
-                    None => &[("F5", "Look again"), ("Tab", "Marked")],
+                    None => &[("F5", "Look again"), ("Tab", "Log")],
                 }
             }
+            Page::Log => match self.cleanup.log.rows.get(self.cleanup.log.cursor) {
+                Some(LogRow::Item(..)) => &[("Enter", "Show where it was"), ("Tab", "Marked")],
+                Some(LogRow::Entry(_)) => &[("Enter", "Show what it took"), ("Tab", "Marked")],
+                _ => &[("Tab", "Marked")],
+            },
         }
     }
 
@@ -845,6 +885,17 @@ impl Estiba {
                     }
                 )
             }
+            Page::Log => {
+                let totals = self.log_totals();
+                if totals.deletions == 0 {
+                    return String::new();
+                }
+                format!(
+                    "{}, {}",
+                    files::plural(totals.deletions as u64, "deletion", "deletions"),
+                    files::format_size(totals.for_good + totals.to_bin)
+                )
+            }
         }
     }
 
@@ -856,5 +907,247 @@ impl Estiba {
             .fold((0, 0), |(count, size), group| {
                 (count + group.items.len(), size + group.size)
             })
+    }
+}
+
+// ---- The log ------------------------------------------------------------------
+
+/// What the log adds up to.
+#[derive(Clone, Copy, Default)]
+pub struct LogTotals {
+    pub deletions: usize,
+    pub for_good: u64,
+    pub to_bin: u64,
+    pub first: Option<SystemTime>,
+}
+
+impl Estiba {
+    /// Reads the log once, in the background. What is deleted before it is
+    /// read goes to the file after it.
+    fn load_log(&mut self, cx: &mut Context<Self>) {
+        let log = &mut self.cleanup.log;
+        if log.loaded || log.loading {
+            return;
+        }
+        log.loading = true;
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    settings::deleted_log_file().map(|file| deleted::load(&file))
+                })
+                .await
+                .unwrap_or_default();
+            let early = this
+                .update(cx, |this, cx| {
+                    let log = &mut this.cleanup.log;
+                    let early = std::mem::replace(&mut log.entries, read);
+                    log.entries.extend(early.iter().cloned());
+                    log.loading = false;
+                    log.loaded = true;
+                    this.rebuild_log_rows();
+                    cx.notify();
+                    early
+                })
+                .unwrap_or_default();
+            cx.background_spawn(async move {
+                if let Some(file) = settings::deleted_log_file() {
+                    for entry in &early {
+                        let _ = deleted::append(&file, entry);
+                    }
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Writes down a deletion that just ended: what is really gone, with the
+    /// sizes measured before it went.
+    pub fn log_deletion(
+        &mut self,
+        at: SystemTime,
+        permanently: bool,
+        items: Vec<deleted::Item>,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let entry = Entry::new(at, permanently, items);
+        self.cleanup.log.entries.push(entry.clone());
+        self.rebuild_log_rows();
+        if !self.cleanup.log.loaded {
+            return;
+        }
+        cx.background_spawn(async move {
+            if let Some(file) = settings::deleted_log_file() {
+                let _ = deleted::append(&file, &entry);
+            }
+        })
+        .detach();
+    }
+
+    /// Takes what an undo brought back from the Recycle Bin out of the log.
+    pub fn unlog_restored(&mut self, at: SystemTime, back: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if back.is_empty() {
+            return;
+        }
+        let at = deleted::millis(at);
+        cx.spawn(async move |this, cx| {
+            let items = cx
+                .background_spawn(async move {
+                    let items: Vec<deleted::Item> =
+                        back.iter().map(|path| deleted::measure(path)).collect();
+                    if let Some(file) = settings::deleted_log_file() {
+                        let _ = deleted::amend(&file, at, &items);
+                    }
+                    items
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if deleted::restore(&mut this.cleanup.log.entries, at, &items) {
+                    this.rebuild_log_rows();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn rebuild_log_rows(&mut self) {
+        let log = &mut self.cleanup.log;
+        let mut rows = Vec::new();
+        for (index, entry) in log.entries.iter().enumerate().rev() {
+            rows.push(LogRow::Entry(index));
+            if log.opened.contains(&entry.at) {
+                rows.extend((0..entry.items.len()).map(|item| LogRow::Item(index, item)));
+                if entry.more > 0 {
+                    rows.push(LogRow::More(index));
+                }
+            }
+        }
+        log.rows = rows;
+        log.cursor = log.cursor.min(log.rows.len().saturating_sub(1));
+    }
+
+    pub fn log_entry_is_open(&self, entry: &Entry) -> bool {
+        self.cleanup.log.opened.contains(&entry.at)
+    }
+
+    pub fn set_log_entry_open(&mut self, entry: usize, open: bool) {
+        let Some(at) = self.cleanup.log.entries.get(entry).map(|entry| entry.at) else {
+            return;
+        };
+        if open {
+            self.cleanup.log.opened.insert(at);
+        } else {
+            self.cleanup.log.opened.remove(&at);
+        }
+        self.rebuild_log_rows();
+        if let Some(position) = self
+            .cleanup
+            .log
+            .rows
+            .iter()
+            .position(|row| *row == LogRow::Entry(entry))
+        {
+            self.cleanup.log.cursor = position;
+        }
+    }
+
+    pub fn toggle_log_entry(&mut self, entry: usize) {
+        if let Some(open) = self
+            .cleanup
+            .log
+            .entries
+            .get(entry)
+            .map(|entry| self.log_entry_is_open(entry))
+        {
+            self.set_log_entry_open(entry, !open);
+        }
+    }
+
+    pub fn set_log_cursor(&mut self, position: usize) {
+        let log = &mut self.cleanup.log;
+        log.cursor = position.min(log.rows.len().saturating_sub(1));
+        log.scroll.scroll_to_item(log.cursor, ScrollStrategy::Top);
+    }
+
+    /// Opens in Browse the folder a deleted item was in, or the nearest one
+    /// above it that is still there.
+    pub fn show_log_item_place(&mut self, row: usize) {
+        let Some(LogRow::Item(entry, item)) = self.cleanup.log.rows.get(row).copied() else {
+            return;
+        };
+        let path = &self.cleanup.log.entries[entry].items[item].path;
+        let Some(place) = path.ancestors().skip(1).find(|above| above.is_dir()) else {
+            self.notice = Some("The folder it was in is gone too.".into());
+            return;
+        };
+        let place = place.to_path_buf();
+        self.mode = Mode::Browse;
+        self.navigate(place, None);
+    }
+
+    fn log_key(&mut self, key: &str, shift: bool) {
+        let cursor = self.cleanup.log.cursor;
+        let row = self.cleanup.log.rows.get(cursor).copied();
+        match key {
+            "escape" => self.set_mode(Mode::Browse),
+            "down" | "j" => self.set_log_cursor(cursor + 1),
+            "up" | "k" => self.set_log_cursor(cursor.saturating_sub(1)),
+            "pagedown" => self.set_log_cursor(cursor + 12),
+            "pageup" => self.set_log_cursor(cursor.saturating_sub(12)),
+            "g" if shift => self.set_log_cursor(usize::MAX),
+            "end" => self.set_log_cursor(usize::MAX),
+            "home" | "g" => self.set_log_cursor(0),
+            "right" | "l" => {
+                if let Some(LogRow::Entry(entry)) = row {
+                    if self.log_entry_is_open(&self.cleanup.log.entries[entry]) {
+                        self.set_log_cursor(cursor + 1);
+                    } else {
+                        self.set_log_entry_open(entry, true);
+                    }
+                }
+            }
+            "left" | "h" | "backspace" => match row {
+                Some(LogRow::Entry(entry)) => self.set_log_entry_open(entry, false),
+                Some(LogRow::Item(entry, _) | LogRow::More(entry)) => {
+                    if let Some(heading) = self
+                        .cleanup
+                        .log
+                        .rows
+                        .iter()
+                        .position(|row| *row == LogRow::Entry(entry))
+                    {
+                        self.set_log_cursor(heading);
+                    }
+                }
+                None => {}
+            },
+            "enter" => match row {
+                Some(LogRow::Entry(entry)) => self.toggle_log_entry(entry),
+                Some(LogRow::Item(..)) => self.show_log_item_place(cursor),
+                Some(LogRow::More(_)) | None => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub fn log_totals(&self) -> LogTotals {
+        let entries = &self.cleanup.log.entries;
+        let mut totals = LogTotals {
+            deletions: entries.len(),
+            first: entries.first().map(Entry::when),
+            ..LogTotals::default()
+        };
+        for entry in entries {
+            if entry.permanently {
+                totals.for_good += entry.freed;
+            } else {
+                totals.to_bin += entry.freed;
+            }
+        }
+        totals
     }
 }
