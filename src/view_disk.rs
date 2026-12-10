@@ -125,6 +125,12 @@ impl Estiba {
                 file.file_name().unwrap_or_default().to_string_lossy(),
                 DateTime::<Local>::from(scan.finished).format("%Y-%m-%d at %H:%M")
             )),
+            None if self.disk.missed => summary.push_str(&format!(
+                ". Scanned at {finished}. Some changes since were missed: rescan to catch up."
+            )),
+            None if self.scan_is_followed() => {
+                summary.push_str(&format!(". Scanned at {finished} and kept up to date."))
+            }
             None => summary.push_str(&format!(
                 ". Scanned at {finished} in {:.1} s.",
                 scan.elapsed.as_secs_f32()

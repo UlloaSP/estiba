@@ -30,7 +30,7 @@ impl Estiba {
     /// and starts the look for warnings that an open dialog is waiting for.
     pub fn sync_cleanup(&mut self, cx: &mut Context<Self>) {
         self.sync_suggestions(cx);
-        self.sync_dupes();
+        self.sync_dupes(cx);
         self.load_log(cx);
         let Some(confirm) = &mut self.confirm else {
             return;
@@ -1001,6 +1001,8 @@ pub struct Dupes {
     /// How many files have the size of another, and what they hold: the
     /// most a search reads.
     pub candidates: Option<(u64, u64)>,
+    /// The generation of the scan they are being counted for, meanwhile.
+    counting: Option<u64>,
     /// Set while files are read.
     pub progress: Option<Arc<duplicates::Progress>>,
     /// How many files the last search dealt with.
@@ -1020,7 +1022,7 @@ impl Estiba {
     /// Notices that the scan was replaced or changed underneath. A new scan
     /// starts from nothing. What a deletion took away leaves the groups at
     /// once, and a group left with one file is no longer one.
-    fn sync_dupes(&mut self) {
+    fn sync_dupes(&mut self, cx: &mut Context<Self>) {
         let stamp = self.dupes_scan().map(|scan| scan.finished);
         if stamp != self.cleanup.dupes.scan_stamp {
             self.stop_dupes();
@@ -1034,12 +1036,34 @@ impl Estiba {
             self.cleanup.dupes.candidates = None;
             self.prune_dupes();
         }
+        let generation = self.scan_generation;
         if self.cleanup.page == Page::Duplicates
             && self.cleanup.dupes.candidates.is_none()
-            && let Some(scan) = self.dupes_scan()
+            && self.cleanup.dupes.counting != Some(generation)
+            && let Some(scan) = self.dupes_scan().cloned()
         {
-            let candidates = duplicates::candidates(scan);
-            self.cleanup.dupes.candidates = Some((candidates.files, candidates.bytes));
+            // A scan can change by itself every few seconds, and going
+            // through its files is too long for the window to wait on.
+            self.cleanup.dupes.counting = Some(generation);
+            cx.spawn(async move |this, cx| {
+                let counted = cx
+                    .background_spawn(async move {
+                        let candidates = duplicates::candidates(&scan);
+                        (candidates.files, candidates.bytes)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let dupes = &mut this.cleanup.dupes;
+                    if dupes.counting == Some(generation) {
+                        dupes.counting = None;
+                        if this.scan_generation == generation {
+                            this.cleanup.dupes.candidates = Some(counted);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 

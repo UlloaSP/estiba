@@ -125,6 +125,9 @@ pub struct DiskView {
     ages_of: (usize, u64),
     /// The file this scan was read from, when it was not measured just now.
     pub opened_from: Option<PathBuf>,
+    /// True when the disk changed faster than the scan could follow, so
+    /// that some of its numbers may be old.
+    pub missed: bool,
     /// An earlier scan of the same place, to compare this one with.
     pub earlier: Option<Arc<Scan>>,
     /// Whether the tree shows what changed since `earlier`.
@@ -162,6 +165,7 @@ impl Default for DiskView {
             ages: Vec::new(),
             ages_of: (0, 0),
             opened_from: None,
+            missed: false,
             earlier: None,
             comparing: false,
             changes: None,
