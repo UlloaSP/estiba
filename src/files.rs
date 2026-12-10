@@ -176,11 +176,11 @@ impl Drive {
     }
 }
 
-fn wide(text: &OsStr) -> Vec<u16> {
+pub fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn from_wide(buffer: &[u16]) -> String {
+pub fn from_wide(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..end])
 }
