@@ -92,10 +92,10 @@ And what it does not:
 - [x] Recycle Bin or permanent delete, with a confirmation that names the amount
 - [x] Totals and views update after deleting, without a rescan
 - [x] Warnings for system and in-use files
-- [ ] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
-- [ ] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
-- [ ] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
-- [ ] A log of what was deleted and how much it freed
+- [x] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
+- [x] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
+- [x] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
+- [x] A log of what was deleted and how much it freed
 
 ## The app itself
 

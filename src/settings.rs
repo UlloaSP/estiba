@@ -1,5 +1,7 @@
 //! What Estiba remembers between runs, kept as JSON under the user's app data
 //! folders: the settings, and the session a restart for an update hands over.
+//! The log of what was deleted lives next to the settings: `deleted.rs` reads
+//! and writes it.
 
 use std::{
     fs,
@@ -58,6 +60,10 @@ fn settings_file() -> Option<PathBuf> {
 
 fn session_file() -> Option<PathBuf> {
     Some(folder("LOCALAPPDATA")?.join("session.json"))
+}
+
+pub fn deleted_log_file() -> Option<PathBuf> {
+    Some(folder("APPDATA")?.join("deleted.jsonl"))
 }
 
 pub fn downloads_folder() -> Option<PathBuf> {

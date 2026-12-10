@@ -610,9 +610,7 @@ impl Estiba {
                     ));
                 }
             }
-            Mode::Deletion => {
-                left.push(files::plural(self.marks.len() as u64, "item", "items"));
-            }
+            Mode::Deletion => left.push(self.cleanup_summary()),
         }
 
         let hints: &[(&str, &str)] = match self.mode {
@@ -689,12 +687,7 @@ impl Estiba {
                 ("Ctrl+S", "Export"),
                 ("F5", "Rescan"),
             ],
-            Mode::Deletion => &[
-                ("Space", "Keep or skip"),
-                ("Del", "Remove from list"),
-                ("Enter", "Move to Recycle Bin"),
-                ("Shift+Del", "Delete permanently"),
-            ],
+            Mode::Deletion => self.cleanup_hints(),
         };
         let shown = if narrow { 2 } else { hints.len() };
 

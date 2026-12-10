@@ -18,6 +18,8 @@ use gpui::{
 
 use crate::{
     caution::Caution,
+    cleanup::Cleanup,
+    deleted,
     disk::DiskView,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
@@ -628,6 +630,7 @@ pub struct Estiba {
     pub marked_nodes: Rc<HashSet<u32>>,
 
     pub updates: Updates,
+    pub cleanup: Cleanup,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -717,6 +720,7 @@ impl Estiba {
                 recheck: false,
                 feed: None,
             },
+            cleanup: Cleanup::default(),
         };
         app.reload_tab(None);
         let marks: Vec<Entry> = session
@@ -1506,11 +1510,7 @@ impl Estiba {
             .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
         self.marked_paths = self.marks.iter().map(|mark| mark.path.clone()).collect();
         let nodes = match &self.shown_scan() {
-            Some(scan) => self
-                .marks
-                .iter()
-                .filter_map(|mark| scan.find(&mark.path))
-                .collect(),
+            Some(scan) => scan.find_all(self.marks.iter().map(|mark| mark.path.as_path())),
             None => HashSet::new(),
         };
         self.marked_nodes = Rc::new(nodes);
@@ -1642,12 +1642,20 @@ impl Estiba {
         });
         let started = SystemTime::now();
         cx.spawn(async move |this, cx| {
-            let targets = paths.clone();
-            let failures = cx
-                .background_spawn(async move { delete_paths(&targets, permanently) })
+            let (failures, gone) = cx
+                .background_spawn(async move {
+                    let mut before: Vec<deleted::Item> =
+                        paths.iter().map(|path| deleted::measure(path)).collect();
+                    let failures = delete_paths(&paths, permanently);
+                    before.retain(|item| !item.path.exists());
+                    (failures, before)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let gone = this.finish_delete(paths, failures, permanently);
+                let logged = gone.clone();
+                let gone: Vec<PathBuf> = gone.into_iter().map(|item| item.path).collect();
+                this.finish_delete(&gone, failures, permanently);
+                this.log_deletion(started, permanently, logged, cx);
                 if !permanently && !gone.is_empty() {
                     this.undo.push(Undo::Recycle {
                         paths: gone,
@@ -1660,20 +1668,19 @@ impl Estiba {
         .detach();
     }
 
-    /// Returns the paths that are really gone.
+    /// Takes the paths that are really gone out of the scan and the marks.
     fn finish_delete(
         &mut self,
-        paths: Vec<PathBuf>,
+        gone: &[PathBuf],
         failures: Vec<(PathBuf, String)>,
         permanently: bool,
-    ) -> Vec<PathBuf> {
+    ) {
         self.deleting = false;
-        let gone: Vec<PathBuf> = paths.into_iter().filter(|path| !path.exists()).collect();
         let mut freed = 0;
 
         if let Some(scan) = &mut self.scan {
             let scan = Arc::make_mut(scan);
-            for path in &gone {
+            for path in gone {
                 if let Some(node) = scan.find(path) {
                     freed += scan.node(node).size;
                     scan.remove(node);
@@ -1681,15 +1688,21 @@ impl Estiba {
             }
             self.scan_generation += 1;
         }
-        for path in &gone {
-            if let Some(mark) = self.marks.iter().find(|mark| &mark.path == path)
-                && self.scan.is_none()
-            {
-                freed += mark.size.unwrap_or(0);
-            }
+        let gone_paths: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
+        if self.scan.is_none() {
+            freed += self
+                .marks
+                .iter()
+                .filter(|mark| gone_paths.contains(mark.path.as_path()))
+                .filter_map(|mark| mark.size)
+                .sum::<u64>();
         }
-        self.marks
-            .retain(|mark| !gone.iter().any(|path| mark.path.starts_with(path)));
+        self.marks.retain(|mark| {
+            !mark
+                .path
+                .ancestors()
+                .any(|above| gone_paths.contains(above))
+        });
         self.after_files_changed(None);
 
         self.notice = Some(match failures.first() {
@@ -1715,7 +1728,6 @@ impl Estiba {
                 }
             }
         });
-        gone
     }
 
     /// Brings the lists, the totals and every tab up to date after files
@@ -2159,10 +2171,17 @@ impl Estiba {
             return;
         };
         self.release_media();
+        let recycled_at = match &step {
+            Undo::Recycle { at, .. } => Some(*at),
+            _ => None,
+        };
         cx.spawn(async move |this, cx| {
             let (change, notice) = cx.background_spawn(async move { undo_step(step) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.notice = Some(notice.into());
+                if let Some(at) = recycled_at {
+                    this.unlog_restored(at, change.appeared.clone(), cx);
+                }
                 this.files_changed(change, cx);
                 cx.notify();
             });
@@ -3169,6 +3188,9 @@ impl Estiba {
     }
 
     fn deletion_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        if self.cleanup_key(key, shift, cx) {
+            return;
+        }
         let last = self.marks.len().saturating_sub(1);
         let mut moved = true;
         match key {

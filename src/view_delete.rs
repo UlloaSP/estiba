@@ -8,7 +8,7 @@ use gpui::{
 use crate::{
     app::{Checked, Estiba},
     caution::Caution,
-    cleanup::name_of,
+    cleanup::{Page, name_of},
     files::{self, format_size, format_time},
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
@@ -19,6 +19,21 @@ const WARNINGS_SHOWN: usize = 4;
 
 impl Estiba {
     pub fn render_deletion(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.cleanup.page {
+            Page::Marked => self.render_marked(cx).into_any_element(),
+            Page::Suggestions => self.render_suggestions(cx).into_any_element(),
+            Page::Windows => self.render_held(cx).into_any_element(),
+            Page::Log => self.render_log(cx).into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_pages(cx))
+            .child(div().flex_1().min_h_0().flex().child(body))
+    }
+
+    fn render_marked(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.marks.is_empty() {
             return div()
                 .size_full()
@@ -43,6 +58,16 @@ impl Estiba {
                         .child("Press")
                         .child(keycap("M"))
                         .child("on any file or folder to add it here."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(c(TEXT_2))
+                        .child("Press")
+                        .child(keycap("Tab"))
+                        .child("to see what a scan suggests clearing."),
                 )
                 .into_any_element();
         }
