@@ -29,7 +29,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
 - **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
-- **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. What you copy or cut here pastes in Explorer and in other programs, and what you copy or cut there pastes here. A paste never overwrites: a name that is taken gets a number. A long copy shows its progress and can be cancelled. `Ctrl+Z` undoes the last step.
+- **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. What you copy or cut here pastes in Explorer and in other programs, and what you copy or cut there pastes here. When a name is taken, Estiba asks before it copies anything: keep both and the new one gets a number, skip it, or replace what is there, which goes to the Recycle Bin. A long copy shows its progress in the status bar, where you can pause it or stop it. Start another one meanwhile and it waits its turn; `Ctrl+J` lists them all. `Ctrl+Z` undoes the last step.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
 - **Suggestions.** After a scan, the deletion list has a second page with what is usually safe to clear: temp files nobody touched for a week, caches, downloads left alone for six months, empty folders, installers of programs you already have, and what developer tools leave behind, such as `node_modules`, `target`, `.venv` and package caches. Each one says why it is there. Nothing is marked until you add it.
 - **Duplicates.** The next page finds the files of a scan that have the same content. It compares sizes first, which the scan already knows, and reads only the files that share one. Each group says how much its extra copies take, and the groups that give back most come first. `M` adds a copy to the list and `A` adds all but one. One copy of a group always stays. Files under 64 KB are left out, and two names of one file (a hard link) are not two copies.
@@ -37,7 +37,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
-- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -65,7 +65,7 @@ You need the MSVC build tools. The Rust toolchain is pinned in `rust-toolchain.t
 cargo run --release
 ```
 
-To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens in a tab in front of the ones from last time.
+To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens in a tab in front of the ones from last time, or in the Estiba that is already running.
 
 ## Keys
 
@@ -83,6 +83,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `F2`                         | Rename                               |
 | `Ctrl+Shift+N`               | New folder                           |
 | `Ctrl+Z`                     | Undo the last file operation         |
+| `Ctrl+J`                     | List the copies and moves: `Space` pauses one, `Delete` stops it |
 | `V`                          | Next layout: columns, details, thumbnails |
 | `F3`                         | Open a second pane, or close it      |
 | `Tab`                        | Go to the other pane                 |
