@@ -119,6 +119,42 @@ impl SortKey {
     }
 }
 
+/// How a pane lays out the folder it shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// The folder between its parent and a preview.
+    #[default]
+    Columns,
+    /// One row for each entry, with its date, type and size in columns.
+    Details,
+    /// A picture for each entry.
+    Grid,
+}
+
+impl Layout {
+    pub fn next(self) -> Layout {
+        match self {
+            Layout::Columns => Layout::Details,
+            Layout::Details => Layout::Grid,
+            Layout::Grid => Layout::Columns,
+        }
+    }
+}
+
+/// What an entry is, in words: `PDF file`, `Folder`.
+pub fn kind(entry: &Entry) -> String {
+    if entry.is_dir {
+        return "Folder".to_string();
+    }
+    match entry.name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => {
+            format!("{} file", extension.to_uppercase())
+        }
+        _ => "File".to_string(),
+    }
+}
+
 fn extension(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => extension.to_lowercase(),

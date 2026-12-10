@@ -61,6 +61,25 @@ pub const PARENT_MIN_W: f32 = 150.;
 /// Each of two panes side by side takes this share.
 pub const PANE_SHARE: f32 = 0.3;
 pub const PANE_MIN_W: f32 = 290.;
+/// The share of the list in the columns layout. In the other two the
+/// preview takes it, and the list has the rest.
+pub const LIST_SHARE: f32 = 0.36;
+pub const PREVIEW_MIN_W: f32 = 280.;
+/// The share of the preview beside two panes that are not both in columns.
+pub const SPLIT_PREVIEW_SHARE: f32 = 0.25;
+/// The date and type columns of the details layout, and the narrowest pane
+/// that still has room for each.
+pub const DETAIL_DATE_W: f32 = 124.;
+pub const DETAIL_TYPE_W: f32 = 96.;
+/// The size meter, the gap after it and the size.
+pub const DETAIL_SIZE_W: f32 = 104.;
+pub const DETAIL_DATE_FROM: f32 = 460.;
+pub const DETAIL_TYPE_FROM: f32 = 560.;
+/// A thumbnail is at least this wide; a line of them shares out what is left.
+pub const GRID_TILE_W: f32 = 116.;
+pub const GRID_ROW_H: f32 = 120.;
+pub const GRID_THUMB_H: f32 = 84.;
+pub const GRID_PAD: f32 = 6.;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()

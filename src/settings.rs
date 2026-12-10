@@ -10,7 +10,10 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{files::SortKey, update::Track};
+use crate::{
+    files::{Layout, SortKey},
+    update::Track,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -19,6 +22,8 @@ pub struct Settings {
     pub update_track: Option<Track>,
     pub sort: SortKey,
     pub sort_descending: bool,
+    /// The layout a new tab starts in: the one chosen last.
+    pub layout: Layout,
     /// How loud previews play, from 0 to 1.
     pub volume: f64,
 }
@@ -29,6 +34,7 @@ impl Default for Settings {
             update_track: None,
             sort: SortKey::default(),
             sort_descending: false,
+            layout: Layout::default(),
             volume: 1.,
         }
     }
@@ -117,6 +123,7 @@ mod tests {
             update_track: Some(Track::Nightly),
             sort: SortKey::Size,
             sort_descending: true,
+            layout: Layout::Grid,
             volume: 0.4,
         };
         write(&path, &settings).unwrap();
@@ -124,6 +131,7 @@ mod tests {
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, Some(Track::Nightly));
         assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
+        assert_eq!(loaded.layout, Layout::Grid);
         assert_eq!(loaded.volume, 0.4);
 
         // A file from a newer or broken Estiba falls back to the defaults.
