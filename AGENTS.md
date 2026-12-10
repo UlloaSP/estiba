@@ -64,7 +64,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs`.
+- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs .github/scripts/winget-manifest.test.cjs`.
 - The toolchain is pinned in `rust-toolchain.toml`. GPUI 0.3 does not build with an older one.
 - Tests cover what needs no window: the scan, the treemap layout, formatting, and the release scripts. Add a test when the logic can break without anyone seeing it. Do not add one to prove a single fix.
 - The interface has no automated tests. Run `cargo run -- <folder>` and look at the result. Walk the flow as a user would, check the layout at both window sizes, and fix what looks rough before you hand back.
@@ -104,7 +104,8 @@ Most changes need no new documentation. The code can be read.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
 - `assets/`: fonts, icons and the logo, embedded in the exe by `src/assets.rs`. `build.rs` sets the exe's icon and makes the Media Foundation DLLs load on first use.
-- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called.
+- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called. `.github/scripts/winget-manifest.cjs` writes the winget manifest of a release.
+- `installer/`: the installer. `estiba.iss` is the Inno Setup script, `build.ps1` builds it from an exe, and `check.ps1` installs and uninstalls the result. `check.ps1` is for a CI runner: on the maintainer's machine it would uninstall the Estiba they use.
 
 ## Taste
 

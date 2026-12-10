@@ -110,6 +110,7 @@ And what it does not:
 ## Distribution
 
 - [x] Nightly and stable releases from CI, x64 and arm64
-- [ ] Installer and winget package
+- [x] Installer
+- [ ] winget package: the manifest is written with each stable release, and has still to be sent
 - [x] Updates inside the app: found, downloaded and checked in the background, installed with one restart; stable or nightly
 - [ ] Signed binaries

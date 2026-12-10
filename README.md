@@ -45,7 +45,9 @@ Estiba is early. Archives opened as folders are not there yet. Neither are drag 
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases) and run it. There is nothing to install: the `.exe` is the whole app, and the `.zip` holds the same exe with this readme and the licence. Each release has a build for x64 and one for ARM64.
+Download the installer from [Releases](https://github.com/UlloaSP/estiba/releases), the file that ends in `-setup.exe`, and run it. It installs for you alone, so it asks for no administrator rights. It puts Estiba in the Start menu, and Windows Settings can remove it again. The builds are not signed yet, so Windows may say it does not know who made them.
+
+If you would rather install nothing, take the plain `.exe` from the same release: it is the whole app. The `.zip` holds that exe with this readme and the licence. Each release has all three for x64 and for ARM64.
 
 After that, Estiba keeps itself up to date. It looks for a newer release when it starts and every two hours, downloads it in the background, and checks it against the release's checksums. Then **Restart to update** shows in the title bar. One click swaps the exe and brings back your tabs and your deletion list. Until you click, nothing changes.
 
