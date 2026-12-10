@@ -1,16 +1,21 @@
 //! Deletion list: review what is marked, then recycle or delete for good.
 
 use gpui::{
-    ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::{
-    app::Estiba,
+    app::{Checked, Estiba},
+    caution::Caution,
+    cleanup::name_of,
     files::{self, format_size, format_time},
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
 };
+
+/// How many warnings the dialog spells out before it counts the rest.
+const WARNINGS_SHOWN: usize = 4;
 
 impl Estiba {
     pub fn render_deletion(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -91,6 +96,12 @@ impl Estiba {
                         } else {
                             String::new()
                         };
+                        let warning = mark
+                            .cautions
+                            .iter()
+                            .map(Caution::note)
+                            .collect::<Vec<_>>()
+                            .join(" \u{b7} ");
                         let category = Category::from_name(&mark.name);
 
                         list_item(
@@ -174,6 +185,23 @@ impl Estiba {
                                                                     .flex_none()
                                                                     .text_color(c(TEXT_2))
                                                                     .child(note),
+                                                            )
+                                                        })
+                                                        .when(!warning.is_empty(), |line| {
+                                                            line.child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .max_w(px(380.))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(4.))
+                                                                    .text_color(c(TEXT))
+                                                                    .child(icon(
+                                                                        "icons/triangle-alert.svg",
+                                                                        12.,
+                                                                        TEXT,
+                                                                    ))
+                                                                    .child(clipped(warning)),
                                                             )
                                                         })
                                                         .child(
@@ -281,6 +309,11 @@ impl Estiba {
                 .find(|drive| mark.path.starts_with(&drive.root))
         });
         let busy = self.deleting || kept == 0;
+        let warned = self
+            .marks
+            .iter()
+            .filter(|mark| mark.keep && !mark.cautions.is_empty())
+            .count();
 
         let fact = |label: &'static str, value: String| {
             div()
@@ -366,6 +399,22 @@ impl Estiba {
                             )),
                     )
             })
+            .when(warned > 0, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .pt(px(2.))
+                                .child(icon("icons/triangle-alert.svg", 14., TEXT)),
+                        )
+                        .child(div().flex_1().min_w_0().child(format!(
+                            "{} a warning. The note under each name says why.",
+                            files::plural(warned as u64, "item carries", "items carry")
+                        ))),
+                )
+            })
             .child(
                 div()
                     .pt(px(4.))
@@ -407,5 +456,168 @@ impl Estiba {
                         "Moving to the Recycle Bin frees the space only after you empty the bin.",
                     ),
             )
+    }
+
+    /// Asks before deleting for good, and before anything that carries a
+    /// warning goes to the Recycle Bin. It names the amount and the warnings.
+    pub fn render_confirm(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(confirm) = &self.confirm else {
+            return div().into_any_element();
+        };
+        let count = confirm.paths.len();
+        let items = files::plural(count as u64, "item", "items");
+        let (title, explanation, proceed, kind) = if confirm.permanently {
+            (
+                format!("Delete {items} permanently?"),
+                "These files skip the Recycle Bin and cannot be restored.",
+                if confirm.total > 0 {
+                    format!("Delete {} permanently", format_size(confirm.total))
+                } else {
+                    "Delete permanently".to_string()
+                },
+                ButtonKind::DangerFill,
+            )
+        } else {
+            (
+                format!("Move {items} to the Recycle Bin?"),
+                if count == 1 {
+                    "It carries a warning. You can restore it from the Recycle Bin."
+                } else {
+                    "Some of them carry a warning. You can restore them from the Recycle Bin."
+                },
+                "Move to Recycle Bin".to_string(),
+                ButtonKind::Primary,
+            )
+        };
+        let paths = confirm.paths.iter().take(5).map(|path| {
+            clipped(path.display().to_string())
+                .font_family(MONO_FONT)
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(c(TEXT_2))
+        });
+        let warnings = confirm
+            .cautions
+            .iter()
+            .take(WARNINGS_SHOWN)
+            .map(|(path, caution)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("icons/triangle-alert.svg", 14., TEXT))
+                    .child(clipped(name_of(path)).flex_none().max_w(px(200.)))
+                    .child(clipped(caution.note()).flex_1().text_color(c(TEXT_2)))
+            });
+        let more_warnings = confirm.cautions.len().saturating_sub(WARNINGS_SHOWN);
+
+        div()
+            .id("scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(scrim())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("confirm")
+                    .occlude()
+                    .w(px(520.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .rounded(px(6.))
+                    .bg(c(DECK))
+                    .border_1()
+                    .border_color(c(if confirm.permanently { DANGER } else { LINE_2 }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(div().text_color(c(TEXT_2)).child(explanation))
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(4.))
+                            .bg(c(CHROME))
+                            .children(paths)
+                            .when(count > 5, |list| {
+                                list.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(c(TEXT_3))
+                                        .child(format!("and {} more", count - 5)),
+                                )
+                            }),
+                    )
+                    .when(!confirm.cautions.is_empty(), |dialog| {
+                        dialog.child(div().flex().flex_col().gap(px(4.)).children(warnings).when(
+                            more_warnings > 0,
+                            |list| {
+                                list.child(
+                                    div()
+                                        .pl(px(22.))
+                                        .text_size(px(12.))
+                                        .text_color(c(TEXT_3))
+                                        .child(format!("and {more_warnings} more with a warning")),
+                                )
+                            },
+                        ))
+                    })
+                    .when(confirm.checked != Checked::Done, |dialog| {
+                        dialog.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(c(TEXT_3))
+                                .child("Looking for files in use\u{2026}"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                button(
+                                    "confirm-cancel",
+                                    "Cancel",
+                                    ButtonKind::Plain,
+                                    !confirm.on_delete_button,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button("confirm-delete", proceed, kind, confirm.on_delete_button)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.confirm_delete(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }

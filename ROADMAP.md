@@ -91,7 +91,7 @@ And what it does not:
 - [x] Running total of space to be freed
 - [x] Recycle Bin or permanent delete, with a confirmation that names the amount
 - [x] Totals and views update after deleting, without a rescan
-- [ ] Warnings for system and in-use files
+- [x] Warnings for system and in-use files
 - [ ] Suggestions: temp files, caches, old downloads, empty folders, installers already installed
 - [ ] Developer leftovers found by name: `node_modules`, `target`, `.venv`, package caches
 - [ ] What Windows itself is holding: hibernation file, page file, update leftovers, restore points
