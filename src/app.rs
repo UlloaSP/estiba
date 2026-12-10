@@ -26,6 +26,7 @@ use crate::{
     scan::{self, Progress, Scan},
     session,
     settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
+    sizes::Sizes,
     syntax,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
@@ -856,6 +857,7 @@ pub struct Estiba {
     pub updates: Updates,
     pub cleanup: Cleanup,
     pub session: session::Kept,
+    pub sizes: Sizes,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     /// What the settings dialog changes, as it is on disk.
@@ -962,6 +964,7 @@ impl Estiba {
             },
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
+            sizes: Sizes::default(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -1064,7 +1067,7 @@ impl Estiba {
         }
         tab.selected
             .retain(|path| tab.entries.iter().any(|entry| &entry.path == path));
-        Self::fill_sizes(tab, scan.as_deref());
+        Self::fill_sizes(tab, scan.as_deref(), &self.sizes);
         tab.apply_filter(show_hidden, order);
         if let Some(wanted) = wanted {
             tab.put_cursor_on(&wanted);
@@ -1146,6 +1149,14 @@ impl Estiba {
                         if taken.is_err() {
                             return;
                         }
+                    }
+                    let inside = changes.take_inside();
+                    if !inside.is_empty()
+                        && this
+                            .update(cx, |this, cx| this.changed_inside(inside, cx))
+                            .is_err()
+                    {
+                        return;
                     }
                 }
             });
@@ -1337,6 +1348,7 @@ impl Estiba {
         };
         let before = under_cursor(self.tab());
         let entries = Rc::new(entries);
+        let measured = &self.sizes;
         Self::each_pane(&mut self.tabs, |tab| {
             if tab.dir == folder {
                 let keep = tab.current().map(|entry| entry.path.clone());
@@ -1344,7 +1356,7 @@ impl Estiba {
                 tab.error = None;
                 tab.selected
                     .retain(|path| entries.iter().any(|entry| &entry.path == path));
-                Self::fill_sizes(tab, scan.as_deref());
+                Self::fill_sizes(tab, scan.as_deref(), measured);
                 tab.apply_filter(show_hidden, order);
                 if let Some(keep) = keep {
                     tab.put_cursor_on(&keep);
@@ -1375,7 +1387,9 @@ impl Estiba {
         }
     }
 
-    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>) {
+    /// The size of each entry of a pane. A folder has the one the scan
+    /// gives it, and where no scan covers it, the one it was measured at.
+    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>, measured: &Sizes) {
         let folder = scan.and_then(|scan| scan.find(&tab.dir).map(|node| (scan, node)));
         let known: HashMap<String, u64> = match folder {
             Some((scan, node)) => scan
@@ -1393,7 +1407,10 @@ impl Estiba {
             .iter()
             .map(|entry| {
                 if entry.is_dir {
-                    known.get(&entry.name.to_lowercase()).copied()
+                    known
+                        .get(&entry.name.to_lowercase())
+                        .copied()
+                        .or_else(|| measured.of(&entry.path))
                 } else {
                     Some(entry.size)
                 }
@@ -1402,10 +1419,11 @@ impl Estiba {
         tab.folder_total = tab.sizes.iter().flatten().sum();
     }
 
-    fn refresh_sizes(&mut self) {
+    pub(crate) fn refresh_sizes(&mut self) {
         let scan = self.settled_scan();
+        let measured = &self.sizes;
         Self::each_pane(&mut self.tabs, |tab| {
-            Self::fill_sizes(tab, scan.as_deref());
+            Self::fill_sizes(tab, scan.as_deref(), measured);
         });
         if self.sort == SortKey::Size {
             self.resort();
@@ -2444,6 +2462,7 @@ impl Estiba {
             self.scan_generation += 1;
         }
         self.tell_running_scan(gone, &[]);
+        self.sizes_touched(gone);
         let gone_paths: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
         if self.scan.is_none() {
             freed += self
@@ -2598,6 +2617,8 @@ impl Estiba {
             }
         }
         self.tell_running_scan(&change.gone, &change.appeared);
+        let renamed = change.renamed.iter().flat_map(|(from, to)| [from, to]);
+        self.sizes_touched(change.gone.iter().chain(&change.appeared).chain(renamed));
         self.after_files_changed(change.select);
 
         if measure.is_empty() {
@@ -4340,6 +4361,7 @@ impl Estiba {
                 "r" => {
                     self.refresh_drives();
                     self.reload_tab(None);
+                    self.measure_again();
                 }
                 "a" if self.mode == Mode::Browse => self.run_action(Action::SelectAll, cx),
                 "i" if self.mode == Mode::Browse => self.run_action(Action::Invert, cx),
@@ -4480,6 +4502,7 @@ impl Estiba {
             "f5" => {
                 self.refresh_drives();
                 self.reload_tab(None);
+                self.measure_again();
             }
             "escape" => {
                 // One thing per press: the selection and the filter first,

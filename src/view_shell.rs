@@ -29,6 +29,7 @@ impl Render for Estiba {
         self.sync_pdf(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
+        self.sync_sizes(cx);
         self.sync_session(cx);
         self.sync_clipboard();
         self.sync_viewer(window, cx);
@@ -630,6 +631,10 @@ impl Estiba {
                 let mut summary = files::plural(tab.view.len() as u64, "item", "items");
                 if tab.folder_total > 0 {
                     summary.push_str(&format!(", {}", format_size(tab.folder_total)));
+                    // The folders still being measured are not in it yet.
+                    if self.measuring(tab) {
+                        summary.push_str(" so far");
+                    }
                 }
                 left.push(summary);
                 if !tab.selected.is_empty() {

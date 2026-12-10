@@ -64,7 +64,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs`.
+- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs .github/scripts/winget-manifest.test.cjs`.
 - The toolchain is pinned in `rust-toolchain.toml`. GPUI 0.3 does not build with an older one.
 - Tests cover what needs no window: the scan, the treemap layout, formatting, and the release scripts. Add a test when the logic can break without anyone seeing it. Do not add one to prove a single fix.
 - The interface has no automated tests. Run `cargo run -- <folder>` and look at the result. Walk the flow as a user would, check the layout at both window sizes, and fix what looks rough before you hand back.
@@ -99,12 +99,13 @@ Most changes need no new documentation. The code can be read.
 - `src/cleanup.rs`: the state of clearing out beyond the marks: the look for warnings before something is deleted, the pages of the deletion list, the suggestions with their cursor, the search for duplicates and its groups, the look at what Windows holds, and the log of deletions as the page shows it. `src/caution.rs`: what makes a warning, without GPUI: the places that belong to Windows, and the files a program has open. `src/suggest.rs`: what a scan suggests clearing and why, also without GPUI. `src/duplicates.rs`: which files of a scan have the same content, the same. `src/held.rs`: what Windows itself keeps on a drive and how it is given back, the same. `src/deleted.rs`: the log of what was deleted, read and written, the same.
 - `src/scan.rs`: the parallel scan and its tree. `src/listing.rs`: one folder read with sizes on disk and file numbers. `src/mft.rs`: an NTFS drive measured from its file table, the copy of Estiba that reads the table with administrator rights, and the pipe between the two. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
 - `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/pdf.rs`: the pages of a PDF as pictures, also from Windows. `src/photo.rs`: a picture file as pixels, upright and turned as asked. `src/thumb.rs`: the thumbnail Windows keeps for a file. `src/clip.rs`: the files on the Windows clipboard. `src/watch.rs`: hearing from Windows when a folder changes. `src/syntax.rs`: what to colour in a line of code. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
-- `src/settings.rs`: what is kept between runs. `src/settings_dialog.rs`: the rows of the settings dialog and what choosing in one does. A new setting is a field of `Choices` in the first and a `Row` in the second. `src/session.rs`: the open tabs as they are kept, and when they are written. `src/instance.rs`: finding the Estiba that is already running and handing it a folder, without GPUI.
+- `src/settings.rs`: what is kept between runs. `src/settings_dialog.rs`: the rows of the settings dialog and what choosing in one does. A new setting is a field of `Choices` in the first and a `Row` in the second. `src/session.rs`: the open tabs as they are kept, and when they are written. `src/sizes.rs`: the sizes of the folders in a list where no scan covers them, measured in the background and kept. `src/instance.rs`: finding the Estiba that is already running and handing it a folder, without GPUI.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
 - `assets/`: fonts, icons and the logo, embedded in the exe by `src/assets.rs`. `build.rs` sets the exe's icon and makes the Media Foundation DLLs load on first use.
-- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called.
+- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called. `.github/scripts/winget-manifest.cjs` writes the winget manifest of a release.
+- `installer/`: the installer. `estiba.iss` is the Inno Setup script, `build.ps1` builds it from an exe, and `check.ps1` installs and uninstalls the result. `check.ps1` is for a CI runner: on the maintainer's machine it would uninstall the Estiba they use.
 
 ## Taste
 

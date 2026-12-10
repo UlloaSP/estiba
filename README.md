@@ -39,14 +39,16 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Settings.** `Ctrl+,` or the cog at the top right. Start with the tabs of last time or with one folder of your choice. Let `Enter` give a picture the whole window instead of handing it to another program. Let `Space` look at a file instead of selecting it: a picture fills the window, and music and video play or pause.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
-- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folders show their size while you browse, with no scan: Estiba measures the ones on show in the background, keeps what it found for the next visit, and measures a folder again when something inside it changes. After a scan the sizes come from the scan.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases) and run it. There is nothing to install: the `.exe` is the whole app, and the `.zip` holds the same exe with this readme and the licence. Each release has a build for x64 and one for ARM64.
+Download the installer from [Releases](https://github.com/UlloaSP/estiba/releases), the file that ends in `-setup.exe`, and run it. It installs for you alone, so it asks for no administrator rights. It puts Estiba in the Start menu, and Windows Settings can remove it again. The builds are not signed yet, so Windows may say it does not know who made them.
+
+If you would rather install nothing, take the plain `.exe` from the same release: it is the whole app. The `.zip` holds that exe with this readme and the licence. Each release has all three for x64 and for ARM64.
 
 After that, Estiba keeps itself up to date. It looks for a newer release when it starts and every two hours, downloads it in the background, and checks it against the release's checksums. Then **Restart to update** shows in the title bar. One click swaps the exe and brings back your tabs and your deletion list. Until you click, nothing changes.
 

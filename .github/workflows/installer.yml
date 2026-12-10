@@ -1,0 +1,43 @@
+name: Installer
+
+# Builds the installer when its script changes, installs it on the runner and
+# uninstalls it again. The release workflow does the same with the real exe.
+on:
+  pull_request:
+    paths:
+      - installer/**
+      - .github/workflows/installer.yml
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Installer ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # The installer wraps whatever exe it is given, so a small program of
+      # Windows stands in for Estiba here and saves a build.
+      - name: Build installer
+        shell: pwsh
+        run: ./installer/build.ps1 -Exe "$env:SystemRoot\System32\whoami.exe" -Version 0.0.0-check -Arch ${{ matrix.arch }} -Out dist
+
+      - name: Check installer
+        shell: pwsh
+        run: ./installer/check.ps1 -Setup "dist/estiba-0.0.0-check-windows-${{ matrix.arch }}-setup.exe" -Version 0.0.0-check

@@ -118,7 +118,7 @@ jobs:
         run: cargo test --locked
 
       - name: Test release scripts
-        run: node --test .github/scripts/release-meta.test.cjs
+        run: node --test .github/scripts/release-meta.test.cjs .github/scripts/winget-manifest.test.cjs
 
   build:
     name: Build Windows ${{ matrix.arch }}
@@ -172,6 +172,17 @@ jobs:
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Copy-Item "target/${{ matrix.target }}/release/estiba.exe" "dist/$name.exe"
 
+      # The installer puts the same exe under the user's own programs, where
+      # Estiba can still replace it when it updates.
+      - name: Build installer
+        shell: pwsh
+        run: ./installer/build.ps1 -Exe "target/${{ matrix.target }}/release/estiba.exe" -Version "${{ needs.resolve.outputs.version }}" -Arch ${{ matrix.arch }} -Out dist
+
+      # Installs it on the runner, looks at what it left, and uninstalls it.
+      - name: Check installer
+        shell: pwsh
+        run: ./installer/check.ps1 -Setup "dist/estiba-${{ needs.resolve.outputs.version }}-windows-${{ matrix.arch }}-setup.exe" -Version "${{ needs.resolve.outputs.version }}"
+
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -190,6 +201,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve.outputs.ref }}
+          path: source
+          sparse-checkout: .github/scripts
+
       - name: Download builds
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -237,3 +255,18 @@ jobs:
             if [[ -n "$PREVIOUS_TAG" ]]; then args+=(--notes-start-tag "$PREVIOUS_TAG"); fi
           fi
           gh release create "$TAG" release-assets/* "${args[@]}"
+
+      # Nothing here sends it to winget: the maintainer does that by hand, with
+      # the files this leaves on the run. A nightly never goes to winget.
+      - name: Write winget manifest
+        if: needs.resolve.outputs.channel != 'nightly'
+        run: node source/.github/scripts/winget-manifest.cjs "${{ needs.resolve.outputs.version }}" release-assets/SHA256SUMS winget
+
+      - name: Upload winget manifest
+        if: needs.resolve.outputs.channel != 'nightly'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winget-manifest
+          path: winget
+          if-no-files-found: error
+          retention-days: 90

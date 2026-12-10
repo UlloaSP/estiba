@@ -33,7 +33,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Network shares, WSL and long paths
 - [ ] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
-- [ ] Folder sizes measured in the background, without a scan
+- [x] Folder sizes measured in the background, without a scan
 - [ ] Compare two folders and sync one to the other
 - [ ] Git status next to files in a repository
 - [ ] Tags and colour labels
@@ -111,6 +111,7 @@ And what it does not:
 ## Distribution
 
 - [x] Nightly and stable releases from CI, x64 and arm64
-- [ ] Installer and winget package
+- [x] Installer
+- [ ] winget package: the manifest is written with each stable release, and has still to be sent
 - [x] Updates inside the app: found, downloaded and checked in the background, installed with one restart; stable or nightly
 - [ ] Signed binaries

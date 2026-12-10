@@ -43,6 +43,18 @@ static WALKERS: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         .expect("the threads that read folders start")
 });
 
+/// The threads that measure one folder for a file list. Half of the cores:
+/// nobody asked for this number, so it must not slow down what they did
+/// ask for.
+static MEASURERS: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
+    rayon::ThreadPoolBuilder::new()
+        .num_threads((cores / 2).max(1))
+        .thread_name(|index| format!("measure-{index}"))
+        .build()
+        .expect("the threads that measure folders start")
+});
+
 #[derive(Clone)]
 pub struct Node {
     /// Shared with what the walk found, so that a look at a running scan
@@ -402,6 +414,47 @@ fn sorted_extensions(extensions: &HashMap<Box<str>, (u64, u64)>) -> Vec<Extensio
             .then_with(|| a.extension.cmp(&b.extension))
     });
     stats
+}
+
+/// How much a folder holds with everything below it, and nothing else about
+/// it. A file with several names inside the folder counts once. `None` when
+/// `cancel` was set meanwhile.
+pub fn measure(folder: &Path, cancel: &AtomicBool) -> Option<u64> {
+    let seen = Mutex::new(HashSet::new());
+    let bytes = MEASURERS.install(|| weigh(folder, cancel, &seen));
+    (!cancel.load(Ordering::Relaxed)).then_some(bytes)
+}
+
+fn weigh(folder: &Path, cancel: &AtomicBool, seen: &Mutex<HashSet<u64>>) -> u64 {
+    if cancel.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    let mut bytes = 0u64;
+    // A folder that cannot be read counts for nothing, as in a scan.
+    let _ = listing::list(folder, |item| {
+        if item.is_dir {
+            folders.push(folder.join(&*item.name));
+        } else if item.id == 0 {
+            bytes += item.size;
+        } else {
+            files.push((item.id, item.size));
+        }
+    });
+    if !files.is_empty() {
+        let mut seen = seen.lock().unwrap();
+        bytes += files
+            .into_iter()
+            .filter(|&(id, _)| seen.insert(id))
+            .map(|(_, size)| size)
+            .sum::<u64>();
+    }
+    bytes
+        + folders
+            .into_par_iter()
+            .map(|folder| weigh(&folder, cancel, seen))
+            .sum::<u64>()
 }
 
 /// Returns `None` when the scan was cancelled.
@@ -1380,6 +1433,26 @@ mod tests {
         let films = scan.filtered(&Query::parse(".mp4"), SystemTime::now());
         assert_eq!(films.total(), 5000);
         assert_eq!(films.node(ROOT).files, 2);
+    }
+
+    #[test]
+    fn a_folder_is_measured_without_a_tree() {
+        let dir = fixture("measure");
+        // Where hard links cannot be made there is none to count twice.
+        let _ = fs::hard_link(
+            dir.join("media/clips/holiday.mp4"),
+            dir.join("media/same-film.mp4"),
+        );
+        let whole = measure(&dir, &AtomicBool::new(false));
+        let media = measure(&dir.join("media"), &AtomicBool::new(false));
+        let stopped = measure(&dir, &AtomicBool::new(true));
+        let missing = measure(&dir.join("nowhere"), &AtomicBool::new(false));
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(whole, Some(6040));
+        assert_eq!(media, Some(5700));
+        assert_eq!(stopped, None);
+        assert_eq!(missing, Some(0));
     }
 
     #[test]
