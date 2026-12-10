@@ -31,7 +31,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Compress to zip and extract here
 - [ ] Recycle Bin as a folder, with restore
 - [ ] Network shares, WSL and long paths
-- [ ] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
+- [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
 - [ ] Compare two folders and sync one to the other
