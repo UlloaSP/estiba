@@ -2820,8 +2820,10 @@ impl Estiba {
         } else {
             "Copied"
         };
-        if count > 0 || (outcome.failures.is_empty() && !outcome.cancelled) {
+        if count > 0 {
             parts.push(format!("{verb} {}.", files::plural(count, "item", "items")));
+        } else if outcome.failures.is_empty() && !outcome.cancelled {
+            parts.push(format!("Nothing was {}.", verb.to_lowercase()));
         }
         if outcome.cancelled {
             parts.push(if count > 0 {
