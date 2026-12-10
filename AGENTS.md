@@ -98,10 +98,12 @@ Most changes need no new documentation. The code can be read.
 - `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter.
 - `src/cleanup.rs`: the state of clearing out beyond the marks: the look for warnings before something is deleted. `src/caution.rs`: what makes a warning, without GPUI: the places that belong to Windows, and the files a program has open.
 - `src/scan.rs`: the parallel scan and its tree. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
+- `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
+- `src/settings.rs`: what is kept between runs.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
-- `assets/`: fonts, icons and the logo, embedded in the exe by `src/assets.rs`. `build.rs` sets the exe's icon.
+- `assets/`: fonts, icons and the logo, embedded in the exe by `src/assets.rs`. `build.rs` sets the exe's icon and makes the Media Foundation DLLs load on first use.
 - `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called.
 
 ## Taste

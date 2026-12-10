@@ -308,6 +308,21 @@ pub fn format_count(count: u64) -> String {
     out
 }
 
+/// A length of time as a player shows it: `0:07`, `4:06`, `1:02:45`.
+pub fn format_duration(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.) as u64
+    } else {
+        0
+    };
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 pub fn plural(count: u64, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
@@ -358,6 +373,15 @@ pub fn ancestors(path: &Path) -> Vec<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations() {
+        assert_eq!(format_duration(0.), "0:00");
+        assert_eq!(format_duration(7.9), "0:07");
+        assert_eq!(format_duration(246.), "4:06");
+        assert_eq!(format_duration(3765.), "1:02:45");
+        assert_eq!(format_duration(f64::NAN), "0:00");
+    }
 
     #[test]
     fn sizes() {

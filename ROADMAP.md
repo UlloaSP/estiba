@@ -46,8 +46,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Folder summary: contents, size, split by file type, largest children
 - [ ] Syntax highlighting
 - [ ] More image formats (avif, heic, raw)
-- [ ] Audio with waveform and tags
-- [ ] Video with scrubbing
+- [x] Audio with waveform and tags
+- [x] Video with scrubbing
 - [ ] PDF
 - [ ] Hex view for anything else
 - [ ] Full-window viewer: zoom, rotate, next and previous, slideshow

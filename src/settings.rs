@@ -10,13 +10,26 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{files::SortKey, update::Track};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// `None` follows the running build: a nightly stays on nightlies.
     pub update_track: Option<Track>,
     pub sort: SortKey,
     pub sort_descending: bool,
+    /// How loud previews play, from 0 to 1.
+    pub volume: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            update_track: None,
+            sort: SortKey::default(),
+            sort_descending: false,
+            volume: 1.,
+        }
+    }
 }
 
 /// The tabs and the deletion list, so that a restart loses neither.
@@ -98,17 +111,20 @@ mod tests {
             update_track: Some(Track::Nightly),
             sort: SortKey::Size,
             sort_descending: true,
+            volume: 0.4,
         };
         write(&path, &settings).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("\"nightly\""));
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, Some(Track::Nightly));
         assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
+        assert_eq!(loaded.volume, 0.4);
 
         // A file from a newer or broken Estiba falls back to the defaults.
         fs::write(&path, "{\"update_track\": \"weekly\", \"theme\": 3}").unwrap();
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, None);
+        assert_eq!(loaded.volume, 1.);
         fs::remove_file(&path).unwrap();
     }
 }

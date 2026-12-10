@@ -198,8 +198,9 @@ No state uses a coloured strip on one side. Emphasis comes only from fill, inver
 All previews: media first (if any), then the name (15/600), then a two-column key-value list (labels `text-3`, 104px column), then actions.
 
 - **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with.
-- **Video**: frame, then transport: 32px round play button in `bone`, elapsed, scrub track (4px; played part in `bone`; 12px thumb with a 3px `hold` halo), total, volume. Hovering the track shows a 128px thumbnail with the time above it and a tick on the track. Type, duration, video and audio streams, size, modified.
-- **Audio**: 112px cover + title, artist, album from tags. Waveform 72px tall, 1px bars with 1px gaps, played part `bone`, rest `#414C49`. Click to seek. Transport: back 10 s, play, forward 10 s, position, volume. Then file name and track, year, genre, format, bit rate, size, modified.
+- **Video**: frame, then transport: 32px round play button in `bone`, elapsed, scrub track (4px; played part in `bone`; 12px thumb with a 3px `hold` halo), total, volume (a 16px speaker that mutes, and a 64px track). A click on the frame plays or pauses. A paused video shows a frame from a little way in, since the first one is often black. Name, then type, length, picture size and frame rate, sound, bit rate, size, modified.
+- **Audio**: 112px cover + title, artist, album from tags; without a cover, the 56px bordered glyph, and without a title, the file name. Waveform 72px tall, 1px bars with 1px gaps, played part `bone`, rest `#414C49`; it fills in from the left while the file is read. Click or drag to seek. Transport: back 10 s, play, forward 10 s, position, volume. Then type, length, sound, bit rate, file name, year, genre, size, modified.
+- **A file Windows cannot play** gets the "nothing to show" preview with that sentence. Nothing plays until it is asked to, and it stops when the cursor leaves the file.
 - **Text and code**: a line under the name with language, encoding and line endings on the left and "34 lines shown of 214" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
 - **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
 - **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
@@ -219,6 +220,9 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
 | Ctrl+Shift+N | New folder | — | — |
 | Ctrl+Z | Undo the last file operation | — | — |
+| P | Play or pause the audio or video under the cursor | — | — |
+| , and . | Back and forward 10 s | — | — |
+| - and + | Volume | — | — |
 | S, Shift+S | Next sort order, reverse it | — | — |
 | Shift+F10, Menu | Menu for the cursor item | — | — |
 | M | Mark or unmark for deletion | Mark or unmark | — |
