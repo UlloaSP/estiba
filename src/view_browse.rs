@@ -4,11 +4,11 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
+    AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
     HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, RenderImage, SharedString,
     Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, canvas, div,
-    fill, img, point, prelude::FluentBuilder, px, relative, size, uniform_list,
+    fill, img, outline, point, prelude::FluentBuilder, px, relative, size, uniform_list,
 };
 
 use crate::{
@@ -524,7 +524,29 @@ impl Estiba {
                 .child(buttons)
         };
         let pane = |left: bool, head: gpui::Div, cx: &mut Context<Self>| {
-            column(head, self.pane_list(left, cx))
+            let list = div()
+                .size_full()
+                .relative()
+                .child(self.pane_list(left, cx))
+                .when(
+                    self.band.as_ref().is_some_and(|band| band.left == left),
+                    |list| list.child(self.band_box(cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.focus_pane(left);
+                        this.start_band(
+                            left,
+                            event.position.x.into(),
+                            event.position.y.into(),
+                            event.modifiers.control,
+                        );
+                        cx.notify();
+                    }),
+                )
+                .into_any_element();
+            column(head, list)
                 .id(if left { "pane-left" } else { "pane-right" })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -598,6 +620,64 @@ impl Estiba {
             .child(preview)
     }
 
+    /// The box being dragged over a pane. It follows the pointer wherever
+    /// it goes while the button is down, and it is drawn once the pointer
+    /// has gone far enough to mean one.
+    fn band_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let estiba = cx.entity();
+        let tab = self.tab();
+        let corners = self.band.as_ref().filter(|band| band.drawn).map(|band| {
+            let (left, top, _, scrolled) = tab.list_frame();
+            let from = point(px(left + band.from.0), px(top + scrolled + band.from.1));
+            (from, point(px(band.to.0), px(band.to.1)))
+        });
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some((from, to)) = corners {
+                    let drawn = Bounds::from_corners(
+                        point(from.x.min(to.x), from.y.min(to.y)),
+                        point(from.x.max(to.x), from.y.max(to.y)),
+                    )
+                    .intersect(&bounds);
+                    window.paint_quad(fill(drawn, c(SELECT).opacity(0.4)));
+                    window.paint_quad(outline(drawn, c(SELECT_2), BorderStyle::Solid));
+                }
+                window.on_mouse_event({
+                    let estiba = estiba.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            estiba.update(cx, |this, cx| {
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    this.drag_band(
+                                        event.position.x.into(),
+                                        event.position.y.into(),
+                                    );
+                                } else {
+                                    this.end_band();
+                                }
+                                cx.notify();
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        estiba.update(cx, |this, cx| {
+                            this.end_band();
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
     /// What an entry of a pane answers to, as a row or as a thumbnail: a
     /// click puts the cursor on it, a second one opens it, and the right
     /// button opens its menu.
@@ -610,12 +690,7 @@ impl Estiba {
         div()
             .id((if left { "entry-left" } else { "entry-right" }, position))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.input = None;
-                this.focus_pane(left);
-                this.set_cursor(position);
-                if event.click_count() >= 2 {
-                    this.open_current(cx);
-                }
+                this.click_entry(left, position, event.modifiers(), event.click_count(), cx);
                 cx.notify();
             }))
             .on_mouse_down(

@@ -130,6 +130,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
+- **Selecting with the mouse**: a click takes the cursor and lets the selection go. Shift+click selects from the last click to this one. Ctrl+click adds one entry or takes it out. A drag over the list draws a box, `select` at 40% with a 1px `select-2` border, and selects every row or thumbnail it touches; with Ctrl held it adds to what was selected. Past the top or the bottom the list scrolls under it. A click on empty space lets the selection go.
 - **A cut item** stays in its row at 45% opacity until it is pasted.
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
@@ -225,9 +226,10 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | → / l / Enter | Enter folder or open file | Expand folder | — |
 | ← / h / Backspace | Parent folder | Collapse, then go to parent | — |
 | Home / g, End / G | First, last | First, last | First, last |
-| Shift+↑ / ↓ | Extend selection | — | — |
+| Shift+↑ / ↓, Shift+Home / End / Page | Select from where the first one started to the cursor. In thumbnails, Shift+← / → too | — | — |
 | Space | Toggle selection, move down | Toggle selection | Keep or skip item |
 | Ctrl+A | Select all | — | — |
+| Ctrl+I | Invert the selection | — | — |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
 | Ctrl+Shift+N | New folder | — | — |
 | Ctrl+Z | Undo the last file operation | — | — |
