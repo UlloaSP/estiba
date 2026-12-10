@@ -37,7 +37,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
-- **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -65,7 +65,7 @@ You need the MSVC build tools. The Rust toolchain is pinned in `rust-toolchain.t
 cargo run --release
 ```
 
-To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
+To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens in a tab in front of the ones from last time.
 
 ## Keys
 

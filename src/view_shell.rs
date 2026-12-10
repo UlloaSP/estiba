@@ -29,6 +29,7 @@ impl Render for Estiba {
         self.sync_pdf(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
+        self.sync_session(cx);
         self.sync_clipboard();
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
