@@ -131,7 +131,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
 - **Selecting with the mouse**: a click takes the cursor and lets the selection go. Shift+click selects from the last click to this one. Ctrl+click adds one entry or takes it out. A drag over the list draws a box, `select` at 40% with a 1px `select-2` border, and selects every row or thumbnail it touches; with Ctrl held it adds to what was selected. Past the top or the bottom the list scrolls under it. A click on empty space lets the selection go.
-- **A cut item** stays in its row at 45% opacity until it is pasted.
+- **A cut item** stays in its row at 45% opacity until it is pasted, whether it was cut here or in another program. Copy, cut and paste go through the Windows clipboard, so they work to and from Explorer.
 - **A copy or move in progress** takes the left of the status bar: a 120 × 4px meter, "Copying 3 items: 1.2 GB of 2.8 GB" and a ×. Esc cancels it. It is never a dialog.
 - **The status bar** shows the item count and size of the folder, the selection count and size, the marked count and total, the free space on the current drive, and 4–6 key hints for the current mode. At narrow widths, hints marked optional are hidden.
 - Browse columns: minimum widths are parent 150px, current 290px, preview 280px. Under 1200px, the parent column is the first to shrink.
@@ -252,7 +252,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
 | Alt+← / Alt+→ | Back, forward | | |
-| Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget a cut | Stop scan while scanning | Close dialog |
+| Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget what Estiba copied or cut | Stop scan while scanning | Close dialog |
 | Ctrl+, | Version and updates | | |
 | ? | Show all keys | | |
 
