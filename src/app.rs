@@ -24,6 +24,7 @@ use crate::{
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
     scan::{self, Progress, Scan},
+    session,
     settings::{self, Session, Settings},
     syntax,
     theme::{
@@ -113,11 +114,15 @@ const THUMBS_KEPT: usize = 600;
 
 /// How long a burst of changes gets to finish before the folder is read.
 const WATCH_SETTLE: Duration = Duration::from_millis(200);
+/// A scan takes in what changed on disk this long after it hears of it, and
+/// later when taking in the last changes was slow.
+const SCAN_SETTLE: Duration = Duration::from_secs(1);
 
 /// A drive that is listened to, and the task that takes in what it reports.
 struct Watched {
     watcher: Watcher,
     _reader: Task<()>,
+    _scan_reader: Task<()>,
 }
 
 /// How far the pointer moves before a press becomes a box.
@@ -258,6 +263,14 @@ impl Tab {
         self.view
             .get(self.cursor)
             .and_then(|&index| self.entries.get(index))
+    }
+
+    /// What the cursor is on, or was on when the folder was last read: a
+    /// tab that has not come to the front yet has read nothing.
+    pub fn cursor_path(&self) -> Option<PathBuf> {
+        self.current()
+            .map(|entry| entry.path.clone())
+            .or_else(|| self.places.get(&self.dir).cloned())
     }
 
     /// Rebuilds `view`: what passes the filter, in the chosen order. `sizes`
@@ -781,6 +794,7 @@ pub struct Estiba {
 
     pub updates: Updates,
     pub cleanup: Cleanup,
+    pub session: session::Kept,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -788,24 +802,21 @@ const TEXT_PREVIEW_LINES: usize = 400;
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let session = std::env::args_os()
-            .nth(1)
-            .filter(|argument| argument == RESTORE_FLAG)
-            .and_then(|_| Session::take())
-            .unwrap_or_default();
-        let mut tabs: Vec<Tab> = session
-            .tabs
-            .into_iter()
-            .filter(|dir| dir.is_dir())
-            .map(Tab::new)
-            .collect();
-        if tabs.is_empty() {
-            tabs.push(Tab::new(start_dir()));
+        let argument = std::env::args_os().nth(1);
+        let restarted = argument.as_ref().is_some_and(|flag| flag == RESTORE_FLAG);
+        let mut session = Session::load();
+        if !restarted {
+            session.marks.clear();
         }
+        let asked = argument.map(PathBuf::from).filter(|path| path.is_dir());
+        let (mut tabs, active) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
         let settings = Settings::load();
         for tab in &mut tabs {
             tab.layout = settings.layout;
+            if let Some(other) = &mut tab.other {
+                other.layout = settings.layout;
+            }
         }
         let track = settings.update_track.unwrap_or_else(|| {
             running
@@ -816,7 +827,7 @@ impl Estiba {
         let mut app = Estiba {
             focus: cx.focus_handle(),
             mode: Mode::Browse,
-            active: session.active.min(tabs.len() - 1),
+            active,
             tabs,
             drives: files::drives(),
             bookmarks: files::bookmarks(),
@@ -880,8 +891,20 @@ impl Estiba {
                 feed: None,
             },
             cleanup: Cleanup::default(),
+            session: session::Kept::default(),
         };
+        // The pane beside is read here. The one with the keys is read when
+        // its tab comes to the front.
+        for index in 0..app.tabs.len() {
+            if app.tabs[index].swap_panes() {
+                app.active = index;
+                app.reload_pane(None);
+                app.tabs[index].swap_panes();
+            }
+        }
+        app.active = active;
         app.reload_tab(None);
+        app.keep_session_on_close(cx);
         let marks: Vec<Entry> = session
             .marks
             .iter()
@@ -890,6 +913,49 @@ impl Estiba {
         app.toggle_marks(marks, cx);
         app.keep_up_to_date(cx);
         app
+    }
+
+    /// The tabs of last time that are still there, and the one in front.
+    /// A folder Estiba was started with comes to the front: its own tab if
+    /// it had one, a new one if not.
+    fn tabs_to_open(session: &Session, asked: Option<PathBuf>) -> (Vec<Tab>, usize) {
+        let mut tabs: Vec<Tab> = Vec::new();
+        let mut active = 0;
+        for (index, dir) in session.tabs.iter().enumerate() {
+            if !dir.is_dir() {
+                continue;
+            }
+            if index <= session.active {
+                active = tabs.len();
+            }
+            let mut tab = Tab::new(dir.clone());
+            if let Some(Some(cursor)) = session.cursors.get(index) {
+                tab.places.insert(dir.clone(), cursor.clone());
+            }
+            if let Some(Some(beside)) = session.beside.get(index)
+                && beside.is_dir()
+            {
+                tab.other = Some(Box::new(Tab::new(beside.clone())));
+                tab.other_on_left = session.beside_on_left.get(index) == Some(&true);
+            }
+            tabs.push(tab);
+        }
+        if let Some(asked) = asked {
+            let same = |tab: &Tab| {
+                tab.dir.as_os_str().eq_ignore_ascii_case(asked.as_os_str()) || tab.dir == asked
+            };
+            match tabs.iter().position(same) {
+                Some(open) => active = open,
+                None => {
+                    active = tabs.len();
+                    tabs.push(Tab::new(asked));
+                }
+            }
+        }
+        if tabs.is_empty() {
+            tabs.push(Tab::new(files::home_dir()));
+        }
+        (tabs, active)
     }
 
     pub fn tab(&self) -> &Tab {
@@ -975,12 +1041,16 @@ impl Estiba {
         }
         folders.sort();
         folders.dedup();
+        // What a scan measured is listened to with all that is in it, so
+        // that the scan keeps up with the disk.
+        let places = self.scan_places();
         self.watching.retain(|watched| {
             folders
                 .iter()
+                .chain(&places)
                 .any(|folder| folder.starts_with(watched.watcher.root()))
         });
-        for folder in &folders {
+        for folder in folders.iter().chain(&places) {
             let Some(root) = folder.ancestors().last() else {
                 continue;
             };
@@ -1012,14 +1082,168 @@ impl Estiba {
                     }
                 }
             });
+            let changes = watcher.changes();
+            let scan_reader = cx.spawn(async move |this, cx| {
+                let mut pause = SCAN_SETTLE;
+                loop {
+                    changes.wait_tree().await;
+                    cx.background_executor().timer(pause).await;
+                    // What changes while a scan runs waits for it to end.
+                    let Ok(ready) = this.update(cx, |this, _| this.scanning.is_none()) else {
+                        return;
+                    };
+                    if !ready {
+                        continue;
+                    }
+                    let Some((place, heard)) = changes.take_tree() else {
+                        continue;
+                    };
+                    let missed = heard.lost;
+                    let measured = cx
+                        .background_spawn(async move { measure_changes(heard.paths) })
+                        .await;
+                    let mut measured = Some(measured);
+                    // A scan that a background task is reading would have
+                    // to be copied whole to be changed. The change waits
+                    // until the task lets go.
+                    let began = loop {
+                        let began = Instant::now();
+                        let taken = this.update(cx, |this, cx| {
+                            if this.scan_is_lent() {
+                                return false;
+                            }
+                            this.scan_changed(&place, measured.take().unwrap_or_default(), missed);
+                            cx.notify();
+                            true
+                        });
+                        match taken {
+                            Ok(true) => break began,
+                            Ok(false) => cx.background_executor().timer(WATCH_SETTLE).await,
+                            Err(_) => return,
+                        }
+                    };
+                    let cost = began.elapsed();
+                    // Whatever looks through the scan after a change does so
+                    // now, in the background. How long that takes says how
+                    // often the scan can afford to change.
+                    let mut lent = Duration::ZERO;
+                    while lent < SCAN_SETTLE * 30 {
+                        cx.background_executor().timer(WATCH_SETTLE).await;
+                        let Ok(busy) = this.update(cx, |this, _| this.scan_is_lent()) else {
+                            return;
+                        };
+                        if !busy {
+                            break;
+                        }
+                        lent += WATCH_SETTLE;
+                    }
+                    pause = SCAN_SETTLE.max(cost * 20).max(lent * 4);
+                }
+            });
             self.watching.push(Watched {
                 watcher,
                 _reader: reader,
+                _scan_reader: scan_reader,
             });
         }
         for watched in &self.watching {
             watched.watcher.watch(&folders);
+            let root = watched.watcher.root();
+            watched.watcher.watch_tree(
+                places
+                    .iter()
+                    .find(|place| place.starts_with(root))
+                    .map(PathBuf::as_path),
+            );
         }
+    }
+
+    /// The folders a scan measured, or is measuring, straight from the disk.
+    /// None for a scan that was read from a file.
+    fn scan_places(&self) -> Vec<PathBuf> {
+        let root = match (&self.scanning, &self.scan) {
+            (Some(scanning), _) => &scanning.root,
+            (None, Some(scan)) if self.disk.opened_from.is_none() => &scan.root,
+            _ => return Vec::new(),
+        };
+        if root.as_os_str().is_empty() {
+            self.drives.iter().map(|drive| drive.root.clone()).collect()
+        } else {
+            vec![root.clone()]
+        }
+    }
+
+    /// Whether the scan on show takes in what changes on disk by itself.
+    pub fn scan_is_followed(&self) -> bool {
+        let places = self.scan_places();
+        let heard = |place: &PathBuf| {
+            let listening = |watched: &Watched| place.starts_with(watched.watcher.root());
+            self.watching.iter().any(listening)
+        };
+        !places.is_empty() && places.iter().all(heard)
+    }
+
+    /// True while a background task reads the scan, so that changing it
+    /// would mean copying all of it first.
+    fn scan_is_lent(&self) -> bool {
+        self.scan
+            .as_ref()
+            .is_some_and(|scan| Arc::strong_count(scan) > 1)
+    }
+
+    /// Takes into the scan what changed on disk below `place`: each path
+    /// with what it measures now, or nothing when it is gone.
+    fn scan_changed(&mut self, place: &Path, measured: Vec<(PathBuf, Option<Scan>)>, missed: bool) {
+        if self.scanning.is_some() || self.disk.opened_from.is_some() {
+            return;
+        }
+        let Some(scan) = &mut self.scan else {
+            return;
+        };
+        let covers = scan.covers_several() || scan.root == place;
+        if !covers {
+            return;
+        }
+        self.disk.missed |= missed;
+        let paths = || measured.iter().map(|(path, _)| path.as_path());
+        let nodes = scan.find_each(paths());
+        let parents = scan.find_each(paths().map(|path| path.parent().unwrap_or(path)));
+        let (mut gone, mut resized, mut added) = (Vec::new(), Vec::new(), Vec::new());
+        for (((_, tree), node), parent) in measured.into_iter().zip(nodes).zip(parents) {
+            let node = node.filter(|&node| node != scan::ROOT && !scan.is_place(node));
+            match (tree, node) {
+                (None, Some(node)) => gone.push(node),
+                (None, None) => {}
+                (Some(tree), Some(node))
+                    if !tree.node(scan::ROOT).is_dir && !scan.node(node).is_dir =>
+                {
+                    let (now, was) = (tree.node(scan::ROOT), scan.node(node));
+                    // A hard link was counted under another name.
+                    if !was.linked && (now.size, now.allocated) != (was.size, was.allocated) {
+                        resized.push(scan::Resized {
+                            node,
+                            size: now.size,
+                            allocated: now.allocated,
+                            modified: now.modified,
+                        });
+                    }
+                }
+                (Some(tree), node) => {
+                    gone.extend(node);
+                    added.extend(parent.map(|parent| (parent, tree)));
+                }
+            }
+        }
+        if gone.is_empty() && resized.is_empty() && added.is_empty() {
+            return;
+        }
+        Arc::make_mut(scan).change(&gone, &resized, added);
+        self.scan_generation += 1;
+        let root = scan.root.clone();
+        self.scan_free = self.space_under(&root).map_or(0, |(free, _)| free);
+        self.rebuild_mark_index();
+        self.rebuild_rows();
+        self.refresh_sizes();
     }
 
     /// Takes in a fresh reading of a folder that has changed, wherever it is
@@ -1807,7 +2031,9 @@ impl Estiba {
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.refresh_preview();
+        // The tab that comes to the front may not have been read yet: one
+        // that was reopened is read when it is first shown.
+        self.reload_tab(None);
     }
 
     pub fn select_tab(&mut self, index: usize) {
@@ -3072,6 +3298,7 @@ impl Estiba {
                 };
                 let free = this.space_under(&root).map_or(0, |(free, _)| free);
                 forget(&mut scan, &scanning.gone);
+                this.disk.missed = false;
                 // The scan this one replaces is what it is compared with,
                 // unless the user is already comparing with another. A scan
                 // too short for a first look replaces the one still on show.
@@ -3194,6 +3421,7 @@ impl Estiba {
         self.scan = scan;
         self.disk.opened_from = opened_from;
         self.disk.filtered = None;
+        self.disk.missed = false;
         let earlier = self.disk.earlier.as_ref().map(|earlier| &earlier.root);
         let same = self.scan.as_ref().map(|scan| &scan.root).zip(earlier);
         if !same.is_some_and(|(now, then)| disk::same_place(now, then)) {
@@ -3575,11 +3803,7 @@ impl Estiba {
             return;
         }
         let (version, file) = (version.clone(), file.clone());
-        let session = Session {
-            tabs: self.tabs.iter().map(|tab| tab.dir.clone()).collect(),
-            active: self.active,
-            marks: self.marks.iter().map(|mark| mark.path.clone()).collect(),
-        };
+        let session = self.session(true);
         self.updates.state = UpdateState::Restarting;
         cx.spawn(async move |this, cx| {
             let swapped = cx
@@ -4243,15 +4467,6 @@ impl Estiba {
     }
 }
 
-/// The folder given on the command line, or the home folder.
-fn start_dir() -> PathBuf {
-    std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .filter(|path| path.is_dir())
-        .unwrap_or_else(files::home_dir)
-}
-
 fn read_error(error: &std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied => {
@@ -4461,6 +4676,39 @@ fn undo_step(step: Undo) -> (Change, String) {
 }
 
 /// Takes out of `scan` what is no longer on the disk.
+/// Measures each path that changed on disk. A path comes with whether it is
+/// new where it is. The answer has nothing for a path that is gone, and
+/// leaves out what needs no measuring: a folder that only changed inside,
+/// since what changed in it comes by itself, and what is inside a folder
+/// that is measured or gone as a whole.
+fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan>)> {
+    paths.sort();
+    let mut measured: Vec<(PathBuf, Option<Scan>)> = Vec::new();
+    let mut whole: Option<PathBuf> = None;
+    for (path, new) in paths {
+        if whole.as_ref().is_some_and(|whole| path.starts_with(whole)) {
+            continue;
+        }
+        let is_dir = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta.is_dir(),
+            Err(_) => {
+                whole = Some(path.clone());
+                measured.push((path, None));
+                continue;
+            }
+        };
+        if is_dir && !new {
+            continue;
+        }
+        let tree = scan::scan_any(&path, &Progress::default());
+        if is_dir || tree.is_none() {
+            whole = Some(path.clone());
+        }
+        measured.push((path, tree));
+    }
+    measured
+}
+
 fn forget(scan: &mut Scan, gone: &[PathBuf]) {
     for path in gone {
         if let Some(node) = scan.find(path) {
@@ -4510,6 +4758,49 @@ mod tests {
                 .as_ref()
                 .is_some_and(|other| other.other.is_none())
         );
+    }
+
+    #[test]
+    fn the_tabs_of_last_time_open_again_without_the_ones_that_are_gone() {
+        let root = std::env::temp_dir().join(format!("estiba-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["one", "two", "three"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let session = Session {
+            tabs: vec![root.join("one"), root.join("gone"), root.join("two")],
+            active: 1,
+            cursors: vec![Some(root.join("one").join("file")), None, None],
+            beside: vec![None, None, Some(root.join("three"))],
+            beside_on_left: vec![false, false, true],
+            ..Session::default()
+        };
+
+        let (tabs, active) = Estiba::tabs_to_open(&session, None);
+        let dirs: Vec<&Path> = tabs.iter().map(|tab| tab.dir.as_path()).collect();
+        assert_eq!(dirs, [root.join("one"), root.join("two")]);
+        // The tab in front is gone, so the one before it comes to the front.
+        assert_eq!(active, 0);
+        assert_eq!(
+            tabs[0].places[&root.join("one")],
+            root.join("one").join("file")
+        );
+        assert_eq!(
+            tabs[1].other.as_ref().map(|other| other.dir.clone()),
+            Some(root.join("three"))
+        );
+        assert!(tabs[1].other_on_left && !tabs[0].other_on_left);
+
+        // A folder Estiba is started with goes to its own tab, or a new one.
+        let (tabs, active) = Estiba::tabs_to_open(&session, Some(root.join("two")));
+        assert_eq!((tabs.len(), active), (2, 1));
+        let (tabs, active) = Estiba::tabs_to_open(&session, Some(root.join("three")));
+        assert_eq!((tabs.len(), active), (3, 2));
+        assert_eq!(tabs[2].dir, root.join("three"));
+
+        let (tabs, active) = Estiba::tabs_to_open(&Session::default(), None);
+        assert_eq!((tabs.len(), active), (1, 0));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

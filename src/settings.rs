@@ -1,5 +1,5 @@
 //! What Estiba remembers between runs, kept as JSON under the user's app data
-//! folders: the settings, and the session a restart for an update hands over.
+//! folders: the settings, and the session, which is the tabs to open again.
 //! The log of what was deleted lives next to the settings: `deleted.rs` reads
 //! and writes it.
 
@@ -40,13 +40,21 @@ impl Default for Settings {
     }
 }
 
-/// The tabs and the deletion list, so that a restart loses neither.
-#[derive(Default, Serialize, Deserialize)]
+/// The tabs, so that the next start opens them again, and the deletion list
+/// when the start is a restart for an update. `cursors` and `beside` go by
+/// the place in `tabs`, so that an older Estiba still reads the file.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub tabs: Vec<PathBuf>,
     pub active: usize,
     pub marks: Vec<PathBuf>,
+    /// What the cursor of each tab was on.
+    pub cursors: Vec<Option<PathBuf>>,
+    /// The folder of the second pane, for each tab that shows two.
+    pub beside: Vec<Option<PathBuf>>,
+    /// Whether that pane is the one on the left.
+    pub beside_on_left: Vec<bool>,
 }
 
 fn folder(variable: &str) -> Option<PathBuf> {
@@ -102,12 +110,8 @@ impl Session {
         write(&path, self)
     }
 
-    /// Reads the session a restart left, and removes it so that it is used once.
-    pub fn take() -> Option<Session> {
-        let path = session_file()?;
-        let session: Session = read(&path);
-        let _ = fs::remove_file(&path);
-        (!session.tabs.is_empty()).then_some(session)
+    pub fn load() -> Session {
+        session_file().map(|path| read(&path)).unwrap_or_default()
     }
 }
 
@@ -139,6 +143,33 @@ mod tests {
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, None);
         assert_eq!(loaded.volume, 1.);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_session_from_an_older_estiba_still_opens() {
+        let path = std::env::temp_dir().join(format!("estiba-session-{}.json", std::process::id()));
+        fs::write(
+            &path,
+            r#"{"tabs": ["C:\\one", "C:\\two"], "active": 1, "marks": ["C:\\two\\x"]}"#,
+        )
+        .unwrap();
+        let old: Session = read(&path);
+        assert_eq!(
+            old.tabs,
+            [PathBuf::from(r"C:\one"), PathBuf::from(r"C:\two")]
+        );
+        assert_eq!((old.active, old.marks.len()), (1, 1));
+        assert!(old.cursors.is_empty() && old.beside.is_empty() && old.beside_on_left.is_empty());
+
+        let session = Session {
+            cursors: vec![None, Some(PathBuf::from(r"C:\two\x"))],
+            beside: vec![Some(PathBuf::from(r"D:\")), None],
+            beside_on_left: vec![true, false],
+            ..old
+        };
+        write(&path, &session).unwrap();
+        assert_eq!(read::<Session>(&path), session);
         fs::remove_file(&path).unwrap();
     }
 }

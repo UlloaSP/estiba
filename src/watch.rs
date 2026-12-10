@@ -6,6 +6,7 @@
 //! nothing.
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
     future::poll_fn,
     os::windows::ffi::OsStrExt,
@@ -35,8 +36,13 @@ const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_CDROM: u32 = 5;
 /// What Windows says happened to a name: it is gone, or it was the old name
 /// of something renamed.
+const ADDED: usize = 1;
 const REMOVED: usize = 2;
 const RENAMED_FROM: usize = 4;
+const RENAMED_TO: usize = 5;
+/// A tree with more changes waiting than this is told to measure itself
+/// again instead.
+const TREE_CHANGES_MAX: usize = 20_000;
 /// The most a network drive accepts.
 const BUFFER_BYTES: usize = 64 * 1024;
 
@@ -47,10 +53,32 @@ struct Folder {
     changed: bool,
 }
 
+/// A folder that is watched with everything below it.
+struct Tree {
+    path: PathBuf,
+    key: String,
+    /// What changed below, by its path under the root of the drive, and
+    /// whether it is new there or took a new name.
+    changed: HashMap<String, bool>,
+    lost: bool,
+}
+
+/// What happened below a watched tree since it was last asked.
+#[derive(Debug, Default, PartialEq)]
+pub struct TreeChanges {
+    /// Each path that changed, and whether it is new or has a new name.
+    /// One that is only different inside comes with `false`.
+    pub paths: Vec<(PathBuf, bool)>,
+    /// Windows had more to say than it could: anything may have changed.
+    pub lost: bool,
+}
+
 #[derive(Default)]
 struct State {
     folders: Vec<Folder>,
+    tree: Option<Tree>,
     waker: Option<Waker>,
+    tree_waker: Option<Waker>,
 }
 
 struct Root(HANDLE);
@@ -159,6 +187,24 @@ impl Watcher {
     }
 }
 
+impl Watcher {
+    /// Says which folder matters with everything below it, or that none
+    /// does. One outside this drive is none.
+    pub fn watch_tree(&self, folder: Option<&Path>) {
+        let folder = folder.filter(|folder| folder.starts_with(&self.0.root));
+        let mut state = self.0.state.lock().unwrap();
+        if state.tree.as_ref().map(|tree| tree.path.as_path()) == folder {
+            return;
+        }
+        state.tree = folder.map(|path| Tree {
+            path: path.to_path_buf(),
+            key: key(&self.0.root, path),
+            changed: HashMap::new(),
+            lost: false,
+        });
+    }
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.0.stopped.store(true, Ordering::Relaxed);
@@ -183,6 +229,36 @@ impl Changes {
             }
         })
         .await;
+    }
+
+    /// Waits until something has changed below the watched tree.
+    pub async fn wait_tree(&self) {
+        poll_fn(|context| {
+            let mut state = self.0.state.lock().unwrap();
+            let waiting = |tree: &Tree| tree.lost || !tree.changed.is_empty();
+            if state.tree.as_ref().is_some_and(waiting) {
+                Poll::Ready(())
+            } else {
+                state.tree_waker = Some(context.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// What changed below the watched tree since the last time this was
+    /// asked, and the folder that tree starts at.
+    pub fn take_tree(&self) -> Option<(PathBuf, TreeChanges)> {
+        let mut state = self.0.state.lock().unwrap();
+        let tree = state.tree.as_mut()?;
+        let changes = TreeChanges {
+            paths: std::mem::take(&mut tree.changed)
+                .into_iter()
+                .map(|(name, new)| (self.0.root.join(name), new))
+                .collect(),
+            lost: std::mem::take(&mut tree.lost),
+        };
+        Some((tree.path.clone(), changes))
     }
 
     /// The folders that changed since the last time this was asked.
@@ -230,8 +306,17 @@ fn listen(shared: &Shared) {
         let bytes =
             unsafe { std::slice::from_raw_parts(buffer.as_ptr() as *const u8, filled as usize) };
         let mut state = shared.state.lock().unwrap();
-        if mark(&mut state.folders, bytes)
+        let state = &mut *state;
+        if mark(&mut state.folders, state.tree.as_mut(), bytes)
             && let Some(waker) = state.waker.take()
+        {
+            waker.wake();
+        }
+        if state
+            .tree
+            .as_ref()
+            .is_some_and(|tree| tree.lost || !tree.changed.is_empty())
+            && let Some(waker) = state.tree_waker.take()
         {
             waker.wake();
         }
@@ -240,14 +325,19 @@ fn listen(shared: &Shared) {
 
 /// Marks the folders that the records name something in, and the ones that
 /// went away themselves or with a folder above them. Says whether any was
-/// marked. No records at all means Windows had more to say than fitted:
-/// then every folder may have changed.
-fn mark(folders: &mut [Folder], records: &[u8]) -> bool {
+/// marked. What the records name below `tree` is noted there. No records at
+/// all means Windows had more to say than fitted: then every folder may have
+/// changed, and anything in the tree.
+fn mark(folders: &mut [Folder], mut tree: Option<&mut Tree>, records: &[u8]) -> bool {
     let mut any = false;
     if records.is_empty() {
         for folder in folders.iter_mut() {
             folder.changed = true;
             any = true;
+        }
+        if let Some(tree) = tree {
+            tree.changed.clear();
+            tree.lost = true;
         }
         return any;
     }
@@ -271,7 +361,20 @@ fn mark(folders: &mut [Folder], records: &[u8]) -> bool {
             .iter()
             .map(|&pair| u16::from_le_bytes(pair))
             .collect();
-        let name = String::from_utf16_lossy(&name).to_lowercase();
+        let written = String::from_utf16_lossy(&name);
+        let name = written.to_lowercase();
+        if let Some(tree) = tree.as_deref_mut()
+            && !tree.lost
+            && name
+                .strip_prefix(tree.key.as_str())
+                .is_some_and(|rest| tree.key.is_empty() || rest.starts_with('\\'))
+        {
+            *tree.changed.entry(written).or_default() |= matches!(action, ADDED | RENAMED_TO);
+            if tree.changed.len() > TREE_CHANGES_MAX {
+                tree.changed.clear();
+                tree.lost = true;
+            }
+        }
         let parent = name.rsplit_once('\\').map_or("", |(parent, _)| parent);
         let gone = matches!(action, REMOVED | RENAMED_FROM);
         for folder in folders.iter_mut() {
@@ -295,8 +398,6 @@ fn mark(folders: &mut [Folder], records: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ADDED: usize = 1;
 
     fn record(name: &str, action: usize, last: bool) -> Vec<u8> {
         let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -327,13 +428,17 @@ mod tests {
         let mut watched = folders(root, &[r"C:\", r"C:\Quay\Hold", r"C:\Quay"]);
         let mut records = record(r"quay\HOLD\crate.txt", ADDED, false);
         records.extend(record(r"quay\hold\deep\far.txt", ADDED, true));
-        assert!(mark(&mut watched, &records));
+        assert!(mark(&mut watched, None, &records));
         let changed: Vec<bool> = watched.iter().map(|folder| folder.changed).collect();
         assert_eq!(changed, [false, true, false]);
 
         // Something at the top of the drive is in the root.
         let mut watched = folders(root, &[r"C:\", r"C:\Quay"]);
-        assert!(mark(&mut watched, &record("pagefile.sys", ADDED, true)));
+        assert!(mark(
+            &mut watched,
+            None,
+            &record("pagefile.sys", ADDED, true)
+        ));
         assert!(watched[0].changed && !watched[1].changed);
     }
 
@@ -341,23 +446,60 @@ mod tests {
     fn a_folder_goes_with_the_one_above_it() {
         let root = Path::new(r"C:\");
         let mut watched = folders(root, &[r"C:\Quay\Hold", r"C:\Quayside"]);
-        assert!(mark(&mut watched, &record("quay", RENAMED_FROM, true)));
+        assert!(mark(
+            &mut watched,
+            None,
+            &record("quay", RENAMED_FROM, true)
+        ));
         assert!(watched[0].changed && !watched[1].changed);
 
         let mut watched = folders(root, &[r"C:\Quay\Hold"]);
-        assert!(mark(&mut watched, &record(r"Quay\Hold", REMOVED, true)));
+        assert!(mark(
+            &mut watched,
+            None,
+            &record(r"Quay\Hold", REMOVED, true)
+        ));
 
         // A folder above that only got something new did not go anywhere.
         let mut watched = folders(root, &[r"C:\Quay\Hold"]);
-        assert!(!mark(&mut watched, &record("quay", 3, true)));
+        assert!(!mark(&mut watched, None, &record("quay", 3, true)));
+    }
+
+    #[test]
+    fn a_tree_notes_what_changed_below_it() {
+        let mut tree = Tree {
+            path: PathBuf::from(r"C:\Quay"),
+            key: "quay".into(),
+            changed: HashMap::new(),
+            lost: false,
+        };
+        let mut records = record(r"Quay\Hold\crate.txt", ADDED, false);
+        records.extend(record(r"Quay\Hold\crate.txt", 3, false));
+        records.extend(record(r"Quay\log.txt", 3, false));
+        records.extend(record(r"Quayside\far.txt", ADDED, false));
+        records.extend(record("quay", 3, true));
+        mark(&mut [], Some(&mut tree), &records);
+        let mut changed: Vec<(&str, bool)> = tree
+            .changed
+            .iter()
+            .map(|(name, &new)| (name.as_str(), new))
+            .collect();
+        changed.sort();
+        assert_eq!(
+            changed,
+            [(r"Quay\Hold\crate.txt", true), (r"Quay\log.txt", false)]
+        );
+
+        mark(&mut [], Some(&mut tree), &[]);
+        assert!(tree.lost && tree.changed.is_empty());
     }
 
     #[test]
     fn nothing_readable_marks_every_folder() {
         let root = Path::new(r"C:\");
         let mut watched = folders(root, &[r"C:\Quay", r"C:\Hold"]);
-        assert!(mark(&mut watched, &[]));
+        assert!(mark(&mut watched, None, &[]));
         assert!(watched.iter().all(|folder| folder.changed));
-        assert!(!mark(&mut [], &[]));
+        assert!(!mark(&mut [], None, &[]));
     }
 }

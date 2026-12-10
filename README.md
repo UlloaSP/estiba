@@ -25,7 +25,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too. When another program adds, changes or removes a file, the folder shows it by itself.
 - **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
-- **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
+- **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. Once it is done it keeps up with the disk: what other programs write, grow or delete shows in a second or two, with no new scan. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
 - **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
@@ -37,7 +37,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
-- **Tabs, a filter, and a path you can type.** Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -65,7 +65,7 @@ You need the MSVC build tools. The Rust toolchain is pinned in `rust-toolchain.t
 cargo run --release
 ```
 
-To open a folder at start, pass it: `cargo run --release -- D:\Photos`.
+To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens in a tab in front of the ones from last time.
 
 ## Keys
 

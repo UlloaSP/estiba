@@ -19,6 +19,7 @@ mod pdf;
 mod picture;
 mod query;
 mod scan;
+mod session;
 mod settings;
 mod suggest;
 mod syntax;

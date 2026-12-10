@@ -15,8 +15,9 @@ use windows::{
         Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE},
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileIdBothDirectoryInfo, FileStandardInfo,
             GetCompressedFileSizeW, GetFileInformationByHandleEx, INVALID_FILE_SIZE, OPEN_EXISTING,
         },
     },
@@ -160,9 +161,40 @@ pub fn list(path: &Path, mut each: impl FnMut(Item)) -> io::Result<()> {
     }
 }
 
-/// The space one file takes on disk.
+/// The space one file takes on disk, as a listing of its folder gives it.
 pub fn allocated(path: &Path) -> Option<u64> {
     let name = wide(path);
+    // Asked of the file itself, the answer counts whole clusters, as the
+    // listing does. A file that cannot be opened is asked about by name,
+    // which leaves out the part of its last cluster that it does not fill.
+    let opened = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    };
+    if let Ok(handle) = opened {
+        let mut info = FILE_STANDARD_INFO::default();
+        let asked = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        if asked.is_ok() {
+            return Some(info.AllocationSize.max(0) as u64);
+        }
+    }
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(PCWSTR(name.as_ptr()), Some(&mut high)) };
     if low == INVALID_FILE_SIZE && io::Error::last_os_error().raw_os_error() != Some(0) {

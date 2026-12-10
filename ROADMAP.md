@@ -78,12 +78,12 @@ Everything WizTree does:
 - [x] Every file in one list sorted by size, not only the largest few
 - [x] Scan several drives into one map
 - [x] Treemap saved as an image
-- [x] Compare two scans to see what grew
-- [x] Duplicate finder
 
 And what it does not:
 
-- [ ] Live updates from the change journal, so a scan never goes stale
+- [x] Live updates as files change, so a scan does not go stale
+- [x] Compare two scans to see what grew
+- [x] Duplicate finder
 
 ## Clearing out
 
@@ -100,7 +100,7 @@ And what it does not:
 ## The app itself
 
 - [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
-- [ ] Reopen the tabs from last time
+- [x] Reopen the tabs from last time
 - [ ] One running copy: opening a folder from elsewhere adds a tab
 - [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [ ] Ask for administrator rights only for the action that needs them
