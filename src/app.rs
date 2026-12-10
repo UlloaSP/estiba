@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -21,12 +21,17 @@ use crate::{
     cleanup::Cleanup,
     deleted,
     disk::DiskView,
-    files::{self, Bookmark, Drive, Entry, SortKey},
+    files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     media, ops, pdf,
     scan::{self, Progress, Scan},
     settings::{self, Session, Settings},
     syntax,
-    theme::{Category, PANE_MIN_W, PANE_SHARE, PARENT_MIN_W, PARENT_SHARE},
+    theme::{
+        COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
+        PANE_SHARE, PARENT_MIN_W, PARENT_SHARE, PREVIEW_MIN_W, RAIL_W, ROW_H, SPLIT_PREVIEW_SHARE,
+        STATUS_H, TITLE_BAR_H, TOOLBAR_H,
+    },
+    thumb,
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
 };
@@ -98,6 +103,19 @@ const SEEK_STEP: f64 = 10.;
 /// large window.
 const PDF_LONG_SIDE: u32 = 1600;
 const VOLUME_STEP: f64 = 0.1;
+/// The longer side of a thumbnail, in pixels: sharp on a screen at twice the
+/// scale.
+const THUMB_SIDE: u32 = 192;
+const THUMBS_AT_ONCE: usize = 4;
+/// How many thumbnails stay in memory. Each is at most 144 KB.
+const THUMBS_KEPT: usize = 600;
+
+struct Thumb {
+    /// When the file it was made from last changed.
+    modified: Option<SystemTime>,
+    /// `None` while Windows is asked, and for a file it has no picture of.
+    picture: Option<Arc<RenderImage>>,
+}
 
 pub struct Tab {
     pub dir: PathBuf,
@@ -116,6 +134,10 @@ pub struct Tab {
     pub filter: String,
     pub error: Option<SharedString>,
     pub preview: Preview,
+    pub layout: Layout,
+    /// How many entries one line of the list holds: one, or as many
+    /// thumbnails as fit across the pane.
+    pub across: usize,
     pub scroll: UniformListScrollHandle,
     pub parent_scroll: UniformListScrollHandle,
     /// Where the cursor was the last time each folder was open.
@@ -144,12 +166,28 @@ impl Tab {
             filter: String::new(),
             error: None,
             preview: Preview::Empty,
+            layout: Layout::default(),
+            across: 1,
             scroll: UniformListScrollHandle::new(),
             parent_scroll: UniformListScrollHandle::new(),
             places: HashMap::new(),
             other: None,
             other_on_left: false,
         }
+    }
+
+    /// A fresh tab on the same folder, laid out the same way.
+    fn twin(&self) -> Tab {
+        Tab {
+            layout: self.layout,
+            across: self.across,
+            ..Tab::new(self.dir.clone())
+        }
+    }
+
+    fn show_cursor(&self) {
+        self.scroll
+            .scroll_to_item(self.cursor / self.across, ScrollStrategy::Top);
     }
 
     /// What the tab strip calls the tab: both folders when it shows two.
@@ -572,6 +610,12 @@ pub struct Estiba {
     pdf_drawing: bool,
     /// Pictures GPUI still holds a texture for, to be let go on the next draw.
     old_pictures: Vec<Arc<RenderImage>>,
+    /// How wide the window was at the last draw.
+    pub width: f32,
+    thumbs: HashMap<PathBuf, Thumb>,
+    /// The order the thumbnails were asked for, so that the oldest go first.
+    thumb_order: VecDeque<PathBuf>,
+    thumbs_loading: usize,
 
     pub marks: Vec<Mark>,
     pub marked_paths: HashSet<PathBuf>,
@@ -622,6 +666,9 @@ impl Estiba {
         }
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
         let settings = Settings::load();
+        for tab in &mut tabs {
+            tab.layout = settings.layout;
+        }
         let track = settings.update_track.unwrap_or_else(|| {
             running
                 .as_ref()
@@ -646,6 +693,10 @@ impl Estiba {
             pdf: None,
             pdf_drawing: false,
             old_pictures: Vec::new(),
+            width: 0.,
+            thumbs: HashMap::new(),
+            thumb_order: VecDeque::new(),
+            thumbs_loading: 0,
             clipboard: None,
             job: None,
             menu: None,
@@ -755,7 +806,7 @@ impl Estiba {
             }
         }
 
-        tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
+        tab.show_cursor();
         if let Some(cursor) = tab.parent_cursor {
             tab.parent_scroll
                 .scroll_to_item(cursor, ScrollStrategy::Center);
@@ -820,7 +871,7 @@ impl Estiba {
             if let Some(keep) = keep {
                 tab.put_cursor_on(&keep);
             }
-            tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
+            tab.show_cursor();
         });
     }
 
@@ -842,6 +893,137 @@ impl Estiba {
             settings.save();
         })
         .detach();
+    }
+
+    /// Lays out the pane with the keys another way. A new tab starts the same
+    /// way, in this run and the next.
+    pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.input = None;
+        let tab = &mut self.tabs[self.active];
+        tab.layout = layout;
+        // Never what `fit_panes` finds, so that it puts the cursor in view.
+        tab.across = usize::MAX;
+        self.fit_panes(self.width);
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            settings.layout = layout;
+            settings.save();
+        })
+        .detach();
+    }
+
+    /// How wide the columns of Browse are: the parent column, the pane on
+    /// the left and the pane on the right. The preview has the rest. Only
+    /// the columns layout shows the parent, and one pane counts as the left.
+    pub fn browse_widths(&self) -> (f32, f32, f32) {
+        let rail = if self.width < 1200. { 52. } else { RAIL_W };
+        let room = (self.width - rail).max(0.);
+        let tab = self.tab();
+        let wide = |tab: &Tab| tab.layout != Layout::Columns;
+        match &tab.other {
+            None if wide(tab) => (0., room - (room * LIST_SHARE).max(PREVIEW_MIN_W), 0.),
+            None => (
+                (room * PARENT_SHARE).max(PARENT_MIN_W),
+                (room * LIST_SHARE).max(PANE_MIN_W),
+                0.,
+            ),
+            Some(other) if wide(tab) || wide(other) => {
+                let preview = (room * SPLIT_PREVIEW_SHARE).max(PREVIEW_MIN_W);
+                let pane = ((room - preview) / 2.).max(PANE_MIN_W);
+                (0., pane, pane)
+            }
+            Some(_) => {
+                let pane = (room * PANE_SHARE).max(PANE_MIN_W);
+                (0., pane, pane)
+            }
+        }
+    }
+
+    pub fn pane_width(&self, left: bool) -> f32 {
+        let (_, left_pane, right_pane) = self.browse_widths();
+        if left { left_pane } else { right_pane }
+    }
+
+    /// Run before every frame, with the width of the window: settles how
+    /// many thumbnails fit across each pane on show.
+    pub fn fit_panes(&mut self, width: f32) {
+        self.width = width;
+        let (_, left, right) = self.browse_widths();
+        let fit = |tab: &mut Tab, width: f32| {
+            let across = match tab.layout {
+                Layout::Grid => (((width - 2. * GRID_PAD) / GRID_TILE_W) as usize).max(1),
+                _ => 1,
+            };
+            if across != tab.across {
+                tab.across = across;
+                tab.show_cursor();
+            }
+        };
+        let tab = &mut self.tabs[self.active];
+        let other_on_left = tab.other.is_some() && tab.other_on_left;
+        fit(tab, if other_on_left { right } else { left });
+        if let Some(other) = &mut tab.other {
+            fit(other, if other_on_left { left } else { right });
+        }
+    }
+
+    /// The thumbnail of a photo or a video, once Windows has handed it over.
+    /// Asking is what starts the reading, a few files at a time: the grid
+    /// asks again on every draw for the files it shows.
+    pub fn thumbnail(&mut self, entry: &Entry, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if entry.is_dir || !matches!(entry.category, Category::Images | Category::Video) {
+            return None;
+        }
+        if let Some(thumb) = self.thumbs.get(&entry.path)
+            && thumb.modified == entry.modified
+        {
+            return thumb.picture.clone();
+        }
+        if self.thumbs_loading >= THUMBS_AT_ONCE {
+            return None;
+        }
+        self.thumbs_loading += 1;
+        let (path, modified) = (entry.path.clone(), entry.modified);
+        let waiting = Thumb {
+            modified,
+            picture: None,
+        };
+        match self.thumbs.insert(path.clone(), waiting) {
+            Some(stale) => self.old_pictures.extend(stale.picture),
+            None => self.thumb_order.push_back(path.clone()),
+        }
+        while self.thumbs.len() > THUMBS_KEPT
+            && let Some(oldest) = self.thumb_order.pop_front()
+        {
+            let dropped = self.thumbs.remove(&oldest).and_then(|thumb| thumb.picture);
+            self.old_pictures.extend(dropped);
+        }
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let picture = cx
+                .background_spawn(async move {
+                    let thumbnail = thumb::read(&file, THUMB_SIDE)?;
+                    let pixels = image::RgbaImage::from_raw(
+                        thumbnail.width,
+                        thumbnail.height,
+                        thumbnail.bgra,
+                    )?;
+                    Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                        image::Frame::new(pixels)
+                    ])))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.thumbs_loading -= 1;
+                match this.thumbs.get_mut(&path) {
+                    Some(thumb) if thumb.modified == modified => thumb.picture = picture,
+                    _ => this.old_pictures.extend(picture),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
     }
 
     pub fn refresh_preview(&mut self) {
@@ -1187,7 +1369,7 @@ impl Estiba {
         let position = position.min(tab.view.len() - 1);
         if position != tab.cursor {
             tab.cursor = position;
-            tab.scroll.scroll_to_item(position, ScrollStrategy::Top);
+            tab.show_cursor();
             self.refresh_preview();
         }
     }
@@ -1226,8 +1408,8 @@ impl Estiba {
     }
 
     pub fn new_tab(&mut self) {
-        let dir = self.tab().dir.clone();
-        self.tabs.insert(self.active + 1, Tab::new(dir));
+        let tab = self.tab().twin();
+        self.tabs.insert(self.active + 1, tab);
         self.active += 1;
         self.reload_tab(None);
     }
@@ -1282,7 +1464,7 @@ impl Estiba {
             return;
         }
         let select = tab.current().map(|entry| entry.path.clone());
-        tab.other = Some(Box::new(Tab::new(tab.dir.clone())));
+        tab.other = Some(Box::new(tab.twin()));
         tab.other_on_left = false;
         tab.swap_panes();
         self.reload_tab(select);
@@ -2999,7 +3181,15 @@ impl Estiba {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = (f32::from(window.viewport_size().height) / crate::theme::ROW_H) as isize - 6;
+        let height = f32::from(window.viewport_size().height);
+        let grid = self.tab().layout == Layout::Grid;
+        let across = self.tab().across as isize;
+        let page = if grid {
+            let list = height - TITLE_BAR_H - TOOLBAR_H - COLUMN_HEAD_H - STATUS_H;
+            ((list / GRID_ROW_H) as isize).max(1) * across
+        } else {
+            (height / ROW_H) as isize - 6
+        };
         if typed == Some("/") {
             self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
             return;
@@ -3028,6 +3218,23 @@ impl Estiba {
                     .unwrap_or(0);
                 self.set_sort(SortKey::ALL[(position + 1) % SortKey::ALL.len()], cx);
             }
+            "v" => self.set_layout(self.tab().layout.next(), cx),
+            // Thumbnails run both ways, so the arrows move among them and
+            // only Enter and Backspace change folder.
+            "down" | "up" | "left" | "right" if grid && shift => {
+                let cursor = self.tab().cursor;
+                self.toggle_selected(cursor);
+                self.move_cursor(match key {
+                    "down" => across,
+                    "up" => -across,
+                    "right" => 1,
+                    _ => -1,
+                });
+            }
+            "down" | "j" if grid => self.move_cursor(across),
+            "up" | "k" if grid => self.move_cursor(-across),
+            "right" | "l" if grid => self.move_cursor(1),
+            "left" | "h" if grid => self.move_cursor(-1),
             "down" | "up" if shift => {
                 let cursor = self.tab().cursor;
                 self.toggle_selected(cursor);
@@ -3073,25 +3280,31 @@ impl Estiba {
         }
     }
 
-    /// Opens the menu next to the cursor row, for the Menu key and Shift+F10.
+    /// Opens the menu next to the cursor, for the Menu key and Shift+F10.
     fn open_menu_at_cursor(&mut self, window: &Window) {
         let width = f32::from(window.viewport_size().width);
-        let rail = if width < 1200. {
-            52.
-        } else {
-            crate::theme::RAIL_W
-        };
+        let rail = if width < 1200. { 52. } else { RAIL_W };
+        let (parent, left, right) = self.browse_widths();
         let tab = self.tab();
-        // What lies to the left of the column with the keys.
-        let before = match &tab.other {
-            None => ((width - rail) * PARENT_SHARE).max(PARENT_MIN_W),
-            Some(_) if tab.other_on_left => ((width - rail) * PANE_SHARE).max(PANE_MIN_W),
-            Some(_) => 0.,
+        // What lies to the left of the pane with the keys, and its width.
+        let (before, pane) = match &tab.other {
+            Some(_) if tab.other_on_left => (left, right),
+            _ => (parent, left),
         };
         let scrolled = f32::from(tab.scroll.0.borrow().base_handle.offset().y);
-        let row = tab.cursor as f32 * crate::theme::ROW_H + scrolled;
-        let top = crate::theme::TITLE_BAR_H + crate::theme::TOOLBAR_H + crate::theme::COLUMN_HEAD_H;
-        self.open_menu(rail + before + 48., top + row.max(0.) + crate::theme::ROW_H);
+        let top = TITLE_BAR_H + TOOLBAR_H + COLUMN_HEAD_H;
+        let (x, y) = if tab.layout == Layout::Grid {
+            let tile = (pane - 2. * GRID_PAD) / tab.across as f32;
+            let across = (tab.cursor % tab.across) as f32;
+            let down = (tab.cursor / tab.across) as f32;
+            (
+                GRID_PAD + (across + 0.5) * tile,
+                (down + 0.75) * GRID_ROW_H + scrolled,
+            )
+        } else {
+            (48., (tab.cursor + 1) as f32 * ROW_H + scrolled)
+        };
+        self.open_menu(rail + before + x, top + y.max(0.));
     }
 
     fn disk_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
@@ -3348,7 +3561,7 @@ impl Estiba {
         if let Some(keep) = keep {
             tab.put_cursor_on(&keep);
         }
-        tab.scroll.scroll_to_item(tab.cursor, ScrollStrategy::Top);
+        tab.show_cursor();
         self.refresh_preview();
     }
 }

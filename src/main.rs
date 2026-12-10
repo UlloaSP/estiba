@@ -21,6 +21,7 @@ mod settings;
 mod suggest;
 mod syntax;
 mod theme;
+mod thumb;
 mod treemap;
 mod ui;
 mod update;
