@@ -1,5 +1,5 @@
 //! The pages of the deletion list mode beyond the list itself: what a scan
-//! suggests clearing.
+//! suggests clearing, and what Windows is holding.
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -10,6 +10,7 @@ use crate::{
     app::{Estiba, Mode},
     cleanup::{Page, Row},
     files::{self, format_clock, format_size},
+    held::Size,
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
 };
@@ -20,11 +21,13 @@ impl Estiba {
     /// The row that switches between the pages, with what each one holds.
     pub fn render_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (suggested, suggested_size) = self.suggested_total();
+        let held = self.held_total();
         let segments = Page::ALL.into_iter().enumerate().map(|(index, page)| {
             let on = self.cleanup.page == page;
             let count = match page {
                 Page::Marked if !self.marks.is_empty() => Some(self.marks.len().to_string()),
                 Page::Suggestions if suggested > 0 => Some(format_size(suggested_size)),
+                Page::Windows if held > 0 => Some(format_size(held)),
                 _ => None,
             };
             div()
@@ -41,7 +44,7 @@ impl Estiba {
                 .when(on, |segment| segment.bg(c(RAISED)))
                 .when(!on, |segment| segment.hover(|style| style.bg(c(HOVER))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_page(page);
+                    this.set_page(page, cx);
                     cx.notify();
                 }))
                 .child(page.label())
@@ -62,6 +65,10 @@ impl Estiba {
                 scan.root.display(),
                 format_clock(scan.finished)
             ),
+            (Page::Windows, _) => {
+                "Estiba does not delete these. Each one says how Windows gives the space back."
+                    .to_string()
+            }
             _ => String::new(),
         };
 
@@ -430,6 +437,193 @@ impl Estiba {
                         .child(keycap("Enter")),
                 )
             })
+            .into_any_element()
+    }
+
+    pub fn render_held(&self, cx: &mut Context<Self>) -> AnyElement {
+        let list = &self.cleanup.held;
+        if list.items.is_empty() {
+            let (title, detail) = if list.looking {
+                ("Looking at what Windows holds", "")
+            } else {
+                (
+                    "Windows holds nothing to show here",
+                    "No hibernation file, page file, update downloads or earlier Windows on the drives.",
+                )
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w(px(520.))
+                        .px(px(20.))
+                        .text_color(c(TEXT_2))
+                        .text_center()
+                        .child(detail),
+                )
+                .into_any_element();
+        }
+
+        let rows = list.items.iter().enumerate().map(|(index, item)| {
+            let cursor = index == list.cursor;
+            let action = item.kind.action();
+            let path = match item.with {
+                Some(other) => format!("{} and {other}", item.path.display()),
+                None => item.path.display().to_string(),
+            };
+            let (size, size_color) = match item.size {
+                Size::Known(size) => (format_size(size), TEXT),
+                Size::Partly(size) => (format!("at least {}", format_size(size)), TEXT),
+                Size::Measuring => ("Measuring\u{2026}".to_string(), TEXT_3),
+                Size::Hidden => ("Size not shown".to_string(), TEXT_3),
+            };
+            let reserve = match item.size {
+                Size::Partly(_) => {
+                    Some("Windows kept part of it from being read, so it holds more than this.")
+                }
+                Size::Hidden => Some("Windows shows its size only to an administrator."),
+                Size::Known(_) | Size::Measuring => None,
+            };
+
+            div()
+                .id(("held", index))
+                .mx(px(4.))
+                .px(px(12.))
+                .py(px(10.))
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .rounded(px(3.))
+                .when(cursor, |row| row.bg(c(TRAIL)))
+                .when(!cursor, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.cleanup.held.cursor = index;
+                    cx.notify();
+                }))
+                .child(div().pt(px(2.)).flex_none().child(icon(
+                    if item.is_dir {
+                        "icons/folder.svg"
+                    } else {
+                        "icons/file-cog.svg"
+                    },
+                    16.,
+                    TEXT_2,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(item.kind.title()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(12.))
+                                        .text_color(c(TEXT_3))
+                                        .child(path),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(c(TEXT_2))
+                                .child(item.kind.about()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(c(TEXT_2))
+                                .child(item.kind.how()),
+                        )
+                        .when_some(reserve, |column, reserve| {
+                            column.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(c(TEXT_3))
+                                    .child(reserve),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(190.))
+                        .flex()
+                        .flex_none()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(size_color))
+                                .child(size),
+                        )
+                        .child(
+                            div()
+                                .id(("held-action", index))
+                                .h(px(26.))
+                                .px(px(10.))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(c(LINE_2))
+                                .bg(c(RAISED))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .hover(|style| style.bg(c(RAISED_HOVER)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_held_action(index, cx);
+                                    cx.notify();
+                                }))
+                                .child(action.label()),
+                        ),
+                )
+        });
+
+        div()
+            .id("held-list")
+            .size_full()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .overflow_y_scroll()
+            .children(rows)
             .into_any_element()
     }
 }
