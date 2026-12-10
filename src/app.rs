@@ -912,12 +912,12 @@ impl Estiba {
         .detach();
     }
 
-    /// Goes `by` pages forward in the PDF on show, or back.
+    /// Goes `by` pages forward in the PDF on show, or back. Before the first
+    /// page is drawn the length is not known, and drawing settles it.
     pub fn turn_page(&mut self, by: i32) {
-        if let Some(pdf) = &mut self.pdf
-            && pdf.pages > 0
-        {
-            pdf.page = pdf.page.saturating_add_signed(by).min(pdf.pages - 1);
+        if let Some(pdf) = &mut self.pdf {
+            let last = pdf.pages.checked_sub(1).unwrap_or(u32::MAX);
+            pdf.page = pdf.page.saturating_add_signed(by).min(last);
         }
     }
 
