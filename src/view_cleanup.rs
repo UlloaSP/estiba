@@ -1,5 +1,6 @@
 //! The pages of the deletion list mode beyond the list itself: what a scan
-//! suggests clearing, and what Windows is holding.
+//! suggests clearing, what Windows is holding, and the log of what was
+//! deleted.
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -8,8 +9,8 @@ use gpui::{
 
 use crate::{
     app::{Estiba, Mode},
-    cleanup::{Page, Row},
-    files::{self, format_clock, format_size},
+    cleanup::{LogRow, Page, Row, name_of},
+    files::{self, format_clock, format_count, format_date, format_size, format_time},
     held::Size,
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
@@ -69,6 +70,7 @@ impl Estiba {
                 "Estiba does not delete these. Each one says how Windows gives the space back."
                     .to_string()
             }
+            (Page::Log, _) => "What Estiba deleted on this computer, newest first.".to_string(),
             _ => String::new(),
         };
 
@@ -625,5 +627,331 @@ impl Estiba {
             .overflow_y_scroll()
             .children(rows)
             .into_any_element()
+    }
+
+    pub fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
+        let log = &self.cleanup.log;
+        if log.rows.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Nothing deleted yet"),
+                )
+                .child(
+                    div()
+                        .max_w(px(520.))
+                        .px(px(20.))
+                        .text_color(c(TEXT_2))
+                        .text_center()
+                        .child(
+                            "What you delete with Estiba is written down here, with how much it took.",
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let list = uniform_list(
+            "deleted-log",
+            log.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| match this.cleanup.log.rows[index] {
+                        LogRow::Entry(entry) => this.render_log_entry(index, entry, cx),
+                        LogRow::Item(entry, item) => this.render_log_item(index, entry, item, cx),
+                        LogRow::More(entry) => this.render_log_more(index, entry, cx),
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&log.scroll)
+        .flex_1()
+        .min_h_0();
+
+        div()
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .py(px(4.))
+                    .flex()
+                    .flex_col()
+                    .child(list),
+            )
+            .child(self.render_log_summary())
+            .into_any_element()
+    }
+
+    fn render_log_entry(&self, index: usize, entry: usize, cx: &mut Context<Self>) -> AnyElement {
+        let info = &self.cleanup.log.entries[entry];
+        let on_bone = index == self.cleanup.log.cursor;
+        let open = self.log_entry_is_open(info);
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+        let what = match info.items.first() {
+            Some(first) if info.count() == 1 => name_of(&first.path),
+            Some(first) => format!(
+                "{} and {} more",
+                name_of(&first.path),
+                format_count(info.count() - 1)
+            ),
+            None => files::plural(info.count(), "item", "items"),
+        };
+
+        list_item(
+            div()
+                .id(("log-entry", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(8.))
+                .pr(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_log_entry(entry);
+                    cx.notify();
+                }))
+                .child(icon(
+                    if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    },
+                    12.,
+                    secondary,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(c(secondary))
+                        .child(format_time(Some(info.when()))),
+                )
+                .child(clipped(what).flex_1().font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(c(match (info.permanently, on_bone) {
+                            (true, true) => DANGER_ON_BONE,
+                            (true, false) => DANGER,
+                            (false, _) => secondary,
+                        }))
+                        .child(if info.permanently {
+                            "Deleted for good"
+                        } else {
+                            "To the Recycle Bin"
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format_size(info.freed)),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_log_item(
+        &self,
+        index: usize,
+        entry: usize,
+        item: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = &self.cleanup.log.entries[entry].items[item];
+        let on_bone = index == self.cleanup.log.cursor;
+        let name = name_of(&item.path);
+        let category = Category::from_name(&name);
+        let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
+        let location = item
+            .path
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+
+        list_item(
+            div()
+                .id(("log-item", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(28.))
+                .pr(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.cleanup.log.cursor = index;
+                    cx.notify();
+                }))
+                .child(if item.is_dir {
+                    icon("icons/folder.svg", 16., secondary)
+                } else {
+                    icon(
+                        category.icon(),
+                        16.,
+                        if on_bone { ON_BONE } else { category.color() },
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(clipped(name).line_height(px(17.)))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
+                                .text_size(px(12.))
+                                .line_height(px(15.))
+                                .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 }))
+                                .child(location),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .text_color(c(secondary))
+                        .child(format_size(item.size)),
+                )
+                .child(
+                    div()
+                        .id(("log-item-show", index))
+                        .size(px(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .hover(move |style| {
+                            style.bg(c(if on_bone { METER_TRACK_ON_BONE } else { RAISED }))
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cleanup.log.cursor = index;
+                            this.show_log_item_place(index);
+                            cx.notify();
+                        }))
+                        .child(icon("icons/folder-open.svg", 14., secondary)),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_log_more(&self, index: usize, entry: usize, cx: &mut Context<Self>) -> AnyElement {
+        let more = self.cleanup.log.entries[entry].more;
+        let on_bone = index == self.cleanup.log.cursor;
+        list_item(
+            div()
+                .id(("log-more", index))
+                .h(px(SUGGESTION_ROW_H))
+                .mx(px(4.))
+                .pl(px(52.))
+                .pr(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .text_size(px(12.))
+                .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 }))
+                .when(on_bone, |row| row.bg(c(BONE)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.cleanup.log.cursor = index;
+                    cx.notify();
+                }))
+                .child(format!(
+                    "and {} smaller {}, not listed by name",
+                    format_count(more),
+                    if more == 1 { "item" } else { "items" }
+                )),
+        )
+        .into_any_element()
+    }
+
+    fn render_log_summary(&self) -> impl IntoElement {
+        let totals = self.log_totals();
+        let fact = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .justify_between()
+                .child(div().text_color(c(TEXT_3)).child(label))
+                .child(value)
+        };
+
+        div()
+            .w(px(340.))
+            .h_full()
+            .p(px(20.))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(14.))
+            .bg(c(DECK))
+            .border_l_1()
+            .border_color(c(LINE))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .line_height(px(31.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format_size(totals.for_good + totals.to_bin)),
+                    )
+                    .child(div().text_color(c(TEXT_2)).child(format!(
+                        "deleted in {} since {}",
+                        files::plural(totals.deletions as u64, "deletion", "deletions"),
+                        format_date(totals.first)
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(fact("Deleted for good", format_size(totals.for_good)))
+                    .child(fact("Moved to the Recycle Bin", format_size(totals.to_bin))),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(c(TEXT_3))
+                    .child(
+                        "What went to the Recycle Bin frees its space when the bin is emptied. The log keeps the newest 500 deletions.",
+                    ),
+            )
     }
 }

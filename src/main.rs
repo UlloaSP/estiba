@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod caution;
 mod cleanup;
+mod deleted;
 mod disk;
 mod export;
 mod files;
