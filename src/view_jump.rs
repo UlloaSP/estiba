@@ -126,7 +126,7 @@ impl Estiba {
             window_width,
             &list.query,
             "Go to a folder: type part of its name",
-            (count == 0).then_some("No folder you have been in has that in its name."),
+            (count == 0).then(|| "No folder you have been in has that in its name.".into()),
             rows,
             cx.listener(|this, _, _, cx| {
                 this.places.list = None;

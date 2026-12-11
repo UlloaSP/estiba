@@ -463,7 +463,7 @@ impl Estiba {
                                 },
                             )),
                         )
-                        .child(keycap("Enter")),
+                        .children(self.key_now("Enter").map(keycap)),
                 )
             })
             .into_any_element()
@@ -1441,7 +1441,7 @@ impl Estiba {
                         .items_center()
                         .gap(px(10.))
                         .child(button)
-                        .child(keycap(key)),
+                        .children(self.key_now(key).map(keycap)),
                 )
             })
             .into_any_element()

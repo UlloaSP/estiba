@@ -1,6 +1,7 @@
 //! The one table of what Estiba can do from the keyboard: each command with
-//! its name, the keys that run it and where it applies. The key handler looks
-//! a key up here, and the list of commands shows the same rows.
+//! its name, the keys it starts with and where it applies. The key handler
+//! looks a key up here, and the list of commands shows the same rows. The
+//! keys the user changed are in `keys.rs`.
 //!
 //! A key is written the way it is looked up: `ctrl+shift+c`, `alt+left`,
 //! `f5`, `shift+g`, `/`. The modifiers come in that order. A character that is
@@ -50,12 +51,50 @@ pub enum Scope {
     Log,
 }
 
+impl Scope {
+    /// The place this one is a part of. Two parts of one place never apply
+    /// at once: a folder list and a picture that fills the window, two pages
+    /// of the deletion list.
+    fn part_of(self) -> Option<Scope> {
+        Some(match self {
+            Scope::Anywhere => return None,
+            Scope::BrowseMode | Scope::DiskMode | Scope::Deletion => Scope::Anywhere,
+            Scope::Browse | Scope::Viewer => Scope::BrowseMode,
+            Scope::Media | Scope::Pdf | Scope::Bytes => Scope::Browse,
+            Scope::Looking => Scope::Viewer,
+            Scope::Choosing | Scope::Disk => Scope::DiskMode,
+            Scope::DiskResults => Scope::Disk,
+            Scope::Marked | Scope::Suggestions | Scope::Duplicates | Scope::Held | Scope::Log => {
+                Scope::Deletion
+            }
+        })
+    }
+
+    fn within(self, other: Scope) -> bool {
+        let mut place = Some(self);
+        while let Some(scope) = place {
+            if scope == other {
+                return true;
+            }
+            place = scope.part_of();
+        }
+        false
+    }
+
+    /// Whether a command of one can apply while a command of the other does,
+    /// so that the two cannot have the same key.
+    pub fn meets(self, other: Scope) -> bool {
+        self.within(other) || other.within(self)
+    }
+}
+
 pub struct Command {
     /// What the command is called where its keys are kept. It never changes.
     pub id: &'static str,
     pub name: &'static str,
     /// The keys it has until the user says otherwise. `Estiba::act` knows
-    /// what the first one does, and the command is run by handing it that.
+    /// what each of them does, and the command is run by handing it the
+    /// first.
     pub keys: &'static [&'static str],
     pub scope: Scope,
 }
@@ -77,15 +116,8 @@ const fn command(
 /// The command that opens the list of all the others.
 pub const SHOW_COMMANDS: &str = "commands";
 
-/// Every command. When a key belongs to two that apply at once, the one
-/// that comes first has it.
+/// Every command. No two that can apply at once start with the same key.
 pub const COMMANDS: &[Command] = &[
-    command(
-        SHOW_COMMANDS,
-        "Show every command",
-        &["ctrl+shift+p", "?"],
-        Scope::Anywhere,
-    ),
     command(
         "go-to",
         "Go to a folder by name",
@@ -166,6 +198,12 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("settings", "Settings", &["ctrl+,"], Scope::Anywhere),
     command("about", "Version and updates", &["f1"], Scope::Anywhere),
+    command(
+        SHOW_COMMANDS,
+        "Show every command, and change its keys",
+        &["ctrl+shift+p", "?"],
+        Scope::Anywhere,
+    ),
     command("quit", "Quit Estiba", &["ctrl+q"], Scope::Anywhere),
     // Browse.
     command("select-all", "Select all", &["ctrl+a"], Scope::BrowseMode),
@@ -877,8 +915,8 @@ pub fn label(chord: &str) -> String {
         "left" => "\u{2190}".to_string(),
         "right" => "\u{2192}".to_string(),
         "escape" => "Esc".to_string(),
-        "pagedown" => "Page Down".to_string(),
-        "pageup" => "Page Up".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        "pageup" => "PageUp".to_string(),
         "apps" | "menu" => "Menu".to_string(),
         key => {
             let mut letters = key.chars();
@@ -947,7 +985,58 @@ impl Estiba {
     pub fn command_for(&self, chord: &str) -> Option<&'static Command> {
         COMMANDS
             .iter()
-            .find(|command| command.keys.contains(&chord) && self.in_scope(command.scope))
+            .find(|command| self.keys.has(command, chord) && self.in_scope(command.scope))
+    }
+
+    /// Whether a command that applies here starts with this key. When no
+    /// command has it now, the user took it away and it does nothing.
+    pub fn starts_with_key(&self, chord: &str) -> bool {
+        COMMANDS
+            .iter()
+            .any(|command| command.keys.contains(&chord) && self.in_scope(command.scope))
+    }
+
+    /// The keys of a command as the list of commands shows them.
+    pub fn keys_shown(&self, command: &Command) -> String {
+        labels(&self.keys.of(command))
+    }
+
+    /// The first key of a command as it is shown, for a text that names it.
+    pub fn first_key(&self, id: &str) -> Option<String> {
+        self.keys.of(find(id)).first().map(|key| label(key))
+    }
+
+    /// A key as a hint names it, as the user's keys leave it. It stays
+    /// while the command it runs here still has it. When the user took it
+    /// away the hint names the first key the command has now, and none when
+    /// it has no key. A hint can name several: `← →`.
+    pub fn key_now(&self, shown: &str) -> Option<String> {
+        if self.keys.untouched() {
+            return Some(shown.to_string());
+        }
+        let parts: Vec<String> = shown
+            .split(' ')
+            .filter_map(|part| {
+                let wanted = match part.strip_suffix("Del") {
+                    Some(start) => format!("{start}Delete"),
+                    None => part.to_string(),
+                };
+                let found = COMMANDS
+                    .iter()
+                    .filter(|command| self.in_scope(command.scope))
+                    .find_map(|command| {
+                        let key = command.keys.iter().find(|key| label(key) == wanted)?;
+                        Some((command, *key))
+                    });
+                match found {
+                    Some((command, key)) if !self.keys.has(command, key) => {
+                        self.keys.of(command).first().map(|key| label(key))
+                    }
+                    _ => Some(part.to_string()),
+                }
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     /// Runs a command the way its first key does.
@@ -996,12 +1085,17 @@ mod tests {
     }
 
     #[test]
-    fn a_key_runs_one_command_in_one_place() {
+    fn no_two_commands_that_can_apply_at_once_start_with_the_same_key() {
+        assert!(Scope::Media.meets(Scope::BrowseMode) && Scope::Anywhere.meets(Scope::Log));
+        assert!(Scope::DiskResults.meets(Scope::Disk) && Scope::Looking.meets(Scope::Viewer));
+        assert!(!Scope::Media.meets(Scope::Pdf) && !Scope::Browse.meets(Scope::Viewer));
+        assert!(!Scope::Choosing.meets(Scope::DiskResults) && !Scope::Marked.meets(Scope::Log));
+        assert!(!Scope::Browse.meets(Scope::Disk));
         for (index, command) in COMMANDS.iter().enumerate() {
             for key in command.keys {
                 let taken = COMMANDS[..index]
                     .iter()
-                    .find(|other| other.scope == command.scope && other.keys.contains(key));
+                    .find(|other| other.scope.meets(command.scope) && other.keys.contains(key));
                 assert!(
                     taken.is_none(),
                     "{key} runs {} and {}",
@@ -1050,12 +1144,34 @@ mod tests {
     }
 
     #[test]
+    fn the_readme_names_every_key_a_command_starts_with() {
+        let readme = include_str!("../README.md");
+        let keys = readme.split("\n## Keys").nth(1).unwrap_or("");
+        let keys = keys.split("\n## ").next().unwrap_or("");
+        let mut named: Vec<String> = Vec::new();
+        for row in keys.lines().filter(|line| line.starts_with('|')) {
+            let first = row.split('|').nth(1).unwrap_or("");
+            named.extend(first.split('`').skip(1).step_by(2).map(str::to_lowercase));
+        }
+        for command in COMMANDS {
+            for key in command.keys {
+                assert!(
+                    named.contains(&label(key).to_lowercase()),
+                    "the table of keys in README.md has no `{}`, which {} starts with",
+                    label(key),
+                    command.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn keys_are_shown_the_way_they_are_printed_on_them() {
         assert_eq!(label("ctrl+shift+c"), "Ctrl+Shift+C");
         assert_eq!(label("alt+left"), "Alt+\u{2190}");
         assert_eq!(label("shift+delete"), "Shift+Delete");
         assert_eq!(label("escape"), "Esc");
-        assert_eq!(label("pagedown"), "Page Down");
+        assert_eq!(label("pagedown"), "PageDown");
         assert_eq!(label("f5"), "F5");
         assert_eq!(label("/"), "/");
         assert_eq!(label("ctrl+,"), "Ctrl+,");

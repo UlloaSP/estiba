@@ -34,7 +34,7 @@ pub fn meter(fraction: f32, width: f32, height: f32, fill: u32, track: u32) -> D
         .child(div().h_full().w(px(filled)).bg(c(fill)))
 }
 
-pub fn keycap(label: &'static str) -> Div {
+pub fn keycap(label: impl Into<SharedString>) -> Div {
     div()
         .px(px(4.))
         .h(px(16.))
@@ -49,17 +49,20 @@ pub fn keycap(label: &'static str) -> Div {
         .text_size(px(11.))
         .line_height(px(14.))
         .text_color(c(TEXT_2))
-        .child(label)
+        .child(label.into())
 }
 
-pub fn hint(key: &'static str, label: &'static str) -> Div {
+/// A key and what it does. A command the user left without a key has only
+/// what it does.
+pub fn hint(key: impl Into<SharedString>, label: impl Into<SharedString>) -> Div {
+    let key = key.into();
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(5.))
-        .child(keycap(key))
-        .child(div().text_color(c(TEXT_3)).child(label))
+        .when(!key.is_empty(), |hint| hint.child(keycap(key)))
+        .child(div().text_color(c(TEXT_3)).child(label.into()))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -221,14 +224,15 @@ pub const PICKER_W: f32 = 560.;
 pub const PICKER_ROWS: usize = 12;
 
 /// A list that opens over the window, centred under the toolbar, with a
-/// field at its top that narrows it. `nothing` is the line it shows when no
-/// row answers what was typed. A press outside it calls `close`.
+/// field at its top that narrows it. `nothing` is the line it shows under the
+/// field: that no row answers what was typed, or what the list has to say.
+/// A press outside it calls `close`.
 pub fn picker(
     id: &'static str,
     window_width: f32,
     query: &str,
     hint: &'static str,
-    nothing: Option<&'static str>,
+    nothing: Option<SharedString>,
     rows: impl IntoElement,
     close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {

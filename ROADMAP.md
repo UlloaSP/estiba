@@ -37,7 +37,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Compare two folders and sync one to the other
 - [ ] Git status next to files in a repository
 - [ ] Tags and colour labels
-- [ ] Editable key bindings
+- [x] Editable key bindings
 
 ## Preview
 

@@ -19,6 +19,7 @@ mod held;
 mod hex;
 mod instance;
 mod jump;
+mod keys;
 mod listing;
 mod media;
 mod mft;

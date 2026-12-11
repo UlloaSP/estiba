@@ -57,7 +57,7 @@ impl Estiba {
                         .gap(px(6.))
                         .text_color(c(TEXT_2))
                         .child("Press")
-                        .child(keycap("M"))
+                        .children(self.first_key("browse.mark").map(keycap))
                         .child("on any file or folder to add it here."),
                 )
                 .child(
@@ -67,7 +67,7 @@ impl Estiba {
                         .gap(px(6.))
                         .text_color(c(TEXT_2))
                         .child("Press")
-                        .child(keycap("Tab"))
+                        .children(self.first_key("list.next-page").map(keycap))
                         .child("to see what a scan suggests clearing."),
                 )
                 .into_any_element();

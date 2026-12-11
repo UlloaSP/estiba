@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
+    commands,
     files::{self, Layout, format_size},
     jump::RECENT_IN_RAIL,
     places,
@@ -810,7 +811,15 @@ impl Estiba {
                 ("↑ ↓", "Move"),
                 ("Esc", "Close"),
             ],
-            _ if self.palette.is_some() => &[("Enter", "Run it"), ("Esc", "Close")],
+            _ if self.palette.as_ref().is_some_and(|palette| palette.asking) => {
+                &[("Esc", "Leave its keys as they are")]
+            }
+            _ if self.palette.is_some() => &[
+                ("Enter", "Run it"),
+                ("F2", "Change its keys"),
+                ("Delete", "Its own keys again"),
+                ("Esc", "Close"),
+            ],
             Mode::Browse if self.viewer.is_some() => &[
                 ("← →", "Previous, next"),
                 ("Esc", "Close"),
@@ -1021,21 +1030,47 @@ impl Estiba {
             .chain(&drive)
             .map(|text| text_width(text) + 16.)
             .sum();
-        // The way to every command stays at the end of the bar, whatever
-        // else has to go.
+        // The keys of a list are its own. The others are named as the
+        // user's keys leave them, and a command left without one has no hint.
         let listing = self.places.list.is_some() || self.find.is_some() || self.palette.is_some();
+        let hints: Vec<(String, &str)> = hints
+            .iter()
+            .filter_map(|&hinted| {
+                // Space that looks leaves selecting to Insert.
+                let (key, label) = match hinted {
+                    ("Space", "Select") if looks => ("Insert", "Select"),
+                    other => other,
+                };
+                let key = if listing {
+                    key.to_string()
+                } else {
+                    self.key_now(key)?
+                };
+                Some((key, label))
+            })
+            .collect();
+        let update_key = self.key_now("F1").unwrap_or_default();
+        // The way to every command stays at the end of the bar, whatever
+        // else has to go, under the shortest of its keys.
+        let commands_key = self
+            .keys
+            .of(commands::find(commands::SHOW_COMMANDS))
+            .into_iter()
+            .map(commands::label)
+            .min_by_key(|key| key.chars().count())
+            .unwrap_or_default();
         let mut room = self.width
             - 24.
             - taken
             - if listing {
                 0.
             } else {
-                hint_width("?", "Commands")
+                hint_width(&commands_key, "Commands")
             }
             - if marked.is_some() { 17. } else { 0. }
             - if self.shown_job().is_some() { 380. } else { 0. }
             - if update_hint {
-                hint_width("F1", "Update")
+                hint_width(&update_key, "Update")
             } else {
                 0.
             };
@@ -1087,18 +1122,16 @@ impl Estiba {
             .when_some(drive, |bar, drive| {
                 bar.child(div().flex_none().child(drive))
             })
-            .when(update_hint, |bar| bar.child(hint("F1", "Update")))
-            .children(hints.iter().take(shown).map(|&hinted| {
-                // Space that looks leaves selecting to Insert.
-                let (key, label) = match hinted {
-                    ("Space", "Select") if looks => ("Insert", "Select"),
-                    other => other,
-                };
-                hint(key, label)
-            }))
+            .when(update_hint, |bar| bar.child(hint(update_key, "Update")))
+            .children(
+                hints
+                    .into_iter()
+                    .take(shown)
+                    .map(|(key, label)| hint(key, label)),
+            )
             .when(!listing, |bar| {
                 bar.child(
-                    hint("?", "Commands")
+                    hint(commands_key, "Commands")
                         .id("show-commands")
                         .cursor_pointer()
                         .hover(|style| style.text_color(c(TEXT)))
@@ -1164,7 +1197,7 @@ impl Estiba {
                         .font_family(MONO_FONT)
                         .text_size(px(11.))
                         .text_color(c(if focused { ON_BONE_2 } else { TEXT_3 }))
-                        .child(self.key_of(action)),
+                        .child(self.key_now(self.key_of(action)).unwrap_or_default()),
                 )
                 .into_any_element()
         });
