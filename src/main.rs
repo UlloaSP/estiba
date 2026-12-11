@@ -15,6 +15,7 @@ mod files;
 mod held;
 mod instance;
 mod jump;
+mod keys;
 mod listing;
 mod media;
 mod mft;

@@ -1,12 +1,15 @@
-//! The list of every command, opened over the window: what it holds, and
-//! its keys. `src/view_palette.rs` draws it.
+//! The list of every command, opened over the window: what it holds, its
+//! keys, and how it gives a command another key. `src/view_palette.rs`
+//! draws it.
 
-use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
+use gpui::{AppContext, Context, ScrollStrategy, UniformListScrollHandle, Window};
 
 use crate::{
     app::Estiba,
     commands::{self, Command, SHOW_COMMANDS},
     jump::type_in,
+    keys::Change,
+    settings::Settings,
 };
 
 pub struct Palette {
@@ -17,13 +20,22 @@ pub struct Palette {
     pub rows: Vec<&'static Command>,
     pub cursor: usize,
     pub scroll: UniformListScrollHandle,
+    /// Whether the next key is one for the command under the cursor.
+    pub asking: bool,
+    /// What the last change of a key came to.
+    pub note: Option<String>,
 }
 
 /// The commands that answer what was typed, the best first. Every word has
 /// to be in the name or start a key as it is shown, so `ctrl+c` finds Copy. A
 /// name that starts with what was typed comes before one whose words start
-/// with it, and that one before the rest.
-pub fn answering(commands: &[&'static Command], query: &str) -> Vec<&'static Command> {
+/// with it, and that one before the rest. `keys` gives the keys of a command
+/// as they are shown.
+pub fn answering(
+    commands: &[&'static Command],
+    query: &str,
+    keys: impl Fn(&Command) -> String,
+) -> Vec<&'static Command> {
     let query = query.trim().to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
@@ -33,7 +45,7 @@ pub fn answering(commands: &[&'static Command], query: &str) -> Vec<&'static Com
         .iter()
         .filter_map(|&command| {
             let name = command.name.to_lowercase();
-            let keys = commands::labels(command.keys).to_lowercase();
+            let keys = keys(command).to_lowercase();
             let all = words.iter().all(|word| {
                 name.contains(word) || keys.split("  ").any(|key| key.starts_with(word))
             });
@@ -60,17 +72,15 @@ impl Estiba {
         self.palette = match self.palette {
             Some(_) => None,
             None => {
-                let here: Vec<&'static Command> = self
-                    .commands_here()
-                    .into_iter()
-                    .filter(|command| command.id != SHOW_COMMANDS)
-                    .collect();
+                let here = self.commands_here();
                 Some(Palette {
                     query: String::new(),
                     rows: here.clone(),
                     here,
                     cursor: 0,
                     scroll: UniformListScrollHandle::new(),
+                    asking: false,
+                    note: None,
                 })
             }
         };
@@ -89,18 +99,90 @@ impl Estiba {
             .as_ref()
             .and_then(|palette| palette.rows.get(row).copied());
         self.palette = None;
-        if let Some(command) = command {
+        // The one that shows the list would only open it again.
+        if let Some(command) = command.filter(|command| command.id != SHOW_COMMANDS) {
             self.run_command(command, window, cx);
         }
     }
 
-    /// The keys while the list of commands is open.
+    /// Whether a key is the one that opens a list, which closes it too. A
+    /// key that types a character types it into the field of the list.
+    pub fn closes_list(&self, id: &str, chord: &str, typed: Option<&str>, plain: bool) -> bool {
+        (typed.is_none() || !plain) && self.keys.has(commands::find(id), chord)
+    }
+
+    /// Makes the next key one for the command of a row.
+    pub fn ask_for_key(&mut self, row: usize) {
+        if let Some(palette) = &mut self.palette
+            && row < palette.rows.len()
+        {
+            palette.cursor = row;
+            palette.asking = true;
+            palette.note = None;
+        }
+    }
+
+    /// Gives the command under the cursor a key, or takes the key away when
+    /// the command has it.
+    fn give_key(&mut self, chord: &str, cx: &mut Context<Self>) {
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
+        let Some(&command) = palette.rows.get(palette.cursor) else {
+            return;
+        };
+        let key = commands::label(chord);
+        palette.note = Some(match self.keys.toggle(command, chord) {
+            Change::Given => format!("{key} now runs it."),
+            Change::TakenAway => format!("{key} no longer runs it."),
+            Change::Refused(other) => {
+                format!("{key} runs another command here: {other}. Take it away there first.")
+            }
+        });
+        self.keep_keys(cx);
+    }
+
+    /// Gives the command of a row the keys it started with.
+    pub fn own_keys_again(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
+        let Some(&command) = palette.rows.get(row) else {
+            return;
+        };
+        palette.cursor = row;
+        palette.asking = false;
+        palette.note = match self.keys.reset(command) {
+            Ok(true) => Some("It has the keys it started with again.".into()),
+            Ok(false) => None,
+            Err(other) => Some(format!(
+                "A key it started with now runs another command: {other}. Take it away there \
+                 first."
+            )),
+        };
+        self.keep_keys(cx);
+    }
+
+    fn keep_keys(&self, cx: &mut Context<Self>) {
+        let keys = self.keys.kept();
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            if settings.keys != keys {
+                settings.keys = keys;
+                settings.save();
+            }
+        })
+        .detach();
+    }
+
+    /// The keys while the list of commands is open. `chord` is the key as
+    /// the table writes it.
     #[allow(clippy::too_many_arguments)]
     pub fn palette_key(
         &mut self,
         key: &str,
         typed: Option<&str>,
-        shift: bool,
+        chord: &str,
         control: bool,
         plain: bool,
         window: &mut Window,
@@ -109,16 +191,28 @@ impl Estiba {
         let Some(palette) = &mut self.palette else {
             return;
         };
+        if palette.asking {
+            // A key that only holds another down is not one yet.
+            if matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
+                return;
+            }
+            palette.asking = false;
+            if key != "escape" {
+                self.give_key(chord, cx);
+            }
+            return;
+        }
+        palette.note = None;
         let last = palette.rows.len().saturating_sub(1);
         let cursor = palette.cursor;
         let before = palette.query.len();
-        // The key that opened the list closes it, unless it is one that types.
-        let chord = commands::chord(key, None, shift, control, false);
-        let closes = !plain || typed.is_none();
-        if closes && commands::find(SHOW_COMMANDS).keys.contains(&chord.as_str()) {
+        if self.closes_list(SHOW_COMMANDS, chord, typed, plain) {
             self.palette = None;
             return;
         }
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
         match key {
             "escape" => self.palette = None,
             "down" => palette.cursor = (cursor + 1).min(last),
@@ -128,18 +222,27 @@ impl Estiba {
             "home" => palette.cursor = 0,
             "end" => palette.cursor = last,
             "enter" => self.run_from_palette(cursor, window, cx),
+            "f2" => self.ask_for_key(cursor),
+            "delete" => self.own_keys_again(cursor, cx),
             _ => type_in(&mut palette.query, key, typed, control, plain, cx),
         }
-        let Some(palette) = &mut self.palette else {
+        let Some(palette) = &self.palette else {
             return;
         };
         if palette.query.len() != before {
-            palette.rows = answering(&palette.here, &palette.query);
-            palette.cursor = 0;
+            let rows = answering(&palette.here, &palette.query, |command| {
+                self.keys_shown(command)
+            });
+            if let Some(palette) = &mut self.palette {
+                palette.rows = rows;
+                palette.cursor = 0;
+            }
         }
-        palette
-            .scroll
-            .scroll_to_item(palette.cursor, ScrollStrategy::Top);
+        if let Some(palette) = &self.palette {
+            palette
+                .scroll
+                .scroll_to_item(palette.cursor, ScrollStrategy::Top);
+        }
     }
 }
 
@@ -150,7 +253,7 @@ mod tests {
 
     fn names(query: &str) -> Vec<&'static str> {
         let all: Vec<&'static Command> = COMMANDS.iter().collect();
-        answering(&all, query)
+        answering(&all, query, |command| commands::labels(command.keys))
             .into_iter()
             .map(|command| command.id)
             .collect()
