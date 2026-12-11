@@ -25,6 +25,8 @@ pub enum Scope {
     BrowseMode,
     /// The folder list of Browse.
     Browse,
+    /// The folder list, with what a look below the folder found in it.
+    Sweep,
     /// The folder list, with music or a video under the cursor.
     Media,
     /// The folder list, with a PDF under the cursor.
@@ -60,7 +62,7 @@ impl Scope {
             Scope::Anywhere => return None,
             Scope::BrowseMode | Scope::DiskMode | Scope::Deletion => Scope::Anywhere,
             Scope::Browse | Scope::Viewer => Scope::BrowseMode,
-            Scope::Media | Scope::Pdf | Scope::Bytes => Scope::Browse,
+            Scope::Sweep | Scope::Media | Scope::Pdf | Scope::Bytes => Scope::Browse,
             Scope::Looking => Scope::Viewer,
             Scope::Choosing | Scope::Disk => Scope::DiskMode,
             Scope::DiskResults => Scope::Disk,
@@ -239,6 +241,24 @@ pub const COMMANDS: &[Command] = &[
         "New folder",
         &["ctrl+shift+n"],
         Scope::BrowseMode,
+    ),
+    command(
+        "search-below",
+        "Search below the open folder, by name or in the files",
+        &["ctrl+f"],
+        Scope::Browse,
+    ),
+    command(
+        "flat-view",
+        "List every file below the open folder, or the folder again",
+        &["ctrl+shift+f"],
+        Scope::Browse,
+    ),
+    command(
+        "show-in-folder",
+        "Show what was found in its folder",
+        &["ctrl+enter"],
+        Scope::Sweep,
     ),
     command("media.play", "Play or pause", &["p"], Scope::Media),
     command("media.back", "Back 10 seconds", &[","], Scope::Media),
@@ -973,6 +993,7 @@ impl Estiba {
             Scope::Anywhere => true,
             Scope::BrowseMode => browse,
             Scope::Browse => list,
+            Scope::Sweep => list && self.tab().sweep.is_some(),
             Scope::Media => list && self.media.is_some(),
             Scope::Pdf => list && self.media.is_none() && self.pdf.is_some(),
             Scope::Bytes => list && self.previews.hex.is_some(),

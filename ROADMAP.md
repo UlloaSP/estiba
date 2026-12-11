@@ -23,8 +23,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] User bookmarks and recent folders
 - [x] Jump to any folder by typing part of its name
 - [x] Command palette: every action by name
-- [ ] Search inside a folder and its subfolders, by name and by content
-- [ ] Flat view: every file under a folder in one list
+- [x] Search inside a folder and its subfolders, by name and by content
+- [x] Flat view: every file under a folder in one list
 - [x] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
 - [ ] Archives opened as folders (zip, 7z, tar)

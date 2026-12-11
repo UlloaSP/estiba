@@ -1,7 +1,7 @@
 //! Browse mode: the folder as a list beside its parent, as a list with
 //! columns, or as thumbnails, and the preview.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
@@ -14,7 +14,9 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
-    special, syntax,
+    places,
+    search::What,
+    special, sweep, syntax,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon, icon_button},
     view_shell::share_meter,
@@ -29,6 +31,18 @@ enum RowState {
     /// Cursor in a column that does not: the folder you are inside.
     Trail,
 }
+
+/// What a row says after the name of something a look below the folder
+/// found.
+enum Beside {
+    /// The folder it is in, from the folder that was looked through.
+    In(String),
+    /// The line that has the text, and where in it.
+    Line(u32, String, Range<usize>),
+}
+
+/// How wide a name may be when something is said beside it.
+const BESIDE_NAME_W: f32 = 240.;
 
 struct RowData<'a> {
     entry: &'a Entry,
@@ -47,6 +61,7 @@ struct RowData<'a> {
     details: Option<(bool, bool)>,
     /// The name is being edited.
     rename: Option<&'a Input>,
+    beside: Option<Beside>,
 }
 
 impl<'a> RowData<'a> {
@@ -62,6 +77,7 @@ impl<'a> RowData<'a> {
             detail: None,
             details: None,
             rename: None,
+            beside: None,
         }
     }
 }
@@ -86,8 +102,11 @@ fn entry_row(data: RowData) -> gpui::Div {
         detail,
         details,
         rename,
+        beside,
     } = data;
     let on_bone = state == RowState::Cursor;
+    let beside = beside.filter(|_| rename.is_none());
+    let named_beside = beside.is_some();
     let name_color = match (on_bone, entry.hidden) {
         (true, _) => ON_BONE,
         (false, true) => TEXT_2,
@@ -153,9 +172,40 @@ fn entry_row(data: RowData) -> gpui::Div {
                 .text_color(c(TEXT))
                 .child(editing(&input.text, input.caret, input.selection())),
             None => clipped(entry.name.clone())
-                .flex_1()
                 .text_color(c(name_color))
-                .when(cut, |name| name.opacity(0.45)),
+                .when(cut, |name| name.opacity(0.45))
+                .map(|name| match named_beside {
+                    true => name.flex_none().max_w(px(BESIDE_NAME_W)),
+                    false => name.flex_1(),
+                }),
+        })
+        .when_some(beside, |row, beside| {
+            let quiet = if on_bone { ON_BONE_2 } else { TEXT_3 };
+            let said = div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .flex_1()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c(quiet));
+            row.child(match beside {
+                Beside::In(folder) => said.child(folder),
+                Beside::Line(number, text, found) => {
+                    let strong = HighlightStyle {
+                        color: Some(c(name_color)),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    };
+                    let from = number.to_string().len() + 2;
+                    let found = found.start + from..found.end + from;
+                    said.child(
+                        StyledText::new(format!("{number}  {text}"))
+                            .with_highlights([(found, strong)]),
+                    )
+                }
+            })
         })
         .when(entry.cloud && rename.is_none(), |row| {
             row.child(icon("icons/cloud.svg", 12., size_color))
@@ -456,11 +506,34 @@ impl Estiba {
         // and the second pane, to open or to close. The Recycle Bin takes
         // no new folder and has one layout.
         let in_bin = self.in_bin();
+        let flat = matches!(&tab.sweep, Some(sweep) if sweep.what == What::Everything);
+        let own_width = if own_side { left_width } else { right_width };
         let buttons = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
+            // The narrowest pane has no room for these two beside the
+            // orders. Their keys work in it all the same.
+            .when(own_width >= 330. && !in_bin, |buttons| {
+                buttons
+                    .child(
+                        head_button("search-below", "icons/folder-search.svg")
+                            .when(tab.sweep.is_some() && !flat, |button| button.bg(c(RAISED)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.edit_search();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        head_button("flat-view", "icons/list-tree.svg")
+                            .when(flat, |button| button.bg(c(RAISED)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_flat(cx);
+                                cx.notify();
+                            })),
+                    )
+            })
             .when(!in_bin, |buttons| {
                 buttons
                     .child(head_button("new-folder", "icons/folder-plus.svg").on_click(
@@ -496,7 +569,6 @@ impl Estiba {
                     }),
                 )
             });
-        let own_width = if own_side { left_width } else { right_width };
         // With room for every column, each order stands over its own.
         let own_head = if in_bin {
             self.bin_head(head(), buttons, own_width, cx)
@@ -543,6 +615,17 @@ impl Estiba {
                     }),
                 )
                 .into_any_element();
+            let bar = self.sweep_bar(left, cx);
+            let list = match bar {
+                Some(bar) => div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().pt(px(4.)).child(list))
+                    .into_any_element(),
+                None => list,
+            };
             column(head, list)
                 .id(if left { "pane-left" } else { "pane-right" })
                 .on_mouse_down(
@@ -656,6 +739,182 @@ impl Estiba {
             })
     }
 
+    /// The strip over the list of a pane while what was found below its
+    /// folder is on show, and over the pane with the keys while what to
+    /// look for is typed. A press in the other pane hands it the keys
+    /// before anything in its strip is clicked.
+    fn sweep_bar(&self, left: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (tab, with_keys) = self.pane(left);
+        let typing = self
+            .input
+            .as_ref()
+            .filter(|input| with_keys && input.kind == InputKind::Search);
+        let sweep = tab.sweep.as_ref();
+        if typing.is_none() && sweep.is_none() {
+            return None;
+        }
+        let what = sweep.map(|sweep| &sweep.what);
+        let flat = typing.is_none() && what == Some(&What::Everything);
+        let contents = match (typing, what) {
+            (None, Some(what)) => matches!(what, What::Contents(_)),
+            _ => self.search_contents,
+        };
+        let said = match sweep.filter(|_| typing.is_none()) {
+            Some(sweep) => {
+                let progress = &sweep.progress;
+                let count = |number: &std::sync::atomic::AtomicU64| {
+                    number.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                let in_cloud = count(&progress.in_cloud);
+                if sweep.running {
+                    format!(
+                        "Looking, {} checked",
+                        files::format_count(count(&progress.looked))
+                    )
+                } else if progress.full.load(std::sync::atomic::Ordering::Relaxed) {
+                    format!(
+                        "The first {}. Narrow it to see the rest.",
+                        files::format_count(crate::search::MOST as u64)
+                    )
+                } else if in_cloud > 0 {
+                    format!(
+                        "{} in the cloud not read",
+                        files::plural(in_cloud, "file", "files")
+                    )
+                } else {
+                    String::new()
+                }
+            }
+            None => String::new(),
+        };
+        let choice = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+            let to_contents = id == "search-contents";
+            div()
+                .id(id)
+                .h(px(20.))
+                .px(px(6.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .when(on, |choice| choice.bg(c(RAISED)).text_color(c(TEXT)))
+                .when(!on, |choice| {
+                    choice
+                        .text_color(c(TEXT_3))
+                        .hover(|style| style.text_color(c(TEXT)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_search_contents(to_contents, cx);
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let field = match (typing, what) {
+            (Some(input), _) => div()
+                .flex_1()
+                .min_w_0()
+                .h(px(22.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .bg(c(HOLD))
+                .border_1()
+                .border_color(c(BONE))
+                .child(if input.text.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                        .child(
+                            clipped(if contents {
+                                "Text in the files below this folder"
+                            } else {
+                                "Part of a name below this folder"
+                            })
+                            .text_color(c(TEXT_3)),
+                        )
+                } else {
+                    editing(&input.text, input.caret, input.selection())
+                })
+                .into_any_element(),
+            (None, Some(What::Names(text) | What::Contents(text))) => div()
+                .id("search-text")
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.edit_search();
+                    cx.notify();
+                }))
+                .child(clipped(text.clone()))
+                .into_any_element(),
+            _ => clipped("Every file below this folder")
+                .flex_1()
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .h(px(30.))
+                .mt(px(-4.))
+                .px(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(c(LINE))
+                .child(icon(
+                    if flat {
+                        "icons/list-tree.svg"
+                    } else {
+                        "icons/folder-search.svg"
+                    },
+                    14.,
+                    TEXT_2,
+                ))
+                .child(field)
+                .when(!said.is_empty(), |bar| {
+                    bar.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(c(TEXT_3))
+                            .child(said),
+                    )
+                })
+                .when(!flat, |bar| {
+                    bar.child(choice("search-names", "Names", !contents, cx))
+                        .child(choice("search-contents", "Contents", contents, cx))
+                })
+                .child(
+                    div()
+                        .id("search-close")
+                        .size(px(22.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(c(RAISED)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.input = None;
+                            this.end_sweep(None);
+                            cx.notify();
+                        }))
+                        .child(icon("icons/x.svg", 14., TEXT_2)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The box being dragged over a pane. It follows the pointer wherever
     /// it goes while the button is down, and it is drawn once the pointer
     /// has gone far enough to mean one.
@@ -751,7 +1010,23 @@ impl Estiba {
             return message(error.clone()).into_any_element();
         }
         if tab.view.is_empty() {
-            return message(self.empty_message(tab)).into_any_element();
+            return message(match &tab.sweep {
+                _ if !tab.filter.is_empty() => {
+                    format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
+                }
+                Some(sweep) if sweep.running => "Looking\u{2026}".to_string(),
+                Some(sweep) => match &sweep.what {
+                    What::Everything => "There are no files below this folder.".to_string(),
+                    What::Names(text) => {
+                        format!("No name below this folder has \u{201c}{text}\u{201d}.")
+                    }
+                    What::Contents(text) => {
+                        format!("No file below this folder has \u{201c}{text}\u{201d} in it.")
+                    }
+                },
+                None => self.empty_message(tab),
+            })
+            .into_any_element();
         }
         if special::is_bin(&tab.dir) {
             return self.bin_list(left, cx);
@@ -779,13 +1054,42 @@ impl Estiba {
                     .as_ref()
                     .filter(|input| with_keys && input.kind == InputKind::Rename);
                 let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
+                // What the name, the meter, the size and the columns leave
+                // of the row, in characters of the smaller text.
+                let taken = 190.
+                    + match details {
+                        Some((date, kind)) => {
+                            (if date { DETAIL_DATE_W } else { 0. })
+                                + (if kind { DETAIL_TYPE_W } else { 0. })
+                        }
+                        None => 0.,
+                    };
                 range
                     .filter(|&position| position < tab.view.len())
                     .map(|position| {
                         let index = tab.view[position];
                         let entry = &entries[index];
+                        let beside =
+                            tab.sweep
+                                .as_ref()
+                                .map(|sweep| match sweep.lines.get(&entry.path) {
+                                    Some(line) => Beside::Line(
+                                        line.number,
+                                        line.text.clone(),
+                                        line.found.clone(),
+                                    ),
+                                    None => {
+                                        let name = entry.name.chars().count() as f32 * 7.2;
+                                        let room = (width - taken - name.min(BESIDE_NAME_W)) / 6.4;
+                                        Beside::In(places::tail(
+                                            &sweep::found_in(&tab.dir, entry),
+                                            (room as usize).max(8),
+                                        ))
+                                    }
+                                });
                         Self::entry_target(left, position, entry.path.clone(), cx).child(entry_row(
                             RowData {
+                                beside,
                                 entry,
                                 size: tab.sizes[index],
                                 total: tab.folder_total,
@@ -985,6 +1289,10 @@ impl Estiba {
         }
         if entry.modified.is_some() && !in_bin {
             facts.push(("Modified", format_time(entry.modified)));
+        }
+        let inside = sweep::found_in(&self.tab().dir, entry);
+        if self.tab().sweep.is_some() && !inside.is_empty() {
+            facts.push(("Folder", places::tail(&inside, 40)));
         }
         let fact_list = div()
             .flex()

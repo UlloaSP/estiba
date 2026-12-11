@@ -162,6 +162,16 @@ impl Estiba {
             .then_some("Nothing can be put into the Recycle Bin from here. Delete it where it is.")
     }
 
+    /// Whether the pane with the keys is somewhere with no folders to look
+    /// below, which it then says.
+    pub fn nothing_below(&mut self) -> bool {
+        let place = name(&self.tab().dir);
+        if let Some(place) = place {
+            self.notice = Some(format!("The {place} has no folders to look below.").into());
+        }
+        place.is_some()
+    }
+
     /// Whether `action` can run where the pane with the keys is, for the
     /// places that have a say in it.
     pub fn place_allows(&self, action: Action) -> Option<bool> {
