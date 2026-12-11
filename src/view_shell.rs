@@ -742,8 +742,8 @@ impl Estiba {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
             .children(bookmarks)
-            .children(own)
             .child(self.render_bin_door(narrow, cx))
+            .children(own)
             .when(!recent.is_empty(), |rail| {
                 rail.child(heading("Recent")).children(recent)
             })

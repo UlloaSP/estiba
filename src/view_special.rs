@@ -16,19 +16,21 @@ use crate::{
 };
 
 /// Text that keeps its end in view when it does not fit: the end is what
-/// tells two paths apart.
-fn tail(text: String) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .justify_end()
-        .overflow_hidden()
-        .child(div().flex_none().whitespace_nowrap().child(text))
+/// tells two paths apart. It starts at the left while it fits.
+pub fn tail(text: String) -> Div {
+    div().min_w_0().flex().child(
+        div()
+            .min_w_0()
+            .flex()
+            .justify_end()
+            .overflow_hidden()
+            .child(div().flex_none().whitespace_nowrap().child(text)),
+    )
 }
 
 impl Estiba {
     /// The Recycle Bin in the rail, with how much it holds.
-    pub fn render_bin_door(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_bin_door(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let current = self.mode == Mode::Browse && self.in_bin();
         let held = self.special.bin.total.filter(|&(_, items)| items > 0);
         div()
@@ -87,11 +89,11 @@ impl Estiba {
             .when(width >= DETAIL_DATE_FROM, |head| {
                 head.child(over(DETAIL_DATE_W).child(self.sort_head(SortKey::Date, "Deleted", cx)))
             })
-            .child(
-                over(DETAIL_SIZE_W)
-                    .justify_end()
-                    .child(self.sort_head(SortKey::Size, "Size", cx)),
-            )
+            .child(over(DETAIL_SIZE_W).justify_end().child(self.sort_head(
+                SortKey::Size,
+                "Size",
+                cx,
+            )))
     }
 
     /// The Recycle Bin as a list: each item with the folder it was deleted
@@ -101,7 +103,11 @@ impl Estiba {
         let width = self.pane_width(left);
         let (with_from, with_date) = (width >= DETAIL_TYPE_FROM, width >= DETAIL_DATE_FROM);
         uniform_list(
-            if left { "bin-list-left" } else { "bin-list-right" },
+            if left {
+                "bin-list-left"
+            } else {
+                "bin-list-right"
+            },
             tab.view.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let (tab, with_keys) = this.pane(left);

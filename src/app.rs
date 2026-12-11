@@ -31,12 +31,12 @@ use crate::{
     media, mft, ops,
     palette::Palette,
     pdf,
-    special::{self, Special},
     scan::{self, Progress, Scan},
     session,
     settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
     shell,
     sizes::Sizes,
+    special::{self, Special},
     syntax,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
@@ -243,7 +243,7 @@ impl Tab {
         }
     }
 
-    fn show_cursor(&self) {
+    pub fn show_cursor(&self) {
         self.scroll
             .scroll_to_item(self.cursor / self.across, ScrollStrategy::Top);
     }
@@ -1135,7 +1135,9 @@ impl Estiba {
         // layout of the folders around it.
         let before = tab.layout;
         match (special::is_bin(&tab.dir), tab.layout_elsewhere) {
-            (true, None) => tab.layout_elsewhere = Some(std::mem::replace(&mut tab.layout, Layout::Details)),
+            (true, None) => {
+                tab.layout_elsewhere = Some(std::mem::replace(&mut tab.layout, Layout::Details));
+            }
             (false, Some(layout)) => {
                 tab.layout = layout;
                 tab.layout_elsewhere = None;
@@ -1165,7 +1167,7 @@ impl Estiba {
             tab.put_cursor_on(&wanted);
         }
 
-        match tab.dir.parent() {
+        match special::parent(&tab.dir) {
             Some(parent) => {
                 let entries = files::read_dir(parent).unwrap_or_default();
                 let visible: Vec<Entry> = entries

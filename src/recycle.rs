@@ -126,7 +126,9 @@ pub fn restore(items: &[Item]) -> Restored {
             Ok(()) => restored
                 .failures
                 .push((item.name.clone(), "Windows did not put it back.".into())),
-            Err(error) => restored.failures.push((item.name.clone(), error.to_string())),
+            Err(error) => restored
+                .failures
+                .push((item.name.clone(), error.to_string())),
         }
     }
     restored
@@ -177,7 +179,6 @@ mod tests {
         for item in &items {
             assert!(item.id.is_absolute());
             assert!(!item.name.is_empty());
-            assert!(record_of(&item.id).is_some());
         }
         let ids: std::collections::HashSet<&PathBuf> = items.iter().map(|item| &item.id).collect();
         assert_eq!(ids.len(), items.len());

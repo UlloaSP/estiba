@@ -196,6 +196,12 @@ pub const COMMANDS: &[Command] = &[
         &["ctrl+j"],
         Scope::Anywhere,
     ),
+    command(
+        "recycle-bin",
+        "Open the Recycle Bin, or go back from it",
+        &["ctrl+b"],
+        Scope::Anywhere,
+    ),
     command("settings", "Settings", &["ctrl+,"], Scope::Anywhere),
     command("about", "Version and updates", &["f1"], Scope::Anywhere),
     command(
@@ -397,6 +403,12 @@ pub const COMMANDS: &[Command] = &[
         "browse.delete-forever",
         "Delete permanently",
         &["shift+delete"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.restore",
+        "Restore from the Recycle Bin",
+        &["r"],
         Scope::Browse,
     ),
     command("browse.refresh", "Refresh", &["f5"], Scope::Browse),

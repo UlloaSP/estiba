@@ -272,6 +272,7 @@ impl Estiba {
                 return;
             }
             let keep = tab.cursor_path();
+            let before = tab.cursor;
             tab.entries = entries.clone();
             tab.error = None;
             tab.selected
@@ -280,6 +281,11 @@ impl Estiba {
             tab.apply_filter(show_hidden, order);
             if let Some(keep) = keep {
                 tab.put_cursor_on(&keep);
+            }
+            // The list keeps how far it is scrolled, and the item with the
+            // cursor may now be somewhere else in it.
+            if tab.cursor != before {
+                tab.show_cursor();
             }
         });
         if self.in_bin() {

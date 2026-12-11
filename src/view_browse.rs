@@ -14,11 +14,11 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
-    special,
-    syntax,
+    special, syntax,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon, icon_button},
     view_shell::share_meter,
+    view_special::tail,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -463,14 +463,12 @@ impl Estiba {
             .gap(px(2.))
             .when(!in_bin, |buttons| {
                 buttons
-                    .child(
-                        head_button("new-folder", "icons/folder-plus.svg").on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.new_folder(cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
+                    .child(head_button("new-folder", "icons/folder-plus.svg").on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.new_folder(cx);
+                            cx.notify();
+                        }),
+                    ))
                     .child(
                         head_button(
                             "layout",
@@ -480,10 +478,12 @@ impl Estiba {
                                 Layout::Grid => "icons/layout-grid.svg",
                             },
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.set_layout(this.tab().layout.next(), cx);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.set_layout(this.tab().layout.next(), cx);
+                                cx.notify();
+                            },
+                        )),
                     )
             })
             .child(if split {
@@ -1001,7 +1001,11 @@ impl Estiba {
                             .text_color(c(TEXT_3))
                             .child(label),
                     )
-                    .child(clipped(value).flex_1())
+                    .child(if label == "Deleted from" {
+                        tail(value).flex_1()
+                    } else {
+                        clipped(value).flex_1()
+                    })
             }))
             .children(self.render_checksums(entry, cx));
 
@@ -1085,14 +1089,15 @@ impl Estiba {
                 )
                 .child(title)
                 .child(fact_list)
-                .child(actions.child(
-                    button("preview-fill", "Fill the window", ButtonKind::Plain, false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_viewer();
-                            cx.notify();
-                        }),
-                    ),
-                ))
+                .child(actions.when(!in_bin, |actions| {
+                    actions.child(
+                        button("preview-fill", "Fill the window", ButtonKind::Plain, false)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_viewer();
+                                cx.notify();
+                            })),
+                    )
+                }))
                 .into_any_element(),
             Preview::Media => {
                 let Some(media) = media else {

@@ -29,7 +29,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Windows shell context menu and drag and drop
 - [ ] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here
-- [ ] Recycle Bin as a folder, with restore
+- [x] Recycle Bin as a folder, with restore
 - [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
