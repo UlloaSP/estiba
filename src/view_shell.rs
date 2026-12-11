@@ -14,6 +14,7 @@ use crate::{
     files::{self, Layout, format_size},
     jump::RECENT_IN_RAIL,
     places,
+    preview::{Sum, SumState},
     settings::OnSpace,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
@@ -835,8 +836,28 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if self.previews.sums.is_some() => &[
+                (
+                    "#",
+                    match self
+                        .previews
+                        .sums
+                        .as_ref()
+                        .map(|sums| (&sums.state, sums.next))
+                    {
+                        Some((SumState::Done(_), Sum::Sha256)) => "Copy SHA-256",
+                        Some((SumState::Done(_), Sum::Md5)) => "Copy MD5",
+                        _ => "Checksums",
+                    },
+                ),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
                 (", .", "Back, forward in the bytes"),
+                ("#", "Checksums"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("F2", "Rename"),
@@ -898,6 +919,7 @@ impl Estiba {
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),
+                ("#", "Checksums"),
                 ("Ctrl+G", "Go to"),
                 ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
