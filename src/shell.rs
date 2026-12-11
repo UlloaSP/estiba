@@ -46,6 +46,9 @@ const NEW_WINDOW: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 /// Where the values that Estiba replaced are kept until they are put back.
 const KEPT: &str = r"Software\Estiba\Before";
+/// The command for Win+E as Estiba wrote it, which is how it knows the
+/// command is still its own.
+const WROTE: &str = r"Software\Estiba\Wrote";
 const KEPT_IN: &str = r"Software\Estiba";
 
 /// A value as it is written: the key, the name and the text.
@@ -94,12 +97,17 @@ fn is_ours(registry: &impl Registry, key: &str, name: &str) -> bool {
     let Some(now) = registry.read(key, name) else {
         return false;
     };
+    // The entry in the menu has a name no other program uses.
     if key != NEW_WINDOW {
         return now == VERB;
     }
-    let command = registry.read(key, "").unwrap_or_default().to_lowercase();
-    let estiba = command.ends_with("\\estiba.exe\"");
-    estiba && (name.is_empty() || now.is_empty())
+    // A command for Win+E can be any program's, so Estiba notes the one it
+    // wrote. The value next to the command is whoever's the command is.
+    let wrote = |name: &str| {
+        let wrote = registry.read(WROTE, &kept_name(key, name));
+        wrote.is_some() && wrote == registry.read(key, name)
+    };
+    wrote("") && (name.is_empty() || wrote(name))
 }
 
 fn kept_name(key: &str, name: &str) -> String {
@@ -171,6 +179,9 @@ pub fn take_over(registry: &mut impl Registry, exe: &Path) -> io::Result<()> {
             }
         }
         registry.write(&key, name, &value)?;
+        if key == NEW_WINDOW {
+            registry.write(WROTE, &kept_name(&key, name), &value)?;
+        }
     }
     Ok(())
 }
@@ -184,17 +195,19 @@ pub fn give_back(registry: &mut impl Registry, exe: &Path) -> io::Result<()> {
         .map(|(key, name, _)| is_ours(registry, key, name))
         .collect();
     for ((key, name, _), ours) in values.into_iter().zip(ours) {
-        if !ours {
-            continue;
+        if ours {
+            match registry.read(KEPT, &kept_name(&key, name)) {
+                Some(before) => registry.write(&key, name, &before)?,
+                None => registry.remove(&key, name)?,
+            }
+            prune(registry, &key)?;
         }
-        match registry.read(KEPT, &kept_name(&key, name)) {
-            Some(before) => registry.write(&key, name, &before)?,
-            None => registry.remove(&key, name)?,
-        }
+        // Estiba's notes go either way: they are about a value that is no
+        // longer its own.
         registry.remove(KEPT, &kept_name(&key, name))?;
-        prune(registry, &key)?;
+        registry.remove(WROTE, &kept_name(&key, name))?;
     }
-    for key in [KEPT, KEPT_IN] {
+    for key in [KEPT, WROTE, KEPT_IN] {
         if registry.is_empty(key) {
             registry.remove_key(key)?;
         }
@@ -538,7 +551,7 @@ mod tests {
         );
         assert_eq!(registry.read(r"Software\Classes\Directory\shell", ""), None);
         assert!(!registry.0.keys().any(|key| key.contains("52205fd8")));
-        assert!(!registry.0.contains_key(KEPT));
+        assert!(!registry.0.contains_key(KEPT_IN));
 
         remove_from_menu(&mut registry, exe).unwrap();
         assert_eq!(registry, untouched());
@@ -601,7 +614,8 @@ mod tests {
 
     #[test]
     fn an_estiba_that_moved_is_replaced_not_kept() {
-        let (old, new) = (Path::new(r"D:\Old\estiba.exe"), Path::new(EXE));
+        // Under another name too: a download keeps the name of its release.
+        let (old, new) = (Path::new(r"D:\Old\estiba-x64.exe"), Path::new(EXE));
         let mut registry = Memory::with(&[(r"Software\Classes\Drive\shell", "", "other")]);
         let before = registry.clone();
         take_over(&mut registry, old).unwrap();
@@ -664,7 +678,9 @@ mod tests {
             assert_eq!(registry.read(&key, name), None, "{key}");
         }
         assert_eq!(registry.read(KEPT_IN, ""), None);
-        assert!(!registry.is_empty(KEPT_IN) && !registry.is_empty(KEPT));
+        for key in [KEPT_IN, KEPT, WROTE] {
+            assert!(!registry.is_empty(key), "{key}");
+        }
     }
 
     #[test]
