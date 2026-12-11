@@ -596,6 +596,7 @@ pub enum Action {
     DeleteForever,
     Undo,
     Reveal,
+    Checksums,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -617,6 +618,7 @@ impl Action {
             Action::DeleteForever => "Delete permanently",
             Action::Undo => "Undo",
             Action::Reveal => "Show in Explorer",
+            Action::Checksums => "Checksums",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -637,6 +639,7 @@ impl Action {
             Action::DeleteForever => "Shift+Del",
             Action::Undo => "Ctrl+Z",
             Action::Reveal => "",
+            Action::Checksums => "#",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -651,9 +654,10 @@ pub struct Menu {
     pub focused: usize,
 }
 
-const MENU: [Option<Action>; 20] = [
+const MENU: [Option<Action>; 21] = [
     Some(Action::Open),
     Some(Action::Reveal),
+    Some(Action::Checksums),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
@@ -3440,6 +3444,7 @@ impl Estiba {
             Action::NewFolder => self.tab().error.is_none(),
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
+            Action::Checksums => self.can_checksum(),
             _ => on_entry,
         }
     }
@@ -3455,6 +3460,7 @@ impl Estiba {
                     cx.reveal_path(&entry.path);
                 }
             }
+            Action::Checksums => self.checksums(cx),
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
@@ -4589,6 +4595,10 @@ impl Estiba {
         };
         if typed == Some("/") {
             self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
+            return;
+        }
+        if typed == Some("#") {
+            self.checksums(cx);
             return;
         }
         // With Shift, a key that moves the cursor selects from where the

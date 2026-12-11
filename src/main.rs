@@ -4,6 +4,7 @@
 mod app;
 mod assets;
 mod caution;
+mod checksum;
 mod cleanup;
 mod clip;
 mod commands;
