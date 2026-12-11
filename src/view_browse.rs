@@ -1190,11 +1190,7 @@ impl Estiba {
                         .into_any_element()
                 } else {
                     frame
-                        .child(
-                            audio_heading(entry, media)
-                                .items_start()
-                                .children(self.checksum_button(cx)),
-                        )
+                        .child(audio_heading(entry, media).children(self.checksum_button(cx)))
                         .child(self.slider(
                             Slider::Position,
                             played,
