@@ -49,7 +49,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Audio with waveform and tags
 - [x] Video with scrubbing
 - [x] PDF
-- [ ] Hex view for anything else
+- [x] Hex view for anything else
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [ ] Archive contents, fonts, Markdown rendered, Office documents
