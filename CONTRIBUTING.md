@@ -98,9 +98,25 @@ There are two channels, and neither needs a tag made by hand.
 
 3. Merge it with a merge commit: `gh pr merge --merge`.
 
-The push to `main` starts the Release workflow. It builds the x64 and ARM64 exes, creates the tag `v0.2.0`, and publishes the release as the latest one. If the version in `Cargo.toml` is already released, the workflow publishes nothing, so a merge into `main` that does not raise the version is harmless.
+The push to `main` starts the Release workflow. It builds the x64 and ARM64 exes and an installer for each, creates the tag `v0.2.0`, and publishes the release as the latest one. If the version in `Cargo.toml` is already released, the workflow publishes nothing, so a merge into `main` that does not raise the version is harmless.
 
 Nothing has to go back to `develop` afterwards. `main` only gained the merge commit.
+
+### The installer
+
+`installer/estiba.iss` is an [Inno Setup](https://jrsoftware.org/isinfo.php) script. The Release workflow builds it with `installer/build.ps1`, then installs the result on the runner and uninstalls it with `installer/check.ps1`, so a release with a broken installer does not go out. A pull request that touches `installer/` gets the same check, with a stand-in for the exe.
+
+The installer is for one user and needs no administrator rights. That is on purpose: Estiba replaces its own exe when it updates, and it could not do that under `Program Files`. Do not run `installer/check.ps1` on your own computer unless you mean to: it uninstalls the Estiba it finds.
+
+### winget
+
+Estiba is not in winget yet. A stable release writes its manifest and leaves it on the workflow run, as the artifact `winget-manifest`. Sending it is done by hand:
+
+1. Download it: `gh run download <run> -n winget-manifest -D winget`.
+2. Check it: `winget validate --manifest winget/manifests/u/UlloaSP/Estiba/0.2.0`.
+3. Copy that folder into a fork of [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs), at the same path, and open a pull request there.
+
+The publisher's name in `.github/scripts/winget-manifest.cjs` has to be the one in `installer/estiba.iss`: winget compares the manifest with what the installer tells Windows.
 
 ## Hotfixes
 

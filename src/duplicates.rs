@@ -22,7 +22,7 @@ use windows::Win32::{
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
 };
 
-use crate::scan::Scan;
+use crate::{listing::NOT_ON_THIS_DISK, scan::Scan};
 
 /// Smaller files are left out. A copy of one gives back next to nothing, and
 /// a drive holds so many that reading them would take longer than all the
@@ -32,10 +32,6 @@ pub const SMALLEST: u64 = 64 * 1024;
 /// here, and are never read whole.
 const HEAD: usize = 64 * 1024;
 const CHUNK: usize = 1024 * 1024;
-
-/// Offline, or kept in the cloud and fetched when read. Reading one of these
-/// would download it.
-const NOT_ON_THIS_DISK: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 
 type Digest256 = [u8; 32];
 /// The volume a file is on and its number there: the same for every path

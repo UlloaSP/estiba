@@ -156,6 +156,9 @@ fn entry_row(data: RowData) -> gpui::Div {
                 .text_color(c(name_color))
                 .when(cut, |name| name.opacity(0.45)),
         })
+        .when(entry.cloud && rename.is_none(), |row| {
+            row.child(icon("icons/cloud.svg", 12., size_color))
+        })
         .when_some(detail.filter(|_| rename.is_none()), |row, detail| {
             row.child(
                 div()
@@ -308,6 +311,21 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .rounded(px(3.))
                     .bg(c(HOLD))
                     .child(icon("icons/trash-2.svg", 12., DANGER)),
+            )
+        })
+        .when(entry.cloud, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .child(icon("icons/cloud.svg", 12., TEXT_2)),
             )
         })
 }
@@ -1001,19 +1019,32 @@ impl Estiba {
             Preview::Image => frame
                 .child(
                     div()
+                        .id("preview-picture")
                         .flex_1()
                         .min_h(px(120.))
                         .rounded(px(4.))
                         .bg(c(CHROME))
                         .relative()
                         .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_viewer();
+                            cx.notify();
+                        }))
                         .child(whole(img(entry.path.clone())).with_fallback(|| {
                             message("This image could not be decoded.").into_any_element()
                         })),
                 )
                 .child(title)
                 .child(fact_list)
-                .child(actions)
+                .child(actions.child(
+                    button("preview-fill", "Fill the window", ButtonKind::Plain, false).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_viewer();
+                            cx.notify();
+                        }),
+                    ),
+                ))
                 .into_any_element(),
             Preview::Media => {
                 let Some(media) = media else {
@@ -1432,7 +1463,12 @@ impl Estiba {
                 frame,
                 entry,
                 title,
-                "This file is empty.".into(),
+                if entry.cloud {
+                    "In the cloud, not on this disk. Opening it downloads it."
+                } else {
+                    "This file is empty."
+                }
+                .into(),
                 fact_list,
                 actions,
             ),

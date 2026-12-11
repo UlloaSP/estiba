@@ -12,6 +12,9 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, Layout, format_size},
+    jump::RECENT_IN_RAIL,
+    places,
+    settings::OnSpace,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -29,12 +32,31 @@ impl Render for Estiba {
         self.sync_previews(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
+        self.sync_sizes(cx);
         self.sync_session(cx);
+        self.sync_visits(cx);
         self.sync_clipboard();
-        let body: AnyElement = match self.mode {
-            Mode::Browse => self.render_browse(cx).into_any_element(),
-            Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
-            Mode::Deletion => self.render_deletion(cx).into_any_element(),
+        self.sync_viewer(window, cx);
+        // A picture that fills the window takes the place of the toolbar,
+        // the rail and the view.
+        let (toolbar, middle) = if self.viewer.is_some() {
+            (None, self.render_viewer(cx))
+        } else {
+            let body: AnyElement = match self.mode {
+                Mode::Browse => self.render_browse(cx).into_any_element(),
+                Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
+                Mode::Deletion => self.render_deletion(cx).into_any_element(),
+            };
+            let middle = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.render_rail(narrow, cx))
+                .child(div().flex_1().min_w_0().h_full().flex().child(body));
+            (
+                Some(self.render_toolbar(width, narrow, cx).into_any_element()),
+                middle.into_any_element(),
+            )
         };
 
         div()
@@ -51,24 +73,23 @@ impl Render for Estiba {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(self.render_title_bar(window, cx))
-            .child(self.render_toolbar(width, narrow, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_rail(narrow, cx))
-                    .child(div().flex_1().min_w_0().h_full().flex().child(body)),
-            )
+            .children(toolbar)
+            .child(middle)
             .child(self.render_status(narrow, cx))
             .when(self.updates.panel.is_some(), |root| {
                 root.child(self.render_about(cx))
+            })
+            .when(self.settings_dialog.is_some(), |root| {
+                root.child(self.render_settings(cx))
             })
             .when(self.menu.is_some(), |root| {
                 root.child(self.render_menu(window, cx))
             })
             .when(self.queue_panel.is_some(), |root| {
                 root.child(self.render_queue(cx))
+            })
+            .when(self.places.list.is_some(), |root| {
+                root.child(self.render_places(window, cx))
             })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
@@ -199,6 +220,22 @@ impl Estiba {
             .child(
                 div()
                     .h_full()
+                    .px(px(4.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(
+                        icon_button("settings-button", "icons/settings.svg", true)
+                            .occlude()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_settings();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .h_full()
                     .flex()
                     .flex_none()
                     .child(control(
@@ -254,7 +291,7 @@ impl Estiba {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
                 let mut chain = files::ancestors(&tab.dir);
-                let room = width - if narrow { 700. } else { 780. };
+                let room = width - if narrow { 766. } else { 846. };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
                 let mut first_shown = chain.len() - 1;
@@ -370,6 +407,8 @@ impl Estiba {
         };
 
         let can_go_up = tab.dir.parent().is_some();
+        let bookmarked = self.is_bookmarked(&tab.dir);
+        let fixed = self.is_fixed_bookmark(&tab.dir);
         div()
             .h(px(TOOLBAR_H))
             .px(px(8.))
@@ -405,9 +444,45 @@ impl Estiba {
                             this.go_parent();
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .child(
+                        icon_button("places", "icons/clock.svg", true)
+                            .when(self.places.list.is_some(), |button| button.bg(c(RAISED)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_places();
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(path_field)
+            .child(
+                div()
+                    .id("bookmark")
+                    .size(px(28.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(bookmarked, |button| button.bg(c(RAISED)))
+                    .when(!fixed, |button| {
+                        button.cursor_pointer().hover(|style| style.bg(c(RAISED)))
+                    })
+                    .when(fixed, |button| button.opacity(0.45))
+                    .child(icon(
+                        "icons/star.svg",
+                        16.,
+                        match (bookmarked, fixed) {
+                            (true, _) => TEXT,
+                            (false, true) => TEXT_3,
+                            (false, false) => TEXT_2,
+                        },
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_bookmark(cx);
+                        cx.notify();
+                    })),
+            )
             .child(filter_field)
             .child(
                 div()
@@ -567,6 +642,67 @@ impl Estiba {
                 .when(!narrow, |row| row.child(clipped(bookmark.label)))
         });
 
+        let place = |id: (&'static str, usize), glyph: &'static str, path: &std::path::Path| {
+            let current = places::same(dir, path);
+            let go = path.to_path_buf();
+            div()
+                .id(id)
+                .mx(px(4.))
+                .px(px(8.))
+                .h(px(ROW_H))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(narrow, |row| row.justify_center())
+                .when(current, |row| row.bg(c(TRAIL)))
+                .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.go_to_place(go.clone(), cx);
+                    cx.notify();
+                }))
+                .child(icon(glyph, 16., TEXT_2))
+                .when(!narrow, |row| {
+                    row.child(clipped(places::name_of(path)).flex_1())
+                })
+        };
+        let own = self.places.own.iter().enumerate().map(|(index, path)| {
+            let group = gpui::SharedString::from(format!("own-bookmark-{index}"));
+            place(("own-bookmark", index), "icons/star.svg", path)
+                .group(group.clone())
+                .when(!narrow, |row| {
+                    row.child(
+                        div()
+                            .id(("remove-bookmark", index))
+                            .size(px(18.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .hover(|style| style.bg(c(RAISED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_bookmark(index, cx);
+                                cx.notify();
+                            }))
+                            .child(icon("icons/x.svg", 12., TEXT_2)),
+                    )
+                })
+        });
+        // Without their names the recent folders all look the same, so the
+        // narrow rail leaves them to the list.
+        let recent: Vec<_> = self
+            .recent_folders()
+            .take(if narrow { 0 } else { RECENT_IN_RAIL })
+            .enumerate()
+            .map(|(index, path)| place(("recent-place", index), "icons/clock.svg", path))
+            .collect();
+
         div()
             .id("rail")
             .w(px(if narrow { 52. } else { RAIL_W }))
@@ -586,16 +722,29 @@ impl Estiba {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
             .children(bookmarks)
+            .children(own)
+            .when(!recent.is_empty(), |rail| {
+                rail.child(heading("Recent")).children(recent)
+            })
     }
 
     fn render_status(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab();
         let mut left: Vec<String> = Vec::new();
         match self.mode {
+            Mode::Browse if self.viewer.is_some() => {
+                let pixels = self.viewer.as_ref().and_then(|viewer| viewer.pixels());
+                left.extend(pixels.map(|(width, height)| format!("{width} × {height} pixels")));
+                left.extend(tab.current().map(|entry| format_size(entry.size)));
+            }
             Mode::Browse => {
                 let mut summary = files::plural(tab.view.len() as u64, "item", "items");
                 if tab.folder_total > 0 {
                     summary.push_str(&format!(", {}", format_size(tab.folder_total)));
+                    // The folders still being measured are not in it yet.
+                    if self.measuring(tab) {
+                        summary.push_str(" so far");
+                    }
                 }
                 left.push(summary);
                 if !tab.selected.is_empty() {
@@ -626,7 +775,33 @@ impl Estiba {
         }
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
+        let looks = self.choices.space == OnSpace::Look;
+        let on_picture = tab
+            .current()
+            .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
         let hints: &[(&str, &str)] = match self.mode {
+            _ if self.places.list.is_some() => &[
+                ("Enter", "Go there"),
+                ("Delete", "Forget it"),
+                ("Esc", "Close"),
+            ],
+            Mode::Browse if self.viewer.is_some() => &[
+                ("← →", "Previous, next"),
+                ("Esc", "Close"),
+                ("+ -", "Zoom"),
+                ("0", "Fit"),
+                ("1", "Real size"),
+                ("R", "Turn"),
+                (
+                    "P",
+                    if self.viewer.as_ref().is_some_and(|viewer| viewer.playing) {
+                        "Stop the slideshow"
+                    } else {
+                        "Slideshow"
+                    },
+                ),
+                ("M", "Mark for deletion"),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", "Stop"),
                 ("Ctrl+J", "Copies"),
@@ -687,6 +862,21 @@ impl Estiba {
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
             ],
+            Mode::Browse if on_picture && self.enter_fills() => &[
+                ("Enter", "Fill the window"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("V", "Layout"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse if on_picture => &[
+                ("F", "Fill the window"),
+                ("Enter", "Open"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("V", "Layout"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if tab.layout == Layout::Grid => &[
                 ("Enter", "Open"),
                 ("Backspace", "Up a folder"),
@@ -704,6 +894,8 @@ impl Estiba {
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),
+                ("Ctrl+G", "Go to"),
+                ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
             ],
             Mode::Disk if self.choosing_scan() => &[
@@ -744,17 +936,65 @@ impl Estiba {
             ],
             Mode::Deletion => self.cleanup_hints(),
         };
-        // A notice is one sentence, and needs the room the hints take.
-        let shown = if narrow || self.notice.is_some() {
-            2
-        } else {
-            hints.len()
-        };
-
         let drive = self
             .drives
             .iter()
-            .find(|drive| tab.dir.starts_with(&drive.root));
+            .find(|drive| tab.dir.starts_with(&drive.root))
+            .map(|drive| {
+                format!(
+                    "{}: {} free of {}",
+                    drive.letter,
+                    format_size(drive.free),
+                    format_size(drive.total)
+                )
+            });
+        let marked = (!self.marks.is_empty()).then(|| {
+            format!(
+                "{} marked, {}",
+                self.marks.len(),
+                format_size(self.marked_total())
+            )
+        });
+        let update_hint = matches!(
+            self.updates.state,
+            UpdateState::Ready { .. } | UpdateState::Blocked { .. }
+        );
+
+        // A hint the edge of the window would cut is left out, and so are
+        // the ones after it. The widths are those of the average letter.
+        let text_width = |text: &str| text.chars().count() as f32 * 6.2;
+        let hint_width = |key: &str, label: &str| {
+            key.chars().count() as f32 * 6.4 + 15. + text_width(label) + 16.
+        };
+        let taken: f32 = left
+            .iter()
+            .chain(&marked)
+            .chain(&drive)
+            .map(|text| text_width(text) + 16.)
+            .sum();
+        let mut room = self.width
+            - 24.
+            - taken
+            - if marked.is_some() { 17. } else { 0. }
+            - if self.shown_job().is_some() { 380. } else { 0. }
+            - if update_hint {
+                hint_width("F1", "Update")
+            } else {
+                0.
+            };
+        let fitting = hints
+            .iter()
+            .take_while(|(key, label)| {
+                room -= hint_width(key, label);
+                room >= 0.
+            })
+            .count();
+        // A notice is one sentence, and needs the room the hints take.
+        let shown = if narrow || self.notice.is_some() {
+            fitting.min(2)
+        } else {
+            fitting
+        };
 
         div()
             .h(px(STATUS_H))
@@ -770,7 +1010,7 @@ impl Estiba {
             .line_height(px(16.))
             .text_color(c(TEXT_2))
             .children(left.into_iter().map(|text| div().flex_none().child(text)))
-            .when(!self.marks.is_empty(), |bar| {
+            .when_some(marked, |bar, marked| {
                 bar.child(
                     div()
                         .flex()
@@ -779,11 +1019,7 @@ impl Estiba {
                         .gap(px(5.))
                         .text_color(c(DANGER))
                         .child(icon("icons/trash-2.svg", 12., DANGER))
-                        .child(format!(
-                            "{} marked, {}",
-                            self.marks.len(),
-                            format_size(self.marked_total())
-                        )),
+                        .child(marked),
                 )
             })
             .child(match (self.shown_job(), &self.notice) {
@@ -792,26 +1028,17 @@ impl Estiba {
                 (None, None) => div().flex_1(),
             })
             .when_some(drive, |bar, drive| {
-                bar.child(div().flex_none().child(format!(
-                    "{}: {} free of {}",
-                    drive.letter,
-                    format_size(drive.free),
-                    format_size(drive.total)
-                )))
+                bar.child(div().flex_none().child(drive))
             })
-            .when(
-                matches!(
-                    self.updates.state,
-                    UpdateState::Ready { .. } | UpdateState::Blocked { .. }
-                ),
-                |bar| bar.child(hint("Ctrl+,", "Update")),
-            )
-            .children(
-                hints
-                    .iter()
-                    .take(shown)
-                    .map(|&(key, label)| hint(key, label)),
-            )
+            .when(update_hint, |bar| bar.child(hint("F1", "Update")))
+            .children(hints.iter().take(shown).map(|&hinted| {
+                // Space that looks leaves selecting to Insert.
+                let (key, label) = match hinted {
+                    ("Space", "Select") if looks => ("Insert", "Select"),
+                    other => other,
+                };
+                hint(key, label)
+            }))
     }
 
     /// What can be done to the entry under the cursor, opened with a right
@@ -868,7 +1095,7 @@ impl Estiba {
                         .font_family(MONO_FONT)
                         .text_size(px(11.))
                         .text_color(c(if focused { ON_BONE_2 } else { TEXT_3 }))
-                        .child(action.key()),
+                        .child(self.key_of(action)),
                 )
                 .into_any_element()
         });
@@ -994,7 +1221,7 @@ impl Estiba {
     }
 
     /// Which version this is and how it keeps itself up to date. Opened from
-    /// the app mark or with Ctrl+comma.
+    /// the app mark or with F1.
     fn render_about(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let actions = self.update_actions();
         let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);

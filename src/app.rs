@@ -22,11 +22,14 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    instance, media, mft, ops, pdf,
+    instance,
+    jump::Places,
+    media, mft, ops, pdf,
     preview::Previews,
     scan::{self, Progress, Scan},
     session,
-    settings::{self, Session, Settings},
+    settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
+    sizes::Sizes,
     syntax,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
@@ -36,6 +39,7 @@ use crate::{
     thumb,
     treemap::{self, Tile},
     update::{self, Release, Track, Version},
+    viewer::Viewer,
     watch::Watcher,
 };
 
@@ -822,7 +826,7 @@ pub struct Estiba {
     /// A page is being drawn. One at a time: the cursor can run past many.
     pdf_drawing: bool,
     /// Pictures GPUI still holds a texture for, to be let go on the next draw.
-    old_pictures: Vec<Arc<RenderImage>>,
+    pub old_pictures: Vec<Arc<RenderImage>>,
     /// How wide the window was at the last draw.
     pub width: f32,
     thumbs: HashMap<PathBuf, Thumb>,
@@ -861,6 +865,14 @@ pub struct Estiba {
     pub cleanup: Cleanup,
     pub previews: Previews,
     pub session: session::Kept,
+    pub sizes: Sizes,
+    /// The picture that fills the window, when one does.
+    pub viewer: Option<Viewer>,
+    pub places: Places,
+    /// What the settings dialog changes, as it is on disk.
+    pub choices: Choices,
+    /// The row of the settings dialog that has the keys, while it is open.
+    pub settings_dialog: Option<usize>,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -873,9 +885,10 @@ impl Estiba {
         if !restarted {
             session.marks.clear();
         }
+        let settings = Settings::load();
+        let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
-        let settings = Settings::load();
         for tab in &mut tabs {
             tab.layout = settings.layout;
             if let Some(other) = &mut tab.other {
@@ -908,6 +921,9 @@ impl Estiba {
             pdf: None,
             pdf_drawing: false,
             old_pictures: Vec::new(),
+            viewer: None,
+            choices: settings.choices.clone(),
+            settings_dialog: None,
             width: 0.,
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
@@ -958,6 +974,8 @@ impl Estiba {
             cleanup: Cleanup::default(),
             previews: Previews::default(),
             session: session::Kept::default(),
+            places: Places::load(&settings),
+            sizes: Sizes::default(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -1060,7 +1078,7 @@ impl Estiba {
         }
         tab.selected
             .retain(|path| tab.entries.iter().any(|entry| &entry.path == path));
-        Self::fill_sizes(tab, scan.as_deref());
+        Self::fill_sizes(tab, scan.as_deref(), &self.sizes);
         tab.apply_filter(show_hidden, order);
         if let Some(wanted) = wanted {
             tab.put_cursor_on(&wanted);
@@ -1142,6 +1160,14 @@ impl Estiba {
                         if taken.is_err() {
                             return;
                         }
+                    }
+                    let inside = changes.take_inside();
+                    if !inside.is_empty()
+                        && this
+                            .update(cx, |this, cx| this.changed_inside(inside, cx))
+                            .is_err()
+                    {
+                        return;
                     }
                 }
             });
@@ -1333,6 +1359,7 @@ impl Estiba {
         };
         let before = under_cursor(self.tab());
         let entries = Rc::new(entries);
+        let measured = &self.sizes;
         Self::each_pane(&mut self.tabs, |tab| {
             if tab.dir == folder {
                 let keep = tab.current().map(|entry| entry.path.clone());
@@ -1340,7 +1367,7 @@ impl Estiba {
                 tab.error = None;
                 tab.selected
                     .retain(|path| entries.iter().any(|entry| &entry.path == path));
-                Self::fill_sizes(tab, scan.as_deref());
+                Self::fill_sizes(tab, scan.as_deref(), measured);
                 tab.apply_filter(show_hidden, order);
                 if let Some(keep) = keep {
                     tab.put_cursor_on(&keep);
@@ -1371,7 +1398,9 @@ impl Estiba {
         }
     }
 
-    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>) {
+    /// The size of each entry of a pane. A folder has the one the scan
+    /// gives it, and where no scan covers it, the one it was measured at.
+    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>, measured: &Sizes) {
         let folder = scan.and_then(|scan| scan.find(&tab.dir).map(|node| (scan, node)));
         let known: HashMap<String, u64> = match folder {
             Some((scan, node)) => scan
@@ -1389,7 +1418,10 @@ impl Estiba {
             .iter()
             .map(|entry| {
                 if entry.is_dir {
-                    known.get(&entry.name.to_lowercase()).copied()
+                    known
+                        .get(&entry.name.to_lowercase())
+                        .copied()
+                        .or_else(|| measured.of(&entry.path))
                 } else {
                     Some(entry.size)
                 }
@@ -1398,10 +1430,11 @@ impl Estiba {
         tab.folder_total = tab.sizes.iter().flatten().sum();
     }
 
-    fn refresh_sizes(&mut self) {
+    pub(crate) fn refresh_sizes(&mut self) {
         let scan = self.settled_scan();
+        let measured = &self.sizes;
         Self::each_pane(&mut self.tabs, |tab| {
-            Self::fill_sizes(tab, scan.as_deref());
+            Self::fill_sizes(tab, scan.as_deref(), measured);
         });
         if self.sort == SortKey::Size {
             self.resort();
@@ -1594,6 +1627,9 @@ impl Estiba {
                     error: Some(read_error(&error).into()),
                 },
             },
+            // Showing what is in a file that lives in the cloud would
+            // download it.
+            Some(entry) if entry.cloud => Preview::Other,
             Some(entry) if is_previewable_image(&entry.name) => Preview::Image,
             Some(entry) if has_extension(&entry.name, "pdf") => Preview::Pdf,
             Some(entry) => match entry.category {
@@ -1910,6 +1946,26 @@ impl Estiba {
         }
     }
 
+    /// What Enter and a second press in a row do: a picture fills the window
+    /// when the settings say so, and anything else opens.
+    pub fn enter_current(&mut self, cx: &mut Context<Self>) {
+        if self.choices.enter == OnEnter::Fill {
+            self.open_viewer();
+        }
+        if self.viewer.is_none() {
+            self.open_current(cx);
+        }
+    }
+
+    /// What Space does when the settings give it to looking: a picture fills
+    /// the window, and music and video play or pause.
+    fn look_at_current(&mut self) {
+        self.open_viewer();
+        if self.viewer.is_none() {
+            self.toggle_playing();
+        }
+    }
+
     pub fn set_cursor(&mut self, position: usize) {
         let tab = &mut self.tabs[self.active];
         if tab.view.is_empty() {
@@ -1987,7 +2043,7 @@ impl Estiba {
             tab.selected.clear();
             tab.anchor = Some(place);
             if count >= 2 {
-                self.open_current(cx);
+                self.enter_current(cx);
             }
         }
     }
@@ -2421,6 +2477,7 @@ impl Estiba {
             self.scan_generation += 1;
         }
         self.tell_running_scan(gone, &[]);
+        self.sizes_touched(gone);
         let gone_paths: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
         if self.scan.is_none() {
             freed += self
@@ -2575,6 +2632,8 @@ impl Estiba {
             }
         }
         self.tell_running_scan(&change.gone, &change.appeared);
+        let renamed = change.renamed.iter().flat_map(|(from, to)| [from, to]);
+        self.sizes_touched(change.gone.iter().chain(&change.appeared).chain(renamed));
         self.after_files_changed(change.select);
 
         if measure.is_empty() {
@@ -3856,6 +3915,7 @@ impl Estiba {
             size: info.size,
             modified: info.modified,
             hidden: false,
+            cloud: false,
             category: info.category,
         })
     }
@@ -4183,6 +4243,7 @@ impl Estiba {
             }
         };
         self.input = None;
+        self.settings_dialog = None;
     }
 
     pub fn run_update_action(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
@@ -4211,12 +4272,11 @@ impl Estiba {
         }
     }
 
-    fn about_key(&mut self, key: &str, control: bool, cx: &mut Context<Self>) {
+    fn about_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let actions = self.update_actions();
         let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);
         match key {
-            "escape" => self.updates.panel = None,
-            "," if control => self.updates.panel = None,
+            "escape" | "f1" => self.updates.panel = None,
             "tab" | "right" | "down" | "l" | "j" => {
                 self.updates.panel = Some((focused + 1) % actions.len());
             }
@@ -4259,12 +4319,20 @@ impl Estiba {
             self.clash_key(key, cx);
             return;
         }
+        if self.places.list.is_some() {
+            self.places_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             self.queue_key(key, modifiers.control, cx);
             return;
         }
         if self.updates.panel.is_some() {
-            self.about_key(key, modifiers.control, cx);
+            self.about_key(key, cx);
+            return;
+        }
+        if self.settings_dialog.is_some() {
+            self.settings_key(key, modifiers.control, cx);
             return;
         }
         if self.menu.is_some() {
@@ -4300,6 +4368,8 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "d" => self.toggle_bookmark(cx),
+                "g" => self.toggle_places(),
                 "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
@@ -4313,6 +4383,7 @@ impl Estiba {
                 "r" => {
                     self.refresh_drives();
                     self.reload_tab(None);
+                    self.measure_again();
                 }
                 "a" if self.mode == Mode::Browse => self.run_action(Action::SelectAll, cx),
                 "i" if self.mode == Mode::Browse => self.run_action(Action::Invert, cx),
@@ -4331,9 +4402,13 @@ impl Estiba {
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "j" => self.toggle_queue_panel(),
-                "," => self.toggle_about(),
+                "," => self.toggle_settings(),
                 _ => {}
             }
+            return;
+        }
+        if key == "f1" {
+            self.toggle_about();
             return;
         }
         if modifiers.alt {
@@ -4366,6 +4441,10 @@ impl Estiba {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.viewer.is_some() {
+            self.viewer_key(key, shift, cx);
+            return;
+        }
         let height = f32::from(window.viewport_size().height);
         let grid = self.tab().layout == Layout::Grid;
         let across = self.tab().across as isize;
@@ -4396,6 +4475,7 @@ impl Estiba {
             "apps" | "menu" => self.open_menu_at_cursor(window),
             "f2" => self.run_action(Action::Rename, cx),
             "f3" => self.toggle_second_pane(),
+            "f" => self.open_viewer(),
             "tab" => self.switch_pane(),
             "p" if self.media.is_some() => self.toggle_playing(),
             // Keys that need no modifier on a Spanish keyboard either.
@@ -4431,9 +4511,11 @@ impl Estiba {
             "g" if shift => self.set_cursor(usize::MAX),
             "end" => self.set_cursor(usize::MAX),
             "home" | "g" => self.set_cursor(0),
-            "right" | "l" | "enter" => self.open_current(cx),
+            "enter" => self.enter_current(cx),
+            "right" | "l" => self.open_current(cx),
             "left" | "h" | "backspace" => self.go_parent(),
-            "space" => {
+            "space" if self.choices.space == OnSpace::Look => self.look_at_current(),
+            "space" | "insert" => {
                 let cursor = self.tab().cursor;
                 self.toggle_selected(cursor);
                 self.move_cursor(1);
@@ -4444,6 +4526,7 @@ impl Estiba {
             "f5" => {
                 self.refresh_drives();
                 self.reload_tab(None);
+                self.measure_again();
             }
             "escape" => {
                 // One thing per press: the selection and the filter first,
@@ -4761,7 +4844,7 @@ fn read_error(error: &std::io::Error) -> String {
     }
 }
 
-fn is_previewable_image(name: &str) -> bool {
+pub fn is_previewable_image(name: &str) -> bool {
     let Some((_, extension)) = name.rsplit_once('.') else {
         return false;
     };

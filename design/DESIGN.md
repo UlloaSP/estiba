@@ -101,8 +101,9 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 | Element | Size |
 |---|---|
+| Viewer row | 40px |
 | Title bar | 36px. Tabs 30px tall, 120–200px wide, bottom-aligned. Window buttons 46 × 36px |
-| Toolbar | 44px. Icon buttons 28 × 28px. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
+| Toolbar | 44px. Icon buttons 28 × 28px: back, forward, up and the list of folders to go to (`clock`) before the path, the bookmark star after it. Path field and filter 30px tall. Filter 210px (150px under 1200px wide) |
 | Status bar | 28px |
 | Browse column header | 26px, 1px `line` under it, Small text. Parent column: the folder's name in `text-3`. Current column: Name, Size, Date, Type; the one in use in `text` with a 12px arrow, the others `text-3`; at the right, three 22px icon buttons: new folder, the layout (the icon of the one in use; a press goes to the next), and the second pane |
 | Browse row | 26px, 4px side margin, inner padding 4px left / 10px right, 8px gaps: mark gutter 12px, icon 16px, name (flex), meter 32 × 4px, size 64px right-aligned |
@@ -115,21 +116,24 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 ```
 ┌ title bar 36 ─ app mark │ tabs (folder name) │ + │        drag area        │ – □ × ┐
-├ toolbar 44 ── ← → ↑ │ path breadcrumb (click or Ctrl+L to edit) │ filter │ Browse | Disk usage | Deletion list 113 GB ┤
+├ toolbar 44 ── ← → ↑ ◷ │ path breadcrumb (click or Ctrl+L to edit) │ ☆ │ filter │ Browse | Disk usage | Deletion list 113 GB ┤
 ├ rail 216 ─┬──────────────── mode body ───────────────────────────────────────────────┤
 │ Drives     │ Browse: parent 2 : current 3.6 : preview 4.4 (flex grow)               │
 │ Bookmarks  │ Disk usage: tree 520 | legend, treemap, readout, file types + largest  │
-│            │ Deletion list: list (flex) | summary 340                              │
+│ Recent     │ Deletion list: list (flex) | summary 340                              │
 ├ status 28 ─ counts, sizes, marked total ─────── C: free of total ── key hints ─────┤
 ```
 
 - **Tabs live in the title bar** (Windows Terminal style). This saves a row. Empty title-bar space is the drag region. The tabs of the last run come back at start, each with its cursor and its second pane. A folder that is gone loses its tab without a notice. A folder Estiba was started with opens in a tab in front of them. Estiba started again while it runs opens no second window: the folder becomes a tab at the end, or the tab that already shows it comes to the front, in Browse, and the window comes to the front. A deletion dialog that was open is closed.
-- **Updates speak up in the title bar**, left of the window buttons, and only while there is something to say: "Downloading update 43%" with a 48 × 4px meter, "Restart to update", "Update available" or "Update failed". The control is 24px tall, `raised` with a 1px `line-2` border, radius 4, Small text, a 14px icon. It is never a dialog. The app mark opens a 340px panel under the title bar (`deck`, 1px `line-2`, radius 6, 16px padding) with the running version in Mono, the Stable / Nightly segment, one sentence of status, and the actions.
+- **Updates speak up in the title bar**, left of the window buttons, and only while there is something to say: "Downloading update 43%" with a 48 × 4px meter, "Restart to update", "Update available" or "Update failed". The control is 24px tall, `raised` with a 1px `line-2` border, radius 4, Small text, a 14px icon. It is never a dialog. The app mark, or F1, opens a 340px panel under the title bar (`deck`, 1px `line-2`, radius 6, 16px padding) with the running version in Mono, the Stable / Nightly segment, one sentence of status, and the actions.
 - **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
 - **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
-- **The rail** (216px) holds drives (name, free space, usage meter) and bookmarks. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only.
+- **The rail** (216px) holds drives (name, free space, usage meter), bookmarks and recent folders. The bookmarks every rail has come first, each with its own icon. The ones the user added follow, with `star` and the folder's name; on hover a row shows an 18px `x` at its right that takes it out. Under the heading "Recent" come the five folders the user stopped in last that are not bookmarks, with `clock`. A folder counts once the user has stayed in it for a second and a half, so the ones passed through on the way do not. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only, and no recent folders, which without their names all look the same.
+- **The bookmark star** sits at the right of the path: a 28px icon button, `star` in `text-2`. In a folder the user bookmarked it is `raised` with the star in `text`, and a press takes the bookmark out. In a folder the rail always has, it is at 45%. Ctrl+D does the same from the keyboard.
+- **The list of folders to go to** opens with Ctrl+G or the `clock` button after the up arrow: 560px, centred under the toolbar, `deck`, 1px `line-2`, radius 6. At its top is a field as tall as the filter, on `hold` with a 1px `bone` border, the `search` icon and, while it is empty, "Go to a folder: type part of its name" in `text-3`. The caret stays at the end of what is typed. Rows are 26px: the icon, the name, and the folder it is in at the right, in Small `text-3`, cut at the start so that its end shows. With nothing typed the list has the recent folders, the latest first and without the open one, then the bookmarks in the order of the rail. Typing narrows it to every folder the user has been in and every bookmark that answers: the last word has to be in the folder's name, and the ones before it in the path of the folder it is in, in the order typed. The best comes first: how well the name fits (the whole name, its start, the start of a word in it, anywhere) times how much the folder is used (its visits, counted four times within the hour, twice within the day, half within the week and a quarter after, as zoxide does; a bookmark counts as one more). The row with the cursor is a `bone` bar, as in the menu, and it is the first row after every letter. Enter or a click goes there. Delete, or the `x` a row shows on hover and under the cursor, forgets a recent folder or takes out a bookmark the user added. The arrows, Home, End and the page keys move. Backspace takes a letter back and Ctrl+Backspace a word. When nothing answers, one line in `text-3` says so. Esc or a click outside closes it.
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
+- **Settings** is a dialog, opened by Ctrl+, or by the 28px `settings` button in the title bar, left of the window buttons: 520px, titled "Settings", one 40px row for each setting with its name on the left and its values on the right as a segment like Stable / Nightly. The row with the keys is on `hover`, and its value in force has a 1px `bone` border. "Start with" is "Tabs from last time" or "One folder"; the second brings a row with that folder in Mono 12px `text-2`, which keeps its end, and the button "Use the open folder". "Enter on a picture" is "Opens it" or "Fills the window". "Space" is "Selects" or "Looks". Under the rows, one sentence in `text-2` says what the value in force does, in a space two lines tall so the dialog does not jump, and then the keys: ↑ ↓ go from setting to setting, ← → change it, Enter or Space goes to the next value, Esc or a click outside closes. A change is in force and saved at once. There is no Save button. The status bar and the menu name the keys as the settings leave them.
 - **Renaming several** is a dialog, opened by F2 or the menu with more than one entry selected: 560px, "Rename 13 items", then two fields in Mono on `hold`, 30px, the one with the keys bordered `bone`. "Find" is the text to replace; left empty, the second field is the whole new name and its label reads "New name" instead of "Replace with". A file keeps its extension when the whole name is written. `*` stands for the name as it is and a run of `#` for the place in the list. Under a one-line reminder of those two, the names in Mono 12px on `chrome`: old in `text-2`, an arrow, new in `text`, or `text-3` when it does not change. Eight show, then "and 5 more". A name that cannot be given is `danger` and goes to the top, the line beside the buttons says why, and Rename is at 45% until none is left. Tab changes field, Enter renames, Esc or a click outside closes.
 - **Selecting with the mouse**: a click takes the cursor and lets the selection go. Shift+click selects from the last click to this one. Ctrl+click adds one entry or takes it out. A drag over the list draws a box, `select` at 40% with a 1px `select-2` border, and selects every row or thumbnail it touches; with Ctrl held it adds to what was selected. Past the top or the bottom the list scrolls under it. A click on empty space lets the selection go.
 - **A cut item** stays in its row at 45% opacity until it is pasted, whether it was cut here or in another program. Copy, cut and paste go through the Windows clipboard, so they work to and from Explorer.
@@ -148,7 +152,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 
 Disk usage is a separate mode, and it is also woven into browsing:
 
-- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Without a scan, folder rows show no size and no meter.
+- In browse, every row in the current column shows a 32 × 4px meter of its share of the folder, filled with the category colour (`#7E8B87` for folders), next to its size. Folder sizes come from the last scan. Where no scan covers the folder, Estiba measures its folders in the background, from the top of the list down: a folder row shows no size and no meter until its own is known, and the status bar says "12 items, 3.4 GB so far" until all are. A size is kept for the next visit and measured again when something below the folder changes, when the folder comes back on show after half a minute or more, and on R or F5. Nothing is measured while a scan runs.
 - The folder preview shows a split bar by category, the totals, and the six largest children.
 - In disk-usage mode, the tree, the treemap, the "Files by size" list and the readout line under the map share one cursor. Selecting a tile expands the tree to that item. Enter on any of them opens that item in browse with the cursor on it.
 - One list has the keys at a time: the tree, "File types" or "Files by size". Its cursor is bone, and the others keep theirs in the raised grey. `Tab` moves between them.
@@ -216,7 +220,8 @@ Estiba never runs as administrator as a whole. A fast scan starts a second copy 
 
 All previews: media first (if any), then the name (15/600), then a two-column key-value list (labels `text-3`, 104px column), then actions.
 
-- **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with.
+- **Image**: fitted inside the column width on a `chrome` letterbox, radius 4. Type, dimensions, camera, date taken, size (with exact bytes in `text-2`), modified. Open, Open with, Fill the window. A click on the picture fills the window too.
+- **A picture that fills the window** (F, or a click on the preview) takes the place of the toolbar, the rail and the view. The title bar and the status bar stay. Under the title bar, a 40px row on `deck` with a 1px `line` rule below: the 16px `file-image` icon in the images colour, the name (600, ellipsized), "3 of 12" in Small `text-2`, and "Marked" with a 12px `trash-2` in `danger` when the picture is on the deletion list. At the right, 28px icon buttons in groups divided by a 1 × 16px `line-2` rule: previous and next (`arrow-left`, `arrow-right`, dimmed at either end); zoom out (`minus`), the zoom as a percentage (44px, Small `text-2`), zoom in (`plus`), "Fit" and "1:1" as words, the one in force on `raised`; turn left and right (`rotate-ccw`, `rotate-cw`); the slideshow (`play`, `pause`); close (`x`). The picture is on `chrome`, in the middle. Fit shows all of it and never enlarges it. 100% is one pixel of the file on one pixel of the screen. The wheel zooms about the pointer, a drag moves a picture larger than the window, and it stops with its edge at the edge. A second press in a row goes between fit and 100%. Turning changes the view, not the file, and a photo is shown the way its camera says it was held. The slideshow stays 4 seconds on a picture and goes round. While a file is read the area is empty, and a file that cannot be decoded gets one centred sentence in `text-3`. The status bar has the size in pixels and in bytes on the left, and the keys of the viewer.
 - **Video**: frame, then transport: 32px round play button in `bone`, elapsed, scrub track (4px; played part in `bone`; 12px thumb with a 3px `hold` halo), total, volume (a 16px speaker that mutes, and a 64px track). A click on the frame plays or pauses. A paused video shows a frame from a little way in, since the first one is often black. Name, then type, length, picture size and frame rate, sound, bit rate, size, modified.
 - **Audio**: 112px cover + title, artist, album from tags; without a cover, the 56px bordered glyph, and without a title, the file name. Waveform 72px tall, 1px bars with 1px gaps, played part `bone`, rest `#414C49`; it fills in from the left while the file is read. Click or drag to seek. Transport: back 10 s, play, forward 10 s, position, volume. Then type, length, sound, bit rate, file name, year, genre, size, modified.
 - **A file Windows cannot play** gets the "nothing to show" preview with that sentence. Nothing plays until it is asked to, and it stops when the cursor leaves the file.
@@ -224,6 +229,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 - **Text and code**: a line under the name with the language, the size and the date on the left and "First 400 lines" or "214 lines" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
 - **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
 - **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
+- **A file in the cloud** (one that Windows says is offline, or fetched when it is opened or read) gets the "nothing to show" preview with "In the cloud, not on this disk. Opening it downloads it.", whatever its type, and F does not fill the window with it. Its browse row has the `cloud` icon at 12px after the name, in the colour of the size, and its thumbnail tile has it in `text-2` on an 18px `hold` square in the top right corner. The tile may still show a picture: Windows asks the provider for that one.
 - **No access**: lock glyph, the name, and a sentence explaining that Windows keeps the folder closed, plus the size from the scan.
 
 ## Keyboard map
@@ -231,11 +237,11 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Keys | Browse | Disk usage | Deletion list |
 |---|---|---|---|
 | ↓ / j, ↑ / k | Move cursor | Move in tree | Move cursor |
-| → / l / Enter | Enter folder or open file | Expand folder | — |
+| → / l / Enter | Enter folder or open file. With Enter set to fill the window, Enter on a picture does that and → / l still open it | Expand folder | — |
 | ← / h / Backspace | Parent folder | Collapse, then go to parent | — |
 | Home / g, End / G | First, last | First, last | First, last |
 | Shift+↑ / ↓, Shift+Home / End / Page | Select from where the first one started to the cursor. In thumbnails, Shift+← / → too | — | — |
-| Space | Toggle selection, move down | Toggle selection | Keep or skip item |
+| Space, Insert | Toggle selection, move down. With Space set to look, Space fills the window with a picture and plays or pauses music and video, and Insert alone selects | Space: toggle selection | Space: keep or skip item |
 | Ctrl+A | Select all | — | — |
 | Ctrl+I | Invert the selection | — | — |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste into the open folder | — | — |
@@ -247,6 +253,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Tab | Go to the other pane | Next list | — |
 | Ctrl+Shift+C, Ctrl+Shift+X | Copy, move to the other pane | — | — |
 | P | Play or pause the audio or video under the cursor | — | — |
+| F | Give the picture under the cursor the whole window | — | — |
 | , and . | Back and forward 10 s, or one page of a PDF | — | — |
 | - and + | Volume | — | — |
 | S, Shift+S | Next sort order, reverse it | — | — |
@@ -257,21 +264,26 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Enter | — | Show item in browse | Move to Recycle Bin |
 | / | Filter this folder as you type | Filter tree | Filter list |
 | Ctrl+L, Alt+D | Edit path | Edit path | — |
+| Ctrl+D | Bookmark the open folder, or take it out | Same | Same |
+| Ctrl+G | The list of folders to go to | Same | Same |
 | F2 | Rename the cursor entry in its row, or everything selected in a dialog | — | — |
 | Ctrl+1 / 2 / 3 | Switch to Browse / Disk usage / Deletion list | | |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab | | |
 | Alt+← / Alt+→ | Back, forward | | |
 | Esc | Clear filter and selection, cancel path edit or rename, cancel a copy, forget what Estiba copied or cut | Stop scan while scanning | Close dialog |
-| Ctrl+, | Version and updates | | |
+| Ctrl+, | Settings | | |
+| F1 | Version and updates | | |
 | ? | Show all keys | | |
 
 On the Suggestions page of the deletion list the keys act on suggestions: ↓ ↑ j k, Home, End and the page keys move. → / l opens a group, ← / h closes it or goes to its heading. M or Space adds the item to the list or takes it off. A does the same for its whole group. Enter shows the item in Browse, or opens and closes a group. Tab goes to the next page. On the Duplicates page the keys move as on Suggestions. M or Space adds a copy to the list or takes it off, and on a heading it marks all but one. A marks all but one from any row of the group. Enter shows a copy in Browse, opens and closes a group, or starts the search when there are no results yet. F5 looks again and Esc stops a search. On the Held by Windows page ↓ ↑ j k, Home and End move, Enter does what the row's button says, and F5 looks again. On the Log page the keys move as on Suggestions: → / l opens a deletion, ← / h closes it or goes to its heading, Enter opens and closes a deletion or shows where an item was.
+
+While a picture fills the window the keys are its own: ← → or h l go to the previous and the next picture, Home and End to the first and the last, and PageUp and PageDown do so even when the picture is larger than the window, where the arrows and h j k l move it instead. + and - zoom, 0 fits, 1 is 100%. R turns right and Shift+R left. P starts and stops the slideshow. M marks the picture, Delete and Shift+Delete delete it as in Browse, Enter opens it with Windows, and F or Esc goes back to the folder with the cursor on the picture.
 
 The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shift+arrows, Ctrl+A, M, /, Ctrl+L, Esc, Ctrl/Alt+1–3, the disk-usage tree keys, and Shift+Delete and Esc in the deletion list.
 
 ## Icons
 
-**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
+**Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `clock`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`, `rotate-ccw`, `rotate-cw`, `settings`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
 ## Light theme (tokens only)
 
