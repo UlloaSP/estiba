@@ -61,6 +61,41 @@ pub struct PlaceList {
     pub scroll: UniformListScrollHandle,
 }
 
+/// Types into the field of a list. The caret stays at the end: letters,
+/// Backspace, Ctrl+Backspace for a word, and Ctrl+V.
+pub fn type_in(
+    query: &mut String,
+    key: &str,
+    typed: Option<&str>,
+    control: bool,
+    plain: bool,
+    cx: &mut Context<Estiba>,
+) {
+    match key {
+        "backspace" if control => {
+            let kept = query.trim_end();
+            let cut = kept.rfind(' ').map_or(0, |space| space + 1);
+            query.truncate(cut);
+        }
+        "backspace" => {
+            query.pop();
+        }
+        "v" if control => {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                query.push_str(text.lines().next().unwrap_or(""));
+            }
+        }
+        _ => {
+            if plain
+                && let Some(typed) = typed
+                && !typed.chars().any(char::is_control)
+            {
+                query.push_str(typed);
+            }
+        }
+    }
+}
+
 impl Places {
     pub fn load(settings: &Settings) -> Places {
         Places {
@@ -265,6 +300,7 @@ impl Estiba {
         self.input = None;
         self.queue_panel = None;
         self.updates.panel = None;
+        self.palette = None;
     }
 
     /// Goes to a folder from the list or the rail. A recent one that is
@@ -349,27 +385,7 @@ impl Estiba {
                 }
             }
             "delete" => self.forget_place(cursor, cx),
-            "backspace" if control => {
-                let kept = list.query.trim_end();
-                let cut = kept.rfind(' ').map_or(0, |space| space + 1);
-                list.query.truncate(cut);
-            }
-            "backspace" => {
-                list.query.pop();
-            }
-            "v" if control => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    list.query.push_str(text.lines().next().unwrap_or(""));
-                }
-            }
-            _ => {
-                if plain
-                    && let Some(typed) = typed
-                    && !typed.chars().any(char::is_control)
-                {
-                    list.query.push_str(typed);
-                }
-            }
+            _ => type_in(&mut list.query, key, typed, control, plain, cx),
         }
         let Some(list) = &self.places.list else {
             return;

@@ -22,7 +22,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Bulk rename
 - [x] User bookmarks and recent folders
 - [x] Jump to any folder by typing part of its name
-- [ ] Command palette: every action by name
+- [x] Command palette: every action by name
 - [ ] Search inside a folder and its subfolders, by name and by content
 - [ ] Flat view: every file under a folder in one list
 - [ ] Instant search by name across a whole drive (from the file table index)
@@ -99,10 +99,11 @@ And what it does not:
 
 ## The app itself
 
-- [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
+- [x] Settings: start folder, what `Space` and `Enter` do
+- [ ] Settings: theme and text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
-- [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
+- [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [x] Ask for administrator rights only for the action that needs them
 - [ ] Light theme and high contrast
 - [ ] Spanish, and a way to add other languages
