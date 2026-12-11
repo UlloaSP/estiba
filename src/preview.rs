@@ -15,23 +15,46 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::{AppContext as _, ClipboardItem, Context, Pixels, ScrollDelta, px};
+use gpui::{AppContext as _, ClipboardItem, Context, Pixels, RenderImage, ScrollDelta, px};
+use image::Frame;
 
 use crate::{
     app::{Estiba, Preview},
-    checksum, details, hex,
+    checksum, details, hex, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
 pub const HEX_LINE_H: f32 = 18.;
 /// The pieces of a file kept in memory: those on show and their neighbours.
 const PIECES_KEPT: usize = 24;
+/// The longest side of a picture Windows decodes for the preview. The whole
+/// window asks for it again, larger.
+const PICTURE_SIDE: u32 = 1600;
 
 #[derive(Default)]
 pub struct Previews {
     pub hex: Option<Hex>,
     pub sums: Option<Checksums>,
     pub photo: Option<Photo>,
+    pub picture: Option<Picture>,
+    /// Windows is decoding a picture. One at a time: the next waits, and by
+    /// then the cursor may be somewhere else.
+    decoding: bool,
+}
+
+/// The picture under the cursor when it is of a kind only Windows decodes.
+pub struct Picture {
+    pub path: PathBuf,
+    modified: Option<SystemTime>,
+    pub state: PictureState,
+    asked: bool,
+    stop: Arc<AtomicBool>,
+}
+
+pub enum PictureState {
+    Reading,
+    Shown(Arc<RenderImage>),
+    Failed(&'static str),
 }
 
 /// The picture under the cursor and what it says about itself, as lines
@@ -204,6 +227,7 @@ impl Estiba {
             self.previews.sums = None;
         }
         self.sync_photo(cx);
+        self.sync_picture(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -318,6 +342,81 @@ impl Estiba {
             });
         })
         .detach();
+    }
+
+    /// Has Windows decode the picture under the cursor when it is of a kind
+    /// only Windows reads, and lets go of the one the cursor left.
+    fn sync_picture(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Image, Some(entry)) if wic::reads(&entry.path) => {
+                Some((&entry.path, entry.modified))
+            }
+            _ => None,
+        };
+        let shown = self.previews.picture.as_ref();
+        if shown.map(|picture| (&picture.path, picture.modified)) != wanted {
+            let next = wanted.map(|(path, modified)| Picture {
+                path: path.clone(),
+                modified,
+                state: PictureState::Reading,
+                asked: false,
+                stop: Arc::new(AtomicBool::new(false)),
+            });
+            if let Some(old) = std::mem::replace(&mut self.previews.picture, next) {
+                old.stop.store(true, Ordering::Relaxed);
+                if let PictureState::Shown(picture) = old.state {
+                    self.old_pictures.push(picture);
+                }
+            }
+        }
+        let Some(picture) = &mut self.previews.picture else {
+            return;
+        };
+        if picture.asked || self.previews.decoding {
+            return;
+        }
+        picture.asked = true;
+        self.previews.decoding = true;
+        let (path, stop) = (picture.path.clone(), picture.stop.clone());
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn({
+                    let stop = stop.clone();
+                    async move { wic::read(&path, PICTURE_SIDE, &stop) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.decoding = false;
+                cx.notify();
+                // The cursor may be on another picture by now.
+                let Some(picture) = &mut this.previews.picture else {
+                    return;
+                };
+                if !Arc::ptr_eq(&picture.stop, &stop) {
+                    return;
+                }
+                picture.state = match read {
+                    Ok(read) => {
+                        PictureState::Shown(Arc::new(RenderImage::new([Frame::new(read.pixels)])))
+                    }
+                    Err(reason) => PictureState::Failed(reason),
+                };
+            });
+        })
+        .detach();
+    }
+
+    /// Why Windows could not decode the picture under the cursor, when it
+    /// could not.
+    pub fn picture_failed(&self, path: &std::path::Path) -> Option<&'static str> {
+        match &self.previews.picture {
+            Some(picture) if picture.path == path => match picture.state {
+                PictureState::Failed(reason) => Some(reason),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// What the picture under the cursor says about itself, when it has

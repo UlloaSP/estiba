@@ -188,10 +188,10 @@ impl Category {
         match ext {
             "mp4" | "mkv" | "mov" | "avi" | "webm" | "m2ts" | "bk2" | "usm" | "wmv" | "flv"
             | "m4v" | "mpg" | "mpeg" => Category::Video,
-            "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "avif" | "bmp" | "tif" | "tiff"
-            | "psd" | "svg" | "arw" | "cr3" | "lrprev" | "ico" | "raw" | "dng" | "nef" => {
-                Category::Images
-            }
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "hif" | "avif" | "bmp"
+            | "tif" | "tiff" | "psd" | "svg" | "lrprev" | "ico" | "arw" | "cr2" | "cr3" | "crw"
+            | "dng" | "erf" | "kdc" | "mrw" | "nef" | "nrw" | "orf" | "pef" | "raf" | "raw"
+            | "rw2" | "sr2" | "srw" => Category::Images,
             "flac" | "mp3" | "wav" | "m4a" | "ogg" | "opus" | "aac" | "bank" | "wem" | "wma"
             | "aiff" | "mid" => Category::Audio,
             "pdf" | "docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt" | "odt" | "txt" | "md"

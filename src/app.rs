@@ -4986,7 +4986,7 @@ pub fn is_previewable_image(name: &str) -> bool {
     matches!(
         extension.to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "svg"
-    )
+    ) || crate::wic::Kind::of(name).is_some()
 }
 
 fn has_extension(name: &str, wanted: &str) -> bool {
