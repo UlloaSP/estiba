@@ -492,10 +492,15 @@ impl Estiba {
         };
         let count = confirm.paths.len();
         let items = files::plural(count as u64, "item", "items");
+        let bin = &self.special.bin;
         let (title, explanation, proceed, kind) = if confirm.permanently {
             (
                 format!("Delete {items} permanently?"),
-                "These files skip the Recycle Bin and cannot be restored.",
+                if bin.holds(&confirm.paths) {
+                    "These files leave the Recycle Bin and cannot be restored."
+                } else {
+                    "These files skip the Recycle Bin and cannot be restored."
+                },
                 if confirm.total > 0 {
                     format!("Delete {} permanently", format_size(confirm.total))
                 } else {
@@ -516,7 +521,9 @@ impl Estiba {
             )
         };
         let paths = confirm.paths.iter().take(5).map(|path| {
-            clipped(path.display().to_string())
+            // What is in the Recycle Bin goes by where it was deleted from.
+            let shown = bin.item(path).map(|item| item.original());
+            clipped(shown.as_ref().unwrap_or(path).display().to_string())
                 .font_family(MONO_FONT)
                 .text_size(px(12.))
                 .line_height(px(18.))

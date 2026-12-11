@@ -23,6 +23,7 @@ use crate::{
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     instance, media, mft, ops, pdf,
+    special::{self, Special},
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -171,6 +172,9 @@ pub struct Tab {
     pub error: Option<SharedString>,
     pub preview: Preview,
     pub layout: Layout,
+    /// The layout to go back to on leaving a place that has its own, such
+    /// as the Recycle Bin.
+    layout_elsewhere: Option<Layout>,
     /// How many entries one line of the list holds: one, or as many
     /// thumbnails as fit across the pane.
     pub across: usize,
@@ -204,6 +208,7 @@ impl Tab {
             error: None,
             preview: Preview::Empty,
             layout: Layout::default(),
+            layout_elsewhere: None,
             across: 1,
             scroll: UniformListScrollHandle::new(),
             parent_scroll: UniformListScrollHandle::new(),
@@ -217,6 +222,7 @@ impl Tab {
     fn twin(&self) -> Tab {
         Tab {
             layout: self.layout,
+            layout_elsewhere: self.layout_elsewhere,
             across: self.across,
             ..Tab::new(self.dir.clone())
         }
@@ -249,6 +255,9 @@ impl Tab {
     }
 
     pub fn title(&self) -> String {
+        if let Some(name) = special::name(&self.dir) {
+            return name.to_string();
+        }
         match self.dir.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => self
@@ -285,7 +294,7 @@ impl Tab {
 
     /// Rebuilds `view`: what passes the filter, in the chosen order. `sizes`
     /// has to be filled first, since it is one of the orders.
-    fn apply_filter(&mut self, show_hidden: bool, (key, descending): (SortKey, bool)) {
+    pub fn apply_filter(&mut self, show_hidden: bool, (key, descending): (SortKey, bool)) {
         let needle = self.filter.to_lowercase();
         self.view = self
             .entries
@@ -348,7 +357,7 @@ impl Tab {
             .collect()
     }
 
-    fn put_cursor_on(&mut self, path: &Path) {
+    pub fn put_cursor_on(&mut self, path: &Path) {
         if let Some(position) = self
             .view
             .iter()
@@ -581,6 +590,8 @@ pub enum Action {
     DeleteForever,
     Undo,
     Reveal,
+    /// Out of the Recycle Bin, back to where it was deleted from.
+    Restore,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -602,6 +613,7 @@ impl Action {
             Action::DeleteForever => "Delete permanently",
             Action::Undo => "Undo",
             Action::Reveal => "Show in Explorer",
+            Action::Restore => "Restore",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -622,6 +634,7 @@ impl Action {
             Action::DeleteForever => "Shift+Del",
             Action::Undo => "Ctrl+Z",
             Action::Reveal => "",
+            Action::Restore => "R",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -855,6 +868,7 @@ pub struct Estiba {
     pub updates: Updates,
     pub cleanup: Cleanup,
     pub session: session::Kept,
+    pub special: Special,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -951,6 +965,7 @@ impl Estiba {
             },
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
+            special: Special::default(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -1036,12 +1051,29 @@ impl Estiba {
         let show_hidden = self.show_hidden;
         let order = (self.sort, self.sort_descending);
         let scan = self.settled_scan();
+        let dir = self.tabs[self.active].dir.clone();
+        let listed = self.read_place(&dir);
         let tab = &mut self.tabs[self.active];
         let wanted = select
             .or_else(|| tab.current().map(|entry| entry.path.clone()))
             .or_else(|| tab.places.get(&tab.dir).cloned());
+        // The Recycle Bin is a list with columns of its own, whatever the
+        // layout of the folders around it.
+        let before = tab.layout;
+        match (special::is_bin(&tab.dir), tab.layout_elsewhere) {
+            (true, None) => tab.layout_elsewhere = Some(std::mem::replace(&mut tab.layout, Layout::Details)),
+            (false, Some(layout)) => {
+                tab.layout = layout;
+                tab.layout_elsewhere = None;
+            }
+            _ => {}
+        }
+        if tab.layout != before {
+            // Never what `fit_panes` finds, so that it puts the cursor in view.
+            tab.across = usize::MAX;
+        }
 
-        match files::read_dir(&tab.dir) {
+        match listed {
             Ok(entries) => {
                 tab.entries = Rc::new(entries);
                 tab.error = None;
@@ -1089,6 +1121,9 @@ impl Estiba {
         if self.mode == Mode::Browse {
             let tab = self.tab();
             for pane in std::iter::once(tab).chain(tab.other.as_deref()) {
+                if special::is_bin(&pane.dir) {
+                    continue;
+                }
                 folders.push(pane.dir.clone());
                 folders.extend(pane.dir.parent().map(Path::to_path_buf));
             }
@@ -1355,7 +1390,7 @@ impl Estiba {
     }
 
     /// Runs `change` on every pane of every tab, the ones out of sight too.
-    fn each_pane(tabs: &mut [Tab], mut change: impl FnMut(&mut Tab)) {
+    pub fn each_pane(tabs: &mut [Tab], mut change: impl FnMut(&mut Tab)) {
         for tab in tabs {
             change(tab);
             if let Some(other) = &mut tab.other {
@@ -1364,7 +1399,13 @@ impl Estiba {
         }
     }
 
-    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>) {
+    pub fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>) {
+        // What is in the Recycle Bin comes with its size, folders too.
+        if special::is_bin(&tab.dir) {
+            tab.sizes = tab.entries.iter().map(|entry| Some(entry.size)).collect();
+            tab.folder_total = tab.sizes.iter().flatten().sum();
+            return;
+        }
         let folder = scan.and_then(|scan| scan.find(&tab.dir).map(|node| (scan, node)));
         let known: HashMap<String, u64> = match folder {
             Some((scan, node)) => scan
@@ -1440,6 +1481,10 @@ impl Estiba {
     /// way, in this run and the next.
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.input = None;
+        if self.in_bin() {
+            self.notice = Some("The Recycle Bin is always a list.".into());
+            return;
+        }
         let tab = &mut self.tabs[self.active];
         tab.layout = layout;
         // Never what `fit_panes` finds, so that it puts the cursor in view.
@@ -1644,7 +1689,7 @@ impl Estiba {
 
     /// Lets go of the file being played, and waits until Windows agrees.
     /// A file that is open cannot be deleted, moved or renamed.
-    fn release_media(&mut self) {
+    pub fn release_media(&mut self) {
         if let Some(player) = self.close_media() {
             player.release();
         }
@@ -1831,7 +1876,12 @@ impl Estiba {
     }
 
     pub fn navigate(&mut self, dir: PathBuf, select: Option<PathBuf>) {
-        if !dir.is_dir() {
+        let dir = if special::is_bin(&dir) {
+            special::bin()
+        } else {
+            dir
+        };
+        if !self.can_show(&dir) {
             self.notice =
                 Some(format!("{} is not a folder that can be opened.", dir.display()).into());
             return;
@@ -1886,7 +1936,7 @@ impl Estiba {
 
     pub fn go_parent(&mut self) {
         let dir = self.tab().dir.clone();
-        if let Some(parent) = dir.parent() {
+        if let Some(parent) = special::parent(&dir) {
             self.navigate(parent.to_path_buf(), Some(dir));
         }
     }
@@ -1895,7 +1945,9 @@ impl Estiba {
         let Some(entry) = self.tab().current().cloned() else {
             return;
         };
-        if entry.is_dir {
+        if self.in_bin() {
+            self.notice = Some("Restore it with R to open it where it was.".into());
+        } else if entry.is_dir {
             self.navigate(entry.path, None);
         } else {
             cx.open_with_system(&entry.path);
@@ -2458,6 +2510,7 @@ impl Estiba {
     /// Brings the lists, the totals and every tab up to date after files
     /// changed. `select` puts the active tab's cursor on that path.
     fn after_files_changed(&mut self, select: Option<PathBuf>) {
+        self.special.bin.changed();
         self.rebuild_mark_index();
         self.rebuild_rows();
         self.refresh_drives();
@@ -2481,7 +2534,7 @@ impl Estiba {
                 if panes == 2 {
                     self.tabs[index].swap_panes();
                 }
-                while !self.tabs[index].dir.is_dir() {
+                while !self.can_show(&self.tabs[index].dir) {
                     let Some(parent) = self.tabs[index].dir.parent().map(Path::to_path_buf) else {
                         break;
                     };
@@ -2608,6 +2661,18 @@ impl Estiba {
         .detach();
     }
 
+    /// Follows files that came back from somewhere Estiba does not list as
+    /// a folder, such as the Recycle Bin.
+    pub fn files_appeared(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.files_changed(
+            Change {
+                appeared: paths,
+                ..Change::default()
+            },
+            cx,
+        );
+    }
+
     pub fn copy_to_clipboard(&mut self, cut: bool) {
         let paths: Vec<PathBuf> = self.targets().into_iter().map(|entry| entry.path).collect();
         if paths.is_empty() {
@@ -2652,6 +2717,10 @@ impl Estiba {
     /// Copies or moves what Ctrl+C or Ctrl+X took into the folder of the
     /// active tab, in the background.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.place_refuses() {
+            self.notice = Some(why.into());
+            return;
+        }
         self.sync_clipboard();
         let Some(clip) = &self.clipboard else {
             self.notice = Some(
@@ -3233,6 +3302,10 @@ impl Estiba {
     /// Makes "New folder" in the active tab and starts renaming it, as
     /// Explorer does.
     pub fn new_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.place_refuses() {
+            self.notice = Some(why.into());
+            return;
+        }
         let dir = self.tab().dir.clone();
         cx.spawn(async move |this, cx| {
             let created = cx
@@ -3308,6 +3381,9 @@ impl Estiba {
     }
 
     pub fn action_enabled(&self, action: Action) -> bool {
+        if let Some(allowed) = self.place_allows(action) {
+            return allowed;
+        }
         let on_entry = self.tab().current().is_some();
         match action {
             Action::Paste => self.clipboard.is_some(),
@@ -3354,6 +3430,7 @@ impl Estiba {
                     .cloned()
                     .collect();
             }
+            Action::Restore => self.restore_from_bin(cx),
             Action::Rename => self.start_rename(),
             Action::NewFolder => self.new_folder(cx),
             Action::Undo => self.undo(cx),
@@ -3369,7 +3446,8 @@ impl Estiba {
                 let targets = self.targets();
                 let total = targets.iter().map(|entry| entry.size).sum();
                 let paths: Vec<PathBuf> = targets.into_iter().map(|entry| entry.path).collect();
-                if action == Action::DeleteForever {
+                // What is in the Recycle Bin can only go for good.
+                if action == Action::DeleteForever || self.in_bin() {
                     self.ask_permanent_delete(paths, total);
                 } else {
                     self.delete(paths, false, cx);
@@ -3386,10 +3464,11 @@ impl Estiba {
         let across =
             |item: &Option<Action>| matches!(item, Some(Action::CopyAcross | Action::MoveAcross));
         let split = self.other_dir().is_some();
-        let items: Vec<Option<Action>> = MENU
-            .into_iter()
-            .filter(|item| split || !across(item))
-            .collect();
+        let items: Vec<Option<Action>> = self.place_menu().unwrap_or_else(|| {
+            MENU.into_iter()
+                .filter(|item| split || !across(item))
+                .collect()
+        });
         let focused = items
             .iter()
             .position(|item| item.is_some_and(|action| self.action_enabled(action)))
@@ -3460,6 +3539,10 @@ impl Estiba {
     }
 
     fn begin_scan(&mut self, root: PathBuf, from_table: bool, cx: &mut Context<Self>) {
+        if let Some(place) = special::name(&root) {
+            self.notice = Some(format!("The {place} is not a folder a scan can measure.").into());
+            return;
+        }
         self.stop_scan();
         let progress = Arc::new(Progress::default());
         // The empty path stands for every drive, as it does in the scan.
@@ -4323,6 +4406,7 @@ impl Estiba {
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "j" => self.toggle_queue_panel(),
+                "b" => self.toggle_bin(),
                 "," => self.toggle_about(),
                 _ => {}
             }
@@ -4429,6 +4513,7 @@ impl Estiba {
                 self.move_cursor(1);
             }
             "m" => self.run_action(Action::Mark, cx),
+            "r" => self.run_action(Action::Restore, cx),
             "delete" if shift => self.run_action(Action::DeleteForever, cx),
             "delete" => self.run_action(Action::Recycle, cx),
             "f5" => {

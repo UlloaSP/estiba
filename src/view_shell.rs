@@ -12,6 +12,7 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, InputKind, Mode, UpdateAction, UpdateState},
     files::{self, Layout, format_size},
+    special,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -30,6 +31,7 @@ impl Render for Estiba {
         self.sync_watches(cx);
         self.sync_session(cx);
         self.sync_clipboard();
+        self.sync_special(cx);
         let body: AnyElement = match self.mode {
             Mode::Browse => self.render_browse(cx).into_any_element(),
             Mode::Disk => self.render_disk(width, short, cx).into_any_element(),
@@ -252,7 +254,7 @@ impl Estiba {
             None => {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
-                let mut chain = files::ancestors(&tab.dir);
+                let mut chain = special::crumbs(&tab.dir);
                 let room = width - if narrow { 700. } else { 780. };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
@@ -368,7 +370,7 @@ impl Estiba {
                 .child(label)
         };
 
-        let can_go_up = tab.dir.parent().is_some();
+        let can_go_up = special::parent(&tab.dir).is_some();
         div()
             .h(px(TOOLBAR_H))
             .px(px(8.))
@@ -585,6 +587,7 @@ impl Estiba {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
             .children(bookmarks)
+            .child(self.render_bin_door(narrow, cx))
     }
 
     fn render_status(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -626,6 +629,14 @@ impl Estiba {
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
         let hints: &[(&str, &str)] = match self.mode {
+            Mode::Browse if self.in_bin() => &[
+                ("R", "Restore"),
+                ("Del", "Delete for good"),
+                ("Space", "Select"),
+                ("Ctrl+A", "Select all"),
+                ("/", "Filter"),
+                ("Ctrl+B", "Back"),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", "Stop"),
                 ("Ctrl+J", "Copies"),
