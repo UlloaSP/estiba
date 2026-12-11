@@ -30,7 +30,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here
 - [ ] Recycle Bin as a folder, with restore
-- [ ] Network shares, WSL and long paths
+- [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
@@ -49,7 +49,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Audio with waveform and tags
 - [x] Video with scrubbing
 - [x] PDF
-- [ ] Hex view for anything else
+- [x] Hex view for anything else
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [ ] Archive contents, fonts, Markdown rendered, Office documents

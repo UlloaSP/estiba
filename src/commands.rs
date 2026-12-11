@@ -28,6 +28,8 @@ pub enum Scope {
     Media,
     /// The folder list, with a PDF under the cursor.
     Pdf,
+    /// The folder list, with the bytes of a file in the preview.
+    Bytes,
     /// A picture that fills the window.
     Viewer,
     /// That picture, when the settings make Space look at a file.
@@ -206,6 +208,18 @@ pub const COMMANDS: &[Command] = &[
         Scope::Pdf,
     ),
     command("pdf.next", "Next page of the PDF", &["."], Scope::Pdf),
+    command(
+        "bytes.back",
+        "Back one screen of bytes",
+        &[","],
+        Scope::Bytes,
+    ),
+    command(
+        "bytes.forward",
+        "Forward one screen of bytes",
+        &["."],
+        Scope::Bytes,
+    ),
     command("browse.filter", "Filter this folder", &["/"], Scope::Browse),
     command(
         "browse.menu",
@@ -905,6 +919,7 @@ impl Estiba {
             Scope::Browse => list,
             Scope::Media => list && self.media.is_some(),
             Scope::Pdf => list && self.media.is_none() && self.pdf.is_some(),
+            Scope::Bytes => list && self.previews.hex.is_some(),
             Scope::Viewer => browse && self.viewer.is_some(),
             Scope::Looking => {
                 browse && self.viewer.is_some() && self.choices.space == OnSpace::Look
