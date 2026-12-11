@@ -371,7 +371,6 @@ impl Estiba {
         let before = list.query.len();
         match key {
             "escape" => self.places.list = None,
-            "g" if control => self.places.list = None,
             "down" => list.cursor = (cursor + 1).min(last),
             "up" => list.cursor = cursor.saturating_sub(1),
             "pagedown" => list.cursor = (cursor + 10).min(last),

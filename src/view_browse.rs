@@ -636,7 +636,7 @@ impl Estiba {
                     }),
                 )
                 .into_any_element();
-            let bar = (left == own_side).then(|| self.sweep_bar(cx)).flatten();
+            let bar = self.sweep_bar(left, cx);
             let list = match bar {
                 Some(bar) => div()
                     .size_full()
@@ -721,14 +721,16 @@ impl Estiba {
             .child(preview)
     }
 
-    /// The strip over the list of the pane with the keys while what to look
-    /// for below its folder is typed, and while what was found is on show.
-    fn sweep_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.tab();
+    /// The strip over the list of a pane while what was found below its
+    /// folder is on show, and over the pane with the keys while what to
+    /// look for is typed. A press in the other pane hands it the keys
+    /// before anything in its strip is clicked.
+    fn sweep_bar(&self, left: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (tab, with_keys) = self.pane(left);
         let typing = self
             .input
             .as_ref()
-            .filter(|input| input.kind == InputKind::Search);
+            .filter(|input| with_keys && input.kind == InputKind::Search);
         let sweep = tab.sweep.as_ref();
         if typing.is_none() && sweep.is_none() {
             return None;
@@ -1177,14 +1179,11 @@ impl Estiba {
             .as_ref()
             .and_then(|scan| scan.find(&entry.path).map(|node| (scan.clone(), node)));
 
-        let title = div()
-            .text_size(px(15.))
-            .line_height(px(20.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(entry.name.clone());
+        let title = self.preview_title(entry, cx);
 
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         facts.push(("Type", files::kind(entry)));
+        facts.extend(self.photo_facts(&entry.path));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
         if let Some(media) = media {
             let tags = &media.state.tags;
@@ -1194,27 +1193,33 @@ impl Estiba {
             if let Some((width, height)) = tags.frame_size {
                 facts.push((
                     "Picture",
-                    if tags.frame_rate > 0. {
-                        format!(
-                            "{width} \u{d7} {height}, {} frames a second",
-                            (tags.frame_rate * 100.).round() / 100.
-                        )
-                    } else {
-                        format!("{width} \u{d7} {height}")
-                    },
+                    with_codec(
+                        &tags.video_codec,
+                        if tags.frame_rate > 0. {
+                            format!(
+                                "{width} \u{d7} {height}, {} frames a second",
+                                (tags.frame_rate * 100.).round() / 100.
+                            )
+                        } else {
+                            format!("{width} \u{d7} {height}")
+                        },
+                    ),
                 ));
             }
             if tags.sample_rate > 0 {
                 facts.push((
                     "Sound",
-                    format!(
-                        "{} kHz, {}",
-                        tags.sample_rate as f32 / 1000.,
-                        match tags.channels {
-                            1 => "mono".to_string(),
-                            2 => "stereo".to_string(),
-                            channels => format!("{channels} channels"),
-                        }
+                    with_codec(
+                        &tags.audio_codec,
+                        format!(
+                            "{} kHz, {}",
+                            tags.sample_rate as f32 / 1000.,
+                            match tags.channels {
+                                1 => "mono".to_string(),
+                                2 => "stereo".to_string(),
+                                channels => format!("{channels} channels"),
+                            }
+                        ),
                     ),
                 ));
             }
@@ -1282,7 +1287,8 @@ impl Estiba {
                             .child(label),
                     )
                     .child(clipped(value).flex_1())
-            }));
+            }))
+            .children(self.render_checksums(entry, cx));
 
         let path = entry.path.clone();
         let open_button = button("preview-open", "Open", ButtonKind::Plain, false).on_click(
@@ -1487,7 +1493,7 @@ impl Estiba {
                         .into_any_element()
                 } else {
                     frame
-                        .child(audio_heading(entry, media))
+                        .child(audio_heading(entry, media).children(self.checksum_button(cx)))
                         .child(self.slider(
                             Slider::Position,
                             played,
@@ -1668,6 +1674,7 @@ impl Estiba {
                                 .size_full(),
                             ),
                     )
+                    .children(self.render_checksums(entry, cx))
                     .into_any_element()
             }
             Preview::Folder { entries, error } => {
@@ -1981,7 +1988,7 @@ fn paint_wave(
 }
 
 /// The cover, if the file has one, next to what its tags call it.
-fn audio_heading(entry: &Entry, media: &Media) -> impl IntoElement {
+fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
     let tags = &media.state.tags;
     let line = |text: &str, colour: u32| clipped(text.to_string()).text_color(c(colour));
     div()
@@ -2063,6 +2070,16 @@ fn code_line(line: SharedString, spans: Option<&Vec<syntax::Span>>) -> StyledTex
         (range.clone(), HighlightStyle::color(c(colour)))
     });
     StyledText::new(line).with_highlights(colours)
+}
+
+/// A line about the picture or the sound, with the name of its codec in
+/// front when Windows gives one.
+fn with_codec(codec: &str, rest: String) -> String {
+    if codec.is_empty() {
+        rest
+    } else {
+        format!("{codec}, {rest}")
+    }
 }
 
 fn nothing_to_show(

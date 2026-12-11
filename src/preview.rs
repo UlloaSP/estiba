@@ -1,21 +1,25 @@
 //! What the preview works out in the background for the file under the
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
-//! that has no other preview.
+//! that has no other preview, what a photo says about itself, and the
+//! checksums of a file when they are asked for.
 
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
-    time::SystemTime,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
-use gpui::{AppContext as _, Context, Pixels, ScrollDelta, px};
+use gpui::{AppContext as _, ClipboardItem, Context, Pixels, ScrollDelta, px};
 
 use crate::{
     app::{Estiba, Preview},
-    hex,
+    checksum, details, hex,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -26,6 +30,67 @@ const PIECES_KEPT: usize = 24;
 #[derive(Default)]
 pub struct Previews {
     pub hex: Option<Hex>,
+    pub sums: Option<Checksums>,
+    pub photo: Option<Photo>,
+}
+
+/// The picture under the cursor and what it says about itself, as lines
+/// for the list of facts. They are empty until Windows has read the file.
+pub struct Photo {
+    pub path: PathBuf,
+    modified: Option<SystemTime>,
+    pub facts: Vec<(&'static str, String)>,
+}
+
+/// The checksums of the file under the cursor, from when they are asked for
+/// until the cursor leaves the file.
+pub struct Checksums {
+    pub path: PathBuf,
+    pub size: u64,
+    modified: Option<SystemTime>,
+    pub state: SumState,
+    /// The one the key copies next.
+    pub next: Sum,
+    /// How much of the file has gone by.
+    pub read: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+pub enum SumState {
+    Reading,
+    Done(checksum::Sums),
+    Failed(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sum {
+    Sha256,
+    Md5,
+}
+
+impl Sum {
+    pub const BOTH: [Sum; 2] = [Sum::Sha256, Sum::Md5];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sum::Sha256 => "SHA-256",
+            Sum::Md5 => "MD5",
+        }
+    }
+
+    pub fn of(self, sums: &checksum::Sums) -> &str {
+        match self {
+            Sum::Sha256 => &sums.sha256,
+            Sum::Md5 => &sums.md5,
+        }
+    }
+}
+
+impl Drop for Checksums {
+    /// Whoever is still reading the file for these stops.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The room the bytes had at the last draw, which says how many fit.
@@ -125,6 +190,20 @@ impl Estiba {
             (Preview::Hex, Some(entry)) => Some((entry.path.clone(), entry.size, entry.modified)),
             _ => None,
         };
+        let current = tab
+            .current()
+            .map(|entry| (&entry.path, entry.size, entry.modified));
+        // Checksums are of the file as it was read. They go when the cursor
+        // leaves it, and when it is written to.
+        if self
+            .previews
+            .sums
+            .as_ref()
+            .is_some_and(|sums| current != Some((&sums.path, sums.size, sums.modified)))
+        {
+            self.previews.sums = None;
+        }
+        self.sync_photo(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -197,12 +276,188 @@ impl Estiba {
         }
     }
 
+    /// Asks Windows what the picture under the cursor says about itself,
+    /// once for each picture and each time it changes.
+    fn sync_photo(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Image, Some(entry)) => Some((entry.path.clone(), entry.modified)),
+            _ => None,
+        };
+        let Some((path, modified)) = wanted else {
+            self.previews.photo = None;
+            return;
+        };
+        if self
+            .previews
+            .photo
+            .as_ref()
+            .is_some_and(|photo| photo.path == path && photo.modified == modified)
+        {
+            return;
+        }
+        self.previews.photo = Some(Photo {
+            path: path.clone(),
+            modified,
+            facts: Vec::new(),
+        });
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let facts = cx
+                .background_spawn(async move { details::photo(&target).facts() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // The cursor may be on another picture by now.
+                if let Some(photo) = &mut this.previews.photo
+                    && photo.path == path
+                    && photo.modified == modified
+                {
+                    photo.facts = facts;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the picture under the cursor says about itself, when it has
+    /// been read.
+    pub fn photo_facts(&self, path: &std::path::Path) -> Vec<(&'static str, String)> {
+        match &self.previews.photo {
+            Some(photo) if photo.path == path => photo.facts.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Goes one screen of bytes forward, or back.
     pub fn hex_page(&mut self, by: i64) {
         if let Some(hex) = &mut self.previews.hex {
             let screen = hex.lines_shown().saturating_sub(1).max(1) as i64;
             hex.scroll(by * screen);
         }
+    }
+
+    /// Whether the file under the cursor can have its checksums worked out.
+    pub fn can_checksum(&self) -> bool {
+        self.tab()
+            .current()
+            .is_some_and(|entry| !entry.is_dir && !entry.cloud)
+    }
+
+    /// What the key and the button do: reads the file under the cursor and
+    /// works out its checksums, or, when they are there, copies one.
+    pub fn checksums(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.tab().current().filter(|entry| !entry.is_dir) else {
+            return;
+        };
+        let (path, size, modified) = (entry.path.clone(), entry.size, entry.modified);
+        if entry.cloud {
+            self.notice = Some(
+                "This file is in the cloud. Working out its checksums would download it.".into(),
+            );
+            return;
+        }
+        if let Some(sums) = &self.previews.sums {
+            match sums.state {
+                SumState::Reading => return,
+                SumState::Done(_) => {
+                    let next = sums.next;
+                    return self.copy_checksum(next, cx);
+                }
+                SumState::Failed(_) => {}
+            }
+        }
+        let read = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.previews.sums = Some(Checksums {
+            path: path.clone(),
+            size,
+            modified,
+            state: SumState::Reading,
+            next: Sum::Sha256,
+            read: read.clone(),
+            stop: stop.clone(),
+        });
+        let ours = |this: &mut Estiba, stop: &Arc<AtomicBool>| {
+            this.previews
+                .sums
+                .as_ref()
+                .is_some_and(|sums| Arc::ptr_eq(&sums.stop, stop))
+        };
+        // The file is read in the background, and the window is drawn a few
+        // times a second meanwhile to show how far it is.
+        cx.spawn({
+            let stop = stop.clone();
+            async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let reading = this.update(cx, |this, cx| {
+                        let reading = ours(this, &stop)
+                            && this
+                                .previews
+                                .sums
+                                .as_ref()
+                                .is_some_and(|sums| matches!(sums.state, SumState::Reading));
+                        if reading {
+                            cx.notify();
+                        }
+                        reading
+                    });
+                    if !reading.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let worked = cx
+                .background_spawn({
+                    let stop = stop.clone();
+                    async move { checksum::of_file(&path, &read, &stop) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !ours(this, &stop) {
+                    return;
+                }
+                if let Some(sums) = &mut this.previews.sums {
+                    sums.state = match worked {
+                        Ok(Some(found)) => SumState::Done(found),
+                        // Stopped: the cursor left, and these are on their way out.
+                        Ok(None) => return,
+                        Err(error) => SumState::Failed(match error.kind() {
+                            std::io::ErrorKind::PermissionDenied => {
+                                "Windows keeps this file closed to your account."
+                            }
+                            std::io::ErrorKind::NotFound => "This file no longer exists.",
+                            _ => "This file could not be read to the end.",
+                        }),
+                    };
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts one of the checksums on the clipboard, and makes the other the
+    /// one the key copies next.
+    pub fn copy_checksum(&mut self, which: Sum, cx: &mut Context<Self>) {
+        let Some(sums) = &mut self.previews.sums else {
+            return;
+        };
+        let SumState::Done(found) = &sums.state else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(which.of(found).to_string()));
+        sums.next = match which {
+            Sum::Sha256 => Sum::Md5,
+            Sum::Md5 => Sum::Sha256,
+        };
+        self.notice = Some(format!("{} copied.", which.label()).into());
     }
 
     pub fn hex_wheel(&mut self, delta: ScrollDelta) {

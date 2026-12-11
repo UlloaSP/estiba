@@ -1,20 +1,149 @@
-//! The previews that have a module of their own: the bytes of a file.
+//! The previews that have a module of their own: the bytes of a file, and
+//! the checksums of one.
+
+use std::sync::atomic::Ordering;
 
 use gpui::{
-    AnyElement, Context, Div, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    ScrollEvent, Styled, StyledText, canvas, div, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, canvas, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
     app::Estiba,
     files::{self, Entry, format_size, format_time},
     hex,
-    preview::{HEX_LINE_H, Hex, Room},
+    preview::{HEX_LINE_H, Hex, Room, Sum, SumState},
     theme::*,
-    ui::clipped,
+    ui::{clipped, icon, meter},
 };
 
+/// A checksum in groups of eight characters, which the eye can follow from
+/// one to the next and a narrow column can break between.
+fn in_groups(sum: &str) -> String {
+    let mut text = String::with_capacity(sum.len() + sum.len() / 8);
+    for (place, letter) in sum.chars().enumerate() {
+        if place > 0 && place % 8 == 0 {
+            text.push(' ');
+        }
+        text.push(letter);
+    }
+    text
+}
+
 impl Estiba {
+    /// The name at the top of the preview. For a file, the button that asks
+    /// for its checksums is beside it.
+    pub fn preview_title(&self, entry: &Entry, cx: &mut Context<Self>) -> Div {
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(15.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(entry.name.clone());
+        div()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(name)
+            .children(self.checksum_button(cx))
+    }
+
+    /// The button that asks for the checksums of the file under the cursor.
+    /// A folder has none, and neither has a file kept in the cloud.
+    pub fn checksum_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.can_checksum().then(|| {
+            div()
+                .id("preview-checksums")
+                .size(px(22.))
+                .my(px(-1.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|style| style.bg(c(RAISED)))
+                .child(icon("icons/hash.svg", 14., TEXT_2))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.checksums(cx);
+                    cx.notify();
+                }))
+        })
+    }
+
+    /// The checksums of the file under the cursor as lines of the list of
+    /// facts: how far the reading is, then both, each copied with a click.
+    pub fn render_checksums(&self, entry: &Entry, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sums = self.previews.sums.as_ref()?;
+        if sums.path != entry.path {
+            return None;
+        }
+        let line = |label: &'static str| {
+            div().flex().gap(px(8.)).child(
+                div()
+                    .w(px(104.))
+                    .flex_none()
+                    .text_color(c(TEXT_3))
+                    .child(label),
+            )
+        };
+        let lines = div().flex().flex_col().gap(px(4.));
+        let lines = match &sums.state {
+            SumState::Reading => {
+                let read = sums.read.load(Ordering::Relaxed).min(sums.size);
+                let fraction = if sums.size > 0 {
+                    read as f32 / sums.size as f32
+                } else {
+                    0.
+                };
+                lines.child(
+                    line("Checksums").child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(meter(fraction, 48., 4., BONE, METER_TRACK))
+                            .child(clipped(format!(
+                                "Reading, {} of {}",
+                                format_size(read),
+                                format_size(sums.size)
+                            ))),
+                    ),
+                )
+            }
+            SumState::Failed(reason) => {
+                lines.child(line("Checksums").child(div().flex_1().min_w_0().child(*reason)))
+            }
+            SumState::Done(found) => lines.children(Sum::BOTH.into_iter().map(|which| {
+                line(which.label())
+                    .id(which.label())
+                    .mx(px(-4.))
+                    .px(px(4.))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(HOVER)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .child(in_groups(which.of(found))),
+                    )
+                    .child(icon("icons/copy.svg", 14., TEXT_3).mt(px(2.)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.copy_checksum(which, cx);
+                        cx.notify();
+                    }))
+            })),
+        };
+        Some(lines.into_any_element())
+    }
+
     /// The bytes of a file as lines of offset, hex and text. Only the lines
     /// that fit are drawn: the wheel and the keys change which.
     pub fn render_hex(
@@ -137,6 +266,7 @@ impl Estiba {
                             .children(lines),
                     ),
             )
+            .children(self.render_checksums(entry, cx))
             .into_any_element()
     }
 }
