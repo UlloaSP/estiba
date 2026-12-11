@@ -1357,6 +1357,9 @@ impl Estiba {
                     )
                     .on_click(act(Action::DeleteForever)),
                 )
+        } else if tab.packed {
+            // Nothing in an archive is a file another program can be handed.
+            div()
         } else {
             div()
                 .flex()
@@ -1826,10 +1829,12 @@ impl Estiba {
                 frame,
                 entry,
                 title,
-                if entry.cloud {
-                    "In the cloud, not on this disk. Opening it downloads it."
-                } else {
-                    "This file is empty."
+                match self.place_note() {
+                    Some(note) => note,
+                    None if entry.cloud => {
+                        "In the cloud, not on this disk. Opening it downloads it."
+                    }
+                    None => "This file is empty.",
                 }
                 .into(),
                 fact_list,

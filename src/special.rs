@@ -1,10 +1,13 @@
 //! Panes that show something other than a folder on disk. The Recycle Bin is
 //! one: a pane lists it under a path of its own, and what can be done there
-//! is to put items back or to delete them for good.
+//! is to put items back or to delete them for good. The inside of an archive
+//! is another: its path goes on from the archive's own, as if the archive
+//! were a folder, and it is only read.
 
 use std::{
-    collections::HashMap,
-    io,
+    collections::{HashMap, HashSet},
+    fs, io,
+    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     rc::Rc,
     time::SystemTime,
@@ -13,9 +16,10 @@ use std::{
 use gpui::{AppContext as _, Context, SharedString};
 
 use crate::{
-    app::{Action, Estiba, Tab},
-    deleted,
+    app::{Action, Estiba, Preview, TEXT_PREVIEW_BYTES, Tab, has_extension, is_previewable_image},
+    archive, deleted,
     files::{self, Entry},
+    listing::NOT_ON_THIS_DISK,
     recycle,
     theme::Category,
 };
@@ -118,10 +122,159 @@ impl Bin {
     }
 }
 
+/// When an archive was last written and how long it is: what tells that it
+/// is no longer the one that was read.
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+fn stamp_of(archive: &Path) -> Stamp {
+    let meta = fs::metadata(archive).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// An archive that some pane is in.
+struct Opened {
+    /// What is in it, or why it cannot be read. Nothing until it was read.
+    listed: Option<Result<Rc<Vec<archive::Item>>, SharedString>>,
+    stamp: Stamp,
+    reading: bool,
+    /// It has to be read again.
+    stale: bool,
+}
+
+/// A file of an archive whose start the preview is waiting for.
+struct Peek {
+    path: PathBuf,
+    archive: PathBuf,
+    inner: String,
+    name: SharedString,
+    started: bool,
+}
+
+/// A tar or a 7z is read from its start up to the file that is asked for.
+/// Past this size, a file in one is not read for its preview.
+const PEEK_THROUGH: u64 = 64 * 1024 * 1024;
+
+/// The archives the panes are in, as they were last read.
+#[derive(Default)]
+pub struct Archives {
+    open: HashMap<PathBuf, Opened>,
+    peek: Option<Peek>,
+    peeking: bool,
+}
+
+impl Archives {
+    /// The open archive a path goes into. This does not ask the disk.
+    pub fn root_of(&self, path: &Path) -> Option<&Path> {
+        if self.open.is_empty() {
+            return None;
+        }
+        path.ancestors()
+            .find_map(|above| self.open.get_key_value(above))
+            .map(|(root, _)| root.as_path())
+    }
+
+    /// Whether the archive a pane is in is still being read.
+    fn reading(&self, dir: &Path) -> bool {
+        self.root_of(dir)
+            .and_then(|root| self.open.get(root))
+            .is_some_and(|opened| opened.listed.is_none())
+    }
+
+    /// What a folder of an open archive lists, as far as it is known.
+    fn listing(&self, root: &Path, inner: &str) -> io::Result<Vec<Entry>> {
+        match self
+            .open
+            .get(root)
+            .and_then(|opened| opened.listed.as_ref())
+        {
+            None => Ok(Vec::new()),
+            Some(Ok(items)) if archive::has_folder(items, inner) => {
+                Ok(packed_entries(root, items, inner))
+            }
+            Some(Ok(_)) => Err(io::ErrorKind::NotFound.into()),
+            Some(Err(why)) => Err(io::Error::new(io::ErrorKind::InvalidData, why.to_string())),
+        }
+    }
+
+    /// What the preview shows of an entry of an archive: a folder with what
+    /// is in it, and a file with what is known of it. The start of a file
+    /// that may be text is asked for, and takes the place of that later.
+    pub fn preview_of(&mut self, entry: &Entry) -> Preview {
+        self.peek = None;
+        let Some(root) = self.root_of(&entry.path).map(Path::to_path_buf) else {
+            return Preview::Other;
+        };
+        let Some(inner) = archive::inside(&root, &entry.path) else {
+            return Preview::Other;
+        };
+        if entry.is_dir {
+            return match self.listing(&root, &inner) {
+                Ok(entries) => Preview::Folder {
+                    entries: Rc::new(entries),
+                    error: None,
+                },
+                Err(_) => Preview::Other,
+            };
+        }
+        let direct = archive::kind_of(&root.to_string_lossy()) == Some(archive::Kind::Zip);
+        let length = self.open.get(&root).and_then(|opened| opened.stamp);
+        let small = length.is_some_and(|(_, length)| length <= PEEK_THROUGH);
+        let may_be_text = !matches!(
+            entry.category,
+            Category::Video | Category::Audio | Category::Archives | Category::Apps
+        ) && !is_previewable_image(&entry.name)
+            && !has_extension(&entry.name, "pdf");
+        if entry.size > 0 && may_be_text && (direct || small) {
+            self.peek = Some(Peek {
+                path: entry.path.clone(),
+                archive: root,
+                inner,
+                name: entry.name.clone(),
+                started: false,
+            });
+        }
+        Preview::Other
+    }
+}
+
+/// The entries of one folder of an archive, folders first.
+fn packed_entries(root: &Path, items: &[archive::Item], inner: &str) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = archive::children(items, inner)
+        .map(|item| Entry {
+            category: if item.is_dir {
+                Category::Other
+            } else {
+                Category::from_name(item.name())
+            },
+            name: item.name().to_string().into(),
+            path: archive::on_disk(root, &item.path),
+            is_dir: item.is_dir,
+            size: item.size,
+            modified: item.modified,
+            hidden: false,
+            cloud: false,
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| files::compare_names(&a.name, &b.name))
+    });
+    entries
+}
+
 #[derive(Default)]
 pub struct Special {
     pub bin: Bin,
+    pub archives: Archives,
 }
+
+const ARCHIVE_MENU: [Option<Action>; 4] = [
+    Some(Action::Open),
+    None,
+    Some(Action::SelectAll),
+    Some(Action::Invert),
+];
 
 const BIN_MENU: [Option<Action>; 8] = [
     Some(Action::Restore),
@@ -140,26 +293,84 @@ impl Estiba {
         is_bin(&self.tab().dir)
     }
 
-    /// Whether a pane can show `dir`.
-    pub fn can_show(&self, dir: &Path) -> bool {
-        is_bin(dir) || dir.is_dir()
+    /// Whether the pane with the keys shows the inside of an archive.
+    pub fn in_archive(&self) -> bool {
+        self.tab().packed
     }
 
-    /// What a pane on `dir` lists. The Recycle Bin comes from memory, and is
-    /// read again behind the window.
+    /// Whether `dir` is somewhere a pane can show that is not a folder on
+    /// disk. This does not ask the disk: an archive counts once a pane has
+    /// been in it.
+    pub fn off_disk(&self, dir: &Path) -> bool {
+        is_bin(dir) || self.special.archives.root_of(dir).is_some()
+    }
+
+    /// Whether a pane can show `dir`.
+    pub fn can_show(&self, dir: &Path) -> bool {
+        is_bin(dir) || dir.is_dir() || archive::locate(dir).is_some()
+    }
+
+    /// Whether Enter on `entry` goes into it as into a folder.
+    pub fn opens_as_folder(&self, entry: &Entry) -> bool {
+        entry.is_dir
+            || (!entry.cloud && !self.in_archive() && archive::kind_of(&entry.name).is_some())
+    }
+
+    /// What a pane on `dir` lists. The Recycle Bin and the inside of an
+    /// archive come from memory, and are read behind the window.
     pub fn read_place(&mut self, dir: &Path) -> io::Result<Vec<Entry>> {
         if is_bin(dir) {
             self.special.bin.stale = true;
             return Ok(self.special.bin.entries());
         }
-        files::read_dir(dir)
+        let archives = &mut self.special.archives;
+        let known = archives.root_of(dir).map(Path::to_path_buf);
+        if known.is_none() {
+            match files::read_dir(dir) {
+                Ok(entries) => return Ok(entries),
+                Err(error) if archive::locate(dir).is_none() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        let located = match known {
+            Some(root) => archive::inside(&root, dir).map(|inner| (root, inner)),
+            None => archive::locate(dir),
+        };
+        let Some((root, inner)) = located else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let stamp = stamp_of(&root);
+        let opened = archives.open.entry(root.clone()).or_insert(Opened {
+            listed: None,
+            stamp,
+            reading: false,
+            stale: false,
+        });
+        // It changed on disk, or it could not be read and may be now.
+        if opened.stamp != stamp || matches!(opened.listed, Some(Err(_))) {
+            opened.stamp = stamp;
+            opened.stale = true;
+        }
+        archives.listing(&root, &inner)
     }
 
     /// Why nothing can be put into the folder of the pane with the keys, when
     /// it is not a folder on disk.
     pub fn place_refuses(&self) -> Option<&'static str> {
-        self.in_bin()
-            .then_some("Nothing can be put into the Recycle Bin from here. Delete it where it is.")
+        if self.in_bin() {
+            Some("Nothing can be put into the Recycle Bin from here. Delete it where it is.")
+        } else if self.in_archive() {
+            Some("An archive is only read here. Nothing in it can be changed.")
+        } else {
+            None
+        }
+    }
+
+    /// What the preview says of a file it shows nothing of, where the place
+    /// has a say in it.
+    pub fn place_note(&self) -> Option<&'static str> {
+        self.in_archive()
+            .then_some("In an archive. Extract it to open this file.")
     }
 
     /// Whether the pane with the keys is somewhere with no folders to look
@@ -168,16 +379,26 @@ impl Estiba {
         let place = name(&self.tab().dir);
         if let Some(place) = place {
             self.notice = Some(format!("The {place} has no folders to look below.").into());
+        } else if self.in_archive() {
+            self.notice = Some("Estiba does not look below a folder of an archive.".into());
         }
-        place.is_some()
+        place.is_some() || self.in_archive()
     }
 
     /// Whether `action` can run where the pane with the keys is, for the
     /// places that have a say in it.
     pub fn place_allows(&self, action: Action) -> Option<bool> {
         let across = matches!(action, Action::CopyAcross | Action::MoveAcross);
-        if across && self.other_dir().is_some_and(is_bin) {
+        if across && self.other_dir().is_some_and(|dir| self.off_disk(dir)) {
             return Some(false);
+        }
+        if self.in_archive() {
+            let on_entry = self.tab().current().is_some();
+            return match action {
+                Action::Open | Action::SelectAll | Action::Invert => Some(on_entry),
+                Action::Undo => None,
+                _ => Some(false),
+            };
         }
         if !self.in_bin() {
             return (action == Action::Restore).then_some(false);
@@ -194,6 +415,9 @@ impl Estiba {
 
     /// The menu of a place that has its own.
     pub fn place_menu(&self) -> Option<Vec<Option<Action>>> {
+        if self.in_archive() {
+            return Some(ARCHIVE_MENU.to_vec());
+        }
         self.in_bin().then(|| BIN_MENU.to_vec())
     }
 
@@ -202,6 +426,8 @@ impl Estiba {
         let bin = &self.special.bin;
         if !tab.filter.is_empty() {
             format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
+        } else if self.special.archives.reading(&tab.dir) {
+            "Reading the archive\u{2026}".to_string()
         } else if !is_bin(&tab.dir) {
             "This folder is empty.".to_string()
         } else if let Some(error) = &bin.error {
@@ -228,6 +454,7 @@ impl Estiba {
     /// changed. The list is read only while a pane shows it, and how much it
     /// holds always, for the rail.
     pub fn sync_special(&mut self, cx: &mut Context<Self>) {
+        self.sync_archives(cx);
         let bin = &mut self.special.bin;
         if bin.reading || (bin.asked && !bin.stale) {
             return;
@@ -259,6 +486,131 @@ impl Estiba {
             });
         })
         .detach();
+    }
+
+    /// Reads the archives the panes are in, forgets the ones no pane is in
+    /// any more, and reads the start of the file the preview waits for.
+    fn sync_archives(&mut self, cx: &mut Context<Self>) {
+        if self.special.archives.open.is_empty() {
+            return;
+        }
+        let archives = &self.special.archives;
+        let mut shown: HashSet<PathBuf> = HashSet::new();
+        Self::each_pane(&mut self.tabs, |tab| {
+            shown.extend(archives.root_of(&tab.dir).map(Path::to_path_buf));
+        });
+        let archives = &mut self.special.archives;
+        archives.open.retain(|root, _| shown.contains(root));
+        for (root, opened) in &mut archives.open {
+            if opened.reading || (opened.listed.is_some() && !opened.stale) {
+                continue;
+            }
+            opened.reading = true;
+            opened.stale = false;
+            let root = root.clone();
+            cx.spawn(async move |this, cx| {
+                let archive = root.clone();
+                let (listed, stamp) = cx
+                    .background_spawn(async move {
+                        let stamp = stamp_of(&archive);
+                        (list_archive(&archive), stamp)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.take_archive(&root, listed, stamp);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        if archives.peeking {
+            return;
+        }
+        let Some(peek) = archives.peek.as_mut().filter(|peek| !peek.started) else {
+            return;
+        };
+        peek.started = true;
+        archives.peeking = true;
+        let (path, name) = (peek.path.clone(), peek.name.clone());
+        let (archive, inner) = (peek.archive.clone(), peek.inner.clone());
+        cx.spawn(async move |this, cx| {
+            let start = cx
+                .background_spawn(async move {
+                    archive::read(&archive, &inner, TEXT_PREVIEW_BYTES).ok()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let archives = &mut this.special.archives;
+                archives.peeking = false;
+                // The cursor went on to another file meanwhile.
+                if archives.peek.as_ref().is_none_or(|peek| peek.path != path) {
+                    cx.notify();
+                    return;
+                }
+                archives.peek = None;
+                let text = start.and_then(|bytes| crate::app::text_preview(bytes, &name));
+                let tab = this.tab_mut();
+                if let Some(text) = text
+                    && tab.current().is_some_and(|entry| entry.path == path)
+                {
+                    tab.preview = text;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes in what an archive lists, in every pane that is in it. Each
+    /// cursor stays on its entry.
+    fn take_archive(
+        &mut self,
+        root: &Path,
+        listed: Result<Vec<archive::Item>, String>,
+        stamp: Stamp,
+    ) {
+        let archives = &mut self.special.archives;
+        let Some(opened) = archives.open.get_mut(root) else {
+            return;
+        };
+        opened.reading = false;
+        opened.stale |= opened.stamp != stamp;
+        opened.listed = Some(listed.map(Rc::new).map_err(SharedString::from));
+        let archives = &self.special.archives;
+        let measured = &self.sizes;
+        let show_hidden = self.show_hidden;
+        let order = (self.sort, self.sort_descending);
+        Self::each_pane(&mut self.tabs, |tab| {
+            let Some(inner) = archive::inside(root, &tab.dir) else {
+                return;
+            };
+            let keep = tab.cursor_path();
+            let before = tab.cursor;
+            match archives.listing(root, &inner) {
+                Ok(entries) => {
+                    tab.entries = Rc::new(entries);
+                    tab.error = None;
+                }
+                Err(error) => {
+                    tab.entries = Rc::new(Vec::new());
+                    tab.error = Some(crate::app::read_error(&error).into());
+                }
+            }
+            tab.selected
+                .retain(|path| tab.entries.iter().any(|entry| &entry.path == path));
+            Self::fill_sizes(tab, None, measured);
+            tab.apply_filter(show_hidden, order);
+            if let Some(keep) = keep {
+                tab.put_cursor_on(&keep);
+            }
+            if tab.cursor != before {
+                tab.show_cursor();
+            }
+        });
+        if self.in_archive() {
+            self.refresh_preview();
+        }
     }
 
     /// Takes in a fresh reading of the Recycle Bin, in every pane that shows
@@ -406,6 +758,21 @@ impl Estiba {
         })
         .detach();
     }
+}
+
+/// What an archive lists. One that is kept in the cloud is not read: that
+/// would download it.
+fn list_archive(archive: &Path) -> Result<Vec<archive::Item>, String> {
+    let in_cloud =
+        fs::metadata(archive).is_ok_and(|meta| meta.file_attributes() & NOT_ON_THIS_DISK != 0);
+    if in_cloud {
+        return Err(
+            "This archive is in the cloud, not on this disk. Estiba does not download it to \
+             look inside: open it, or copy it, and it comes down."
+                .to_string(),
+        );
+    }
+    archive::list(archive).map_err(|error| format!("This archive could not be read: {error}"))
 }
 
 fn restore_notice(restored: &recycle::Restored) -> String {

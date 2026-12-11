@@ -347,6 +347,11 @@ impl Estiba {
     /// What the key and the button do: reads the file under the cursor and
     /// works out its checksums, or, when they are there, copies one.
     pub fn checksums(&mut self, cx: &mut Context<Self>) {
+        if self.in_archive() {
+            self.notice =
+                Some("Extract the archive to work out the checksums of this file.".into());
+            return;
+        }
         let Some(entry) = self.tab().current().filter(|entry| !entry.is_dir) else {
             return;
         };
