@@ -105,6 +105,7 @@ impl Bin {
                 // here: when it was deleted.
                 modified: Some(item.deleted),
                 hidden: false,
+                cloud: false,
             })
             .collect();
         entries.sort_by(|a, b| {
@@ -263,6 +264,7 @@ impl Estiba {
         bin.read = true;
         bin.error = None;
         let entries = Rc::new(bin.entries());
+        let measured = &self.sizes;
         let show_hidden = self.show_hidden;
         let order = (self.sort, self.sort_descending);
         Self::each_pane(&mut self.tabs, |tab| {
@@ -274,7 +276,7 @@ impl Estiba {
             tab.error = None;
             tab.selected
                 .retain(|path| entries.iter().any(|entry| &entry.path == path));
-            Self::fill_sizes(tab, None);
+            Self::fill_sizes(tab, None, measured);
             tab.apply_filter(show_hidden, order);
             if let Some(keep) = keep {
                 tab.put_cursor_on(&keep);

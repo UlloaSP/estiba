@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, ScrollEvent, StatefulInteractiveElement, Styled, StyledText,
-    canvas, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, canvas, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -47,26 +47,30 @@ impl Estiba {
             .items_start()
             .gap(px(8.))
             .child(name)
-            .when(self.can_checksum(), |title| {
-                title.child(
-                    div()
-                        .id("preview-checksums")
-                        .size(px(22.))
-                        .my(px(-1.))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(c(RAISED)))
-                        .child(icon("icons/hash.svg", 14., TEXT_2))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.checksums(cx);
-                            cx.notify();
-                        })),
-                )
-            })
+            .children(self.checksum_button(cx))
+    }
+
+    /// The button that asks for the checksums of the file under the cursor.
+    /// A folder has none, and neither has a file kept in the cloud.
+    pub fn checksum_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.can_checksum().then(|| {
+            div()
+                .id("preview-checksums")
+                .size(px(22.))
+                .my(px(-1.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|style| style.bg(c(RAISED)))
+                .child(icon("icons/hash.svg", 14., TEXT_2))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.checksums(cx);
+                    cx.notify();
+                }))
+        })
     }
 
     /// The checksums of the file under the cursor as lines of the list of

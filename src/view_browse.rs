@@ -902,6 +902,7 @@ impl Estiba {
         facts.push(("Type", files::kind(entry)));
         let in_bin = self.in_bin();
         facts.extend(self.bin_facts(&entry.path));
+        facts.extend(self.photo_facts(&entry.path));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
         if let Some(media) = media {
             let tags = &media.state.tags;
@@ -911,27 +912,33 @@ impl Estiba {
             if let Some((width, height)) = tags.frame_size {
                 facts.push((
                     "Picture",
-                    if tags.frame_rate > 0. {
-                        format!(
-                            "{width} \u{d7} {height}, {} frames a second",
-                            (tags.frame_rate * 100.).round() / 100.
-                        )
-                    } else {
-                        format!("{width} \u{d7} {height}")
-                    },
+                    with_codec(
+                        &tags.video_codec,
+                        if tags.frame_rate > 0. {
+                            format!(
+                                "{width} \u{d7} {height}, {} frames a second",
+                                (tags.frame_rate * 100.).round() / 100.
+                            )
+                        } else {
+                            format!("{width} \u{d7} {height}")
+                        },
+                    ),
                 ));
             }
             if tags.sample_rate > 0 {
                 facts.push((
                     "Sound",
-                    format!(
-                        "{} kHz, {}",
-                        tags.sample_rate as f32 / 1000.,
-                        match tags.channels {
-                            1 => "mono".to_string(),
-                            2 => "stereo".to_string(),
-                            channels => format!("{channels} channels"),
-                        }
+                    with_codec(
+                        &tags.audio_codec,
+                        format!(
+                            "{} kHz, {}",
+                            tags.sample_rate as f32 / 1000.,
+                            match tags.channels {
+                                1 => "mono".to_string(),
+                                2 => "stereo".to_string(),
+                                channels => format!("{channels} channels"),
+                            }
+                        ),
                     ),
                 ));
             }
@@ -1227,7 +1234,7 @@ impl Estiba {
                         .into_any_element()
                 } else {
                     frame
-                        .child(audio_heading(entry, media))
+                        .child(audio_heading(entry, media).children(self.checksum_button(cx)))
                         .child(self.slider(
                             Slider::Position,
                             played,
@@ -1723,7 +1730,7 @@ fn paint_wave(
 }
 
 /// The cover, if the file has one, next to what its tags call it.
-fn audio_heading(entry: &Entry, media: &Media) -> impl IntoElement {
+fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
     let tags = &media.state.tags;
     let line = |text: &str, colour: u32| clipped(text.to_string()).text_color(c(colour));
     div()
@@ -1805,6 +1812,16 @@ fn code_line(line: SharedString, spans: Option<&Vec<syntax::Span>>) -> StyledTex
         (range.clone(), HighlightStyle::color(c(colour)))
     });
     StyledText::new(line).with_highlights(colours)
+}
+
+/// A line about the picture or the sound, with the name of its codec in
+/// front when Windows gives one.
+fn with_codec(codec: &str, rest: String) -> String {
+    if codec.is_empty() {
+        rest
+    } else {
+        format!("{codec}, {rest}")
+    }
 }
 
 fn nothing_to_show(
