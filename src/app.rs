@@ -29,6 +29,7 @@ use crate::{
     scan::{self, Progress, Scan},
     session,
     settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
+    shell,
     sizes::Sizes,
     syntax,
     theme::{
@@ -773,7 +774,7 @@ pub fn started_with() -> (bool, Option<PathBuf>) {
     // A copy that is already running does not share this one's folder, so a
     // relative path is settled here.
     let asked = argument
-        .and_then(|path| std::path::absolute(path).ok())
+        .and_then(|path| std::path::absolute(shell::folder_named(&path)).ok())
         .filter(|path| path.is_dir());
     (restarted, asked)
 }
@@ -873,6 +874,11 @@ pub struct Estiba {
     pub choices: Choices,
     /// The row of the settings dialog that has the keys, while it is open.
     pub settings_dialog: Option<usize>,
+    /// Whether Estiba is in Explorer's menu and is what opens folders, as
+    /// the registry had it when the settings dialog last asked.
+    pub shell: Option<shell::State>,
+    /// While a change to that is being written.
+    pub shell_busy: bool,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -924,6 +930,8 @@ impl Estiba {
             viewer: None,
             choices: settings.choices.clone(),
             settings_dialog: None,
+            shell: None,
+            shell_busy: false,
             width: 0.,
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
@@ -4402,7 +4410,7 @@ impl Estiba {
                 "z" => self.run_action(Action::Undo, cx),
                 "q" => cx.quit(),
                 "j" => self.toggle_queue_panel(),
-                "," => self.toggle_settings(),
+                "," => self.toggle_settings(cx),
                 _ => {}
             }
             return;
