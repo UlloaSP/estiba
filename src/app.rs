@@ -22,7 +22,9 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    instance, media, mft, ops, pdf,
+    instance,
+    jump::Places,
+    media, mft, ops, pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
@@ -861,6 +863,7 @@ pub struct Estiba {
     pub sizes: Sizes,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
+    pub places: Places,
     /// What the settings dialog changes, as it is on disk.
     pub choices: Choices,
     /// The row of the settings dialog that has the keys, while it is open.
@@ -919,7 +922,7 @@ impl Estiba {
             pdf_drawing: false,
             old_pictures: Vec::new(),
             viewer: None,
-            choices: settings.choices,
+            choices: settings.choices.clone(),
             settings_dialog: None,
             shell: None,
             shell_busy: false,
@@ -972,6 +975,7 @@ impl Estiba {
             },
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
+            places: Places::load(&settings),
             sizes: Sizes::default(),
         };
         // The pane beside is read here. The one with the keys is read when
@@ -4315,6 +4319,10 @@ impl Estiba {
             self.clash_key(key, cx);
             return;
         }
+        if self.places.list.is_some() {
+            self.places_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             self.queue_key(key, modifiers.control, cx);
             return;
@@ -4360,6 +4368,8 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "d" => self.toggle_bookmark(cx),
+                "g" => self.toggle_places(),
                 "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),

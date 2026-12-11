@@ -1,7 +1,8 @@
 //! What Estiba remembers between runs, kept as JSON under the user's app data
-//! folders: the settings, and the session, which is the tabs to open again.
-//! The log of what was deleted lives next to the settings: `deleted.rs` reads
-//! and writes it.
+//! folders: the settings, with the user's bookmarks, the session, which is
+//! the tabs to open again, and the folders the user has been in. The log of
+//! what was deleted lives next to the settings: `deleted.rs` reads and writes
+//! it.
 
 use std::{
     fs,
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     files::{Layout, SortKey},
+    places::Visited,
     update::Track,
 };
 
@@ -26,6 +28,8 @@ pub struct Settings {
     pub layout: Layout,
     /// How loud previews play, from 0 to 1.
     pub volume: f64,
+    /// The folders the user keeps in the rail, in the order they were added.
+    pub bookmarks: Vec<PathBuf>,
     #[serde(flatten)]
     pub choices: Choices,
 }
@@ -80,6 +84,7 @@ impl Default for Settings {
             sort_descending: false,
             layout: Layout::default(),
             volume: 1.,
+            bookmarks: Vec::new(),
             choices: Choices::default(),
         }
     }
@@ -125,6 +130,10 @@ pub fn deleted_log_file() -> Option<PathBuf> {
     Some(folder("APPDATA")?.join("deleted.jsonl"))
 }
 
+fn visited_file() -> Option<PathBuf> {
+    Some(folder("APPDATA")?.join("visited.json"))
+}
+
 pub fn downloads_folder() -> Option<PathBuf> {
     Some(folder("LOCALAPPDATA")?.join("updates"))
 }
@@ -160,6 +169,18 @@ impl Settings {
         let mut settings = Settings::load();
         edit(&mut settings);
         settings.save();
+    }
+}
+
+impl Visited {
+    pub fn load() -> Visited {
+        visited_file().map(|path| read(&path)).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(path) = visited_file() {
+            let _ = write(&path, self);
+        }
     }
 }
 
@@ -201,6 +222,7 @@ mod tests {
             sort_descending: true,
             layout: Layout::Grid,
             volume: 0.4,
+            bookmarks: vec![PathBuf::from(r"D:\work")],
             choices: Choices {
                 start: Start::Folder,
                 start_folder: Some(PathBuf::from(r"C:\one")),
@@ -215,6 +237,7 @@ mod tests {
         assert_eq!((loaded.sort, loaded.sort_descending), (SortKey::Size, true));
         assert_eq!(loaded.layout, Layout::Grid);
         assert_eq!(loaded.volume, 0.4);
+        assert_eq!(loaded.bookmarks, [PathBuf::from(r"D:\work")]);
         assert_eq!(loaded.choices, settings.choices);
 
         // A file from a newer or broken Estiba falls back to the defaults.
