@@ -51,6 +51,7 @@ pub const CLOSE_HOVER: u32 = 0xC42B1C;
 pub const TITLE_BAR_H: f32 = 36.;
 pub const TOOLBAR_H: f32 = 44.;
 pub const STATUS_H: f32 = 28.;
+pub const VIEWER_BAR_H: f32 = 40.;
 pub const ROW_H: f32 = 26.;
 pub const COLUMN_HEAD_H: f32 = 26.;
 pub const TREE_ROW_H: f32 = 24.;

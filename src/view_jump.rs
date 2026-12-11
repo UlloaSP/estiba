@@ -1,0 +1,138 @@
+//! The list of folders to go to, drawn over the window.
+
+use gpui::{
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+};
+
+use crate::{
+    app::Estiba,
+    jump::PlaceKind,
+    places,
+    theme::*,
+    ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker},
+};
+
+const NAME_W: f32 = 240.;
+
+impl Estiba {
+    pub fn render_places(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(list) = &self.places.list else {
+            return div().into_any_element();
+        };
+        let window_width = f32::from(window.viewport_size().width);
+        let count = list.places.len();
+
+        let rows = uniform_list(
+            "places",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                let Some(list) = &this.places.list else {
+                    return Vec::new();
+                };
+                range
+                    .map(|index| {
+                        let place = &list.places[index];
+                        let on_cursor = index == list.cursor;
+                        let name = place.label.clone();
+                        let inside = place
+                            .path
+                            .parent()
+                            .map(|parent| parent.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let stays = place.kind == PlaceKind::Fixed;
+                        // What the name leaves of the row, in characters
+                        // of the smaller text.
+                        let name_width = (name.chars().count() as f32 * 7.2).min(NAME_W);
+                        let room = ((PICKER_W - 98. - name_width) / 6.4) as usize;
+                        let group = gpui::SharedString::from(format!("place-{index}"));
+                        let go = place.path.clone();
+                        list_item(
+                            div()
+                                .id(("place", index))
+                                .group(group.clone())
+                                .h(px(ROW_H))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .rounded(px(3.))
+                                .cursor_pointer()
+                                .when(on_cursor, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                                .when(!on_cursor, |row| row.hover(|style| style.bg(c(HOVER))))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.go_to_place(go.clone(), cx);
+                                    cx.notify();
+                                }))
+                                .child(icon(
+                                    place.icon,
+                                    16.,
+                                    if on_cursor { ON_BONE } else { TEXT_2 },
+                                ))
+                                .child(clipped(name).flex_none().max_w(px(NAME_W)))
+                                .child(
+                                    div().flex_1().min_w_0().flex().justify_end().child(
+                                        clipped(places::tail(&inside, room))
+                                            .text_size(px(12.))
+                                            .text_color(c(if on_cursor {
+                                                ON_BONE_2
+                                            } else {
+                                                TEXT_3
+                                            })),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .id(("forget", index))
+                                        .size(px(18.))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3.))
+                                        .when(stays, |button| button.invisible())
+                                        .when(!stays && !on_cursor, |button| {
+                                            button
+                                                .invisible()
+                                                .group_hover(group, |style| style.visible())
+                                                .hover(|style| style.bg(c(RAISED)))
+                                        })
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if !stays {
+                                                    this.forget_place(index, cx);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(icon(
+                                            "icons/x.svg",
+                                            12.,
+                                            if on_cursor { ON_BONE_2 } else { TEXT_2 },
+                                        )),
+                                ),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&list.scroll)
+        .w_full()
+        .h(px(count.min(PICKER_ROWS) as f32 * ROW_H));
+
+        picker(
+            "places",
+            window_width,
+            &list.query,
+            "Go to a folder: type part of its name",
+            (count == 0).then(|| "No folder you have been in has that in its name.".into()),
+            rows,
+            cx.listener(|this, _, _, cx| {
+                this.places.list = None;
+                cx.notify();
+            }),
+        )
+        .into_any_element()
+    }
+}

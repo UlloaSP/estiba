@@ -20,24 +20,24 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Progress and cancel for long copies and moves
 - [x] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [x] Bulk rename
-- [ ] User bookmarks and recent folders
-- [ ] Jump to any folder by typing part of its name
-- [ ] Command palette: every action by name
+- [x] User bookmarks and recent folders
+- [x] Jump to any folder by typing part of its name
+- [x] Command palette: every action by name
 - [ ] Search inside a folder and its subfolders, by name and by content
 - [ ] Flat view: every file under a folder in one list
-- [ ] Instant search by name across a whole drive (from the file table index)
+- [x] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
 - [ ] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here
 - [ ] Recycle Bin as a folder, with restore
-- [ ] Network shares, WSL and long paths
-- [ ] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
+- [x] Network shares, WSL and long paths
+- [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
-- [ ] Folder sizes measured in the background, without a scan
+- [x] Folder sizes measured in the background, without a scan
 - [ ] Compare two folders and sync one to the other
 - [ ] Git status next to files in a repository
 - [ ] Tags and colour labels
-- [ ] Editable key bindings
+- [x] Editable key bindings
 
 ## Preview
 
@@ -49,11 +49,11 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Audio with waveform and tags
 - [x] Video with scrubbing
 - [x] PDF
-- [ ] Hex view for anything else
-- [ ] Full-window viewer: zoom, rotate, next and previous, slideshow
+- [x] Hex view for anything else
+- [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [ ] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [ ] Archive contents, fonts, Markdown rendered, Office documents
-- [ ] Checksums (SHA-256, MD5) on request
+- [x] Checksums (SHA-256, MD5) on request
 
 ## Disk usage
 
@@ -99,10 +99,11 @@ And what it does not:
 
 ## The app itself
 
-- [ ] Settings: theme, text size, start folder, what `Space` and `Enter` do
+- [x] Settings: start folder, what `Space` and `Enter` do
+- [ ] Settings: theme and text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
-- [ ] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
+- [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [x] Ask for administrator rights only for the action that needs them
 - [ ] Light theme and high contrast
 - [ ] Spanish, and a way to add other languages
@@ -110,6 +111,7 @@ And what it does not:
 ## Distribution
 
 - [x] Nightly and stable releases from CI, x64 and arm64
-- [ ] Installer and winget package
+- [x] Installer
+- [ ] winget package: the manifest is written with each stable release, and has still to be sent
 - [x] Updates inside the app: found, downloaded and checked in the background, installed with one restart; stable or nightly
 - [ ] Signed binaries

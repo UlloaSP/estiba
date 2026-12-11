@@ -20,6 +20,7 @@ use crate::{
     deleted::{self, Entry},
     duplicates, files,
     held::{self, Held},
+    ops,
     scan::Scan,
     settings,
     suggest::{self, Kind, Suggestion},
@@ -149,23 +150,34 @@ impl Estiba {
         self.notice = Some("Looking at what is in use\u{2026}".into());
         cx.spawn(async move |this, cx| {
             let targets = paths.clone();
-            let found = cx
-                .background_spawn(async move { caution::inspect_all(&targets) })
+            let (found, no_bin, total) = cx
+                .background_spawn(async move {
+                    let no_bin = ops::without_bin(&targets).map(|(place, _)| place);
+                    // The question has to name how much would be gone.
+                    let total = match no_bin {
+                        Some(_) => targets.iter().map(|path| deleted::measure(path).size).sum(),
+                        None => 0,
+                    };
+                    (caution::inspect_all(&targets), no_bin, total)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.deleting = false;
                 this.take_cautions(&paths, &found);
-                if found.is_empty() {
+                if found.is_empty() && no_bin.is_none() {
                     this.delete_now(paths, false, cx);
                 } else {
+                    // Where there is no Recycle Bin, deleting is for good,
+                    // and that is asked about like any other.
                     this.notice = None;
                     this.confirm = Some(Confirm {
                         paths,
-                        total: 0,
-                        permanently: false,
+                        total,
+                        permanently: no_bin.is_some(),
                         cautions: found,
                         checked: Checked::Done,
                         on_delete_button: false,
+                        no_bin,
                     });
                 }
                 cx.notify();

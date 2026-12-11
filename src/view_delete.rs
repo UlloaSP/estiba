@@ -57,7 +57,7 @@ impl Estiba {
                         .gap(px(6.))
                         .text_color(c(TEXT_2))
                         .child("Press")
-                        .child(keycap("M"))
+                        .children(self.first_key("browse.mark").map(keycap))
                         .child("on any file or folder to add it here."),
                 )
                 .child(
@@ -67,7 +67,7 @@ impl Estiba {
                         .gap(px(6.))
                         .text_color(c(TEXT_2))
                         .child("Press")
-                        .child(keycap("Tab"))
+                        .children(self.first_key("list.next-page").map(keycap))
                         .child("to see what a scan suggests clearing."),
                 )
                 .into_any_element();
@@ -496,10 +496,14 @@ impl Estiba {
         let (title, explanation, proceed, kind) = if confirm.permanently {
             (
                 format!("Delete {items} permanently?"),
-                if bin.holds(&confirm.paths) {
-                    "These files leave the Recycle Bin and cannot be restored."
-                } else {
-                    "These files skip the Recycle Bin and cannot be restored."
+                match &confirm.no_bin {
+                    Some(place) => {
+                        format!("{place} has no Recycle Bin. These files cannot be restored.")
+                    }
+                    None if bin.holds(&confirm.paths) => {
+                        "These files leave the Recycle Bin and cannot be restored.".to_string()
+                    }
+                    None => "These files skip the Recycle Bin and cannot be restored.".to_string(),
                 },
                 if confirm.total > 0 {
                     format!("Delete {} permanently", format_size(confirm.total))
@@ -512,9 +516,10 @@ impl Estiba {
             (
                 format!("Move {items} to the Recycle Bin?"),
                 if count == 1 {
-                    "It carries a warning. You can restore it from the Recycle Bin."
+                    "It carries a warning. You can restore it from the Recycle Bin.".to_string()
                 } else {
                     "Some of them carry a warning. You can restore them from the Recycle Bin."
+                        .to_string()
                 },
                 "Move to Recycle Bin".to_string(),
                 ButtonKind::Primary,

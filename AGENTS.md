@@ -48,7 +48,7 @@ Take what follows as good defaults, not hard rules. What the maintainer asks for
 The most common defect here is a change that works in the view you tested and is missing in the others. Before you call a change done, walk this list and say which entries applied:
 
 - **Views.** Browse, Disk usage and Deletion list. A mark made in one shows in the other two. Sizes from a scan show in Browse.
-- **Keyboard and mouse.** A new action needs a key in `Estiba::on_key`, something to click, a hint in the status bar, and a row in the README's key table.
+- **Keyboard and mouse.** A new action needs a key in `Estiba::on_key`, a row in the table of `src/commands.rs`, something to click, a hint in the status bar, and a row in the README's key table.
 - **Window sizes.** The window goes down to 960×600. Below 1200 wide, the rail shrinks to icons and the toolbar and legend shorten. Look at a small window and at a large one.
 - **After a deletion.** The tree, the treemap, the totals and the lists update without a new scan. Anything new that is computed from a scan has to do the same.
 - **Awkward content.** Long names, deep paths, empty folders, folders Windows will not open, and a real drive. A demo folder hides what a drive with 400,000 files shows.
@@ -64,11 +64,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs`.
+- If you changed `.github/scripts`, also run `node --test .github/scripts/release-meta.test.cjs .github/scripts/winget-manifest.test.cjs`.
 - The toolchain is pinned in `rust-toolchain.toml`. GPUI 0.3 does not build with an older one.
 - Tests cover what needs no window: the scan, the treemap layout, formatting, and the release scripts. Add a test when the logic can break without anyone seeing it. Do not add one to prove a single fix.
 - The interface has no automated tests. Run `cargo run -- <folder>` and look at the result. Walk the flow as a user would, check the layout at both window sizes, and fix what looks rough before you hand back.
 - Take screenshots with a demo folder, not with the maintainer's drives. The names of their files are private.
+- The last two rows of the settings dialog write to the registry of the machine you are on. Do not press their buttons on the maintainer's. `src/shell.rs` has a registry in memory for its tests, and the round trip in a real one runs only on GitHub's machines.
 
 ## Branches and pull requests
 
@@ -94,22 +95,26 @@ Most changes need no new documentation. The code can be read.
 
 - `src/main.rs`: startup and the window.
 - `src/app.rs`: the state and everything that changes it. Navigation, tabs, marks, deletion, the life of a scan, and the keys.
-- `src/view_shell.rs`, `src/view_browse.rs`, `src/view_disk.rs`, `src/view_delete.rs`, `src/view_cleanup.rs`, `src/view_queue.rs`: drawing. The shell is the title bar, toolbar, rail, status bar and dialogs. The queue is the copies and moves: their line in the status bar, their list, and the question on a name that is taken.
-- `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter.
+- `src/view_shell.rs`, `src/view_browse.rs`, `src/view_disk.rs`, `src/view_delete.rs`, `src/view_cleanup.rs`, `src/view_queue.rs`, `src/view_viewer.rs`, `src/view_settings.rs`: drawing. The shell is the title bar, toolbar, rail, status bar and dialogs. The queue is the copies and moves: their line in the status bar, their list, and the question on a name that is taken.
+- `src/disk.rs`: the state of disk usage beyond the tree: which list has the keys, the zoom and the filter. `src/viewer.rs`: the picture that fills the window: its zoom, its turns and the slideshow.
 - `src/cleanup.rs`: the state of clearing out beyond the marks: the look for warnings before something is deleted, the pages of the deletion list, the suggestions with their cursor, the search for duplicates and its groups, the look at what Windows holds, and the log of deletions as the page shows it. `src/caution.rs`: what makes a warning, without GPUI: the places that belong to Windows, and the files a program has open. `src/suggest.rs`: what a scan suggests clearing and why, also without GPUI. `src/duplicates.rs`: which files of a scan have the same content, the same. `src/held.rs`: what Windows itself keeps on a drive and how it is given back, the same. `src/deleted.rs`: the log of what was deleted, read and written, the same.
 - `src/scan.rs`: the parallel scan and its tree. `src/listing.rs`: one folder read with sizes on disk and file numbers. `src/mft.rs`: an NTFS drive measured from its file table, the copy of Estiba that reads the table with administrator rights, and the pipe between the two. `src/treemap.rs`: the treemap layout. `src/query.rs`: the text a scan is filtered by. `src/export.rs`: a scan as a CSV table, written and read. `src/picture.rs`: the treemap drawn to a PNG. None of them knows about GPUI.
-- `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/pdf.rs`: the pages of a PDF as pictures, also from Windows. `src/thumb.rs`: the thumbnail Windows keeps for a file. `src/clip.rs`: the files on the Windows clipboard. `src/watch.rs`: hearing from Windows when a folder changes. `src/syntax.rs`: what to colour in a line of code. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
-- `src/settings.rs`: what is kept between runs. `src/session.rs`: the open tabs as they are kept, and when they are written. `src/instance.rs`: finding the Estiba that is already running and handing it a folder, without GPUI.
+- `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/pdf.rs`: the pages of a PDF as pictures, also from Windows. `src/photo.rs`: a picture file as pixels, upright and turned as asked. `src/thumb.rs`: the thumbnail Windows keeps for a file. `src/clip.rs`: the files on the Windows clipboard. `src/watch.rs`: hearing from Windows when a folder changes. `src/syntax.rs`: what to colour in a line of code. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
+- `src/settings.rs`: what is kept between runs. `src/settings_dialog.rs`: the rows of the settings dialog and what choosing in one does. A new setting is a field of `Choices` in the first and a `Row` in the second. `src/session.rs`: the open tabs as they are kept, and when they are written. `src/sizes.rs`: the sizes of the folders in a list where no scan covers them, measured in the background and kept. `src/far.rs`: places on another machine, asked in the background before they are opened and for the space on their drives. `src/instance.rs`: finding the Estiba that is already running and handing it a folder, without GPUI. `src/shell.rs`: the registry values that put Estiba in Explorer's menu and make it what opens folders, written and taken back, the same.
+- `src/places.rs`: the folders the user has been in, how often and when, without GPUI. `src/jump.rs`: the user's own bookmarks, the count of where they stop, and the list of folders to go to. `src/view_jump.rs` draws that list. `src/find.rs`: finding a file by name in a scan, and the list of what was found. `src/view_find.rs` draws that list.
+- `src/commands.rs`: the table of commands: the name of each, its keys and where it applies. The key handler looks a key up in it, and the list of commands shows it. `src/keys.rs`: the keys the user gave a command in place of its own, without GPUI. `src/palette.rs`: that list, its keys, and how it gives a command another key. `src/view_palette.rs` draws it.
+- `src/preview.rs`: what the preview works out in the background for the file under the cursor: which of its bytes are read and on show, and its checksums when they are asked for. `src/view_preview.rs` draws it. `src/hex.rs`: a file read a piece at a time, and its bytes written as lines of offset, hex and text, without GPUI. `src/checksum.rs`: the SHA-256 and the MD5 of a file in one read, the same.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
 - `assets/`: fonts, icons and the logo, embedded in the exe by `src/assets.rs`. `build.rs` sets the exe's icon and makes the Media Foundation DLLs load on first use.
-- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called.
+- `.github/workflows/`: CI and releases. `.github/scripts/release-meta.cjs` decides what a release run builds and what it is called. `.github/scripts/winget-manifest.cjs` writes the winget manifest of a release.
+- `installer/`: the installer. `estiba.iss` is the Inno Setup script, `build.ps1` builds it from an exe, and `check.ps1` installs and uninstalls the result. `check.ps1` is for a CI runner: on the maintainer's machine it would uninstall the Estiba they use.
 
 ## Taste
 
 - State and behaviour live in `src/app.rs`. Views read the state and draw it.
-- Keys go through the one handler, `Estiba::on_key`. Do not add a second way to bind them.
+- Keys go through the one handler, `Estiba::on_key`. Do not add a second way to bind them. A key that is not a dialog's or a field's has a row in `src/commands.rs`: the list of commands shows that table and nothing else, and only a key in it can be changed by the user. A text that names a key asks `Estiba::key_now` or `Estiba::first_key` for it, since the user may have changed it.
 - Colours and sizes are constants in `src/theme.rs`. A view does not invent its own.
 - A row in a `uniform_list` goes through `ui::list_item`. Without it, the row shrinks to its content.
 - Text that can grow gets a width and an ellipsis. A path keeps its end, since the end is what tells two paths apart.

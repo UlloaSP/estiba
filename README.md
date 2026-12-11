@@ -24,11 +24,11 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 ## What you get
 
 - **Three columns, like ranger.** The folder you came from, the folder you are in, and a preview of whatever is under the cursor. Arrows or `h j k l` move. The mouse works everywhere too. When another program adds, changes or removes a file, the folder shows it by itself.
-- **Previews.** Images and text show next to the list, and code comes in colour. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type.
+- **Previews.** Images and text show next to the list, and code comes in colour. `F` gives a picture the whole window: zoom with the wheel or `+` and `-`, drag it around, turn it, go through the folder's pictures with the arrows, or let a slideshow do it. `M` and `Delete` work there too, so you can clear out a folder of photos without leaving it. A PDF shows its pages, one at a time. Music and video play there: a waveform or the picture, a track to drag along, and the volume. A folder shows what is inside it and how its size splits by file type. Anything else shows its bytes: the offset, the bytes in hex and the same bytes as text, read a little at a time, so a file of many gigabytes opens as fast as a small one. The wheel or `,` and `.` go through them. `#`, or the button beside the name, works out the SHA-256 and the MD5 of the file under the cursor, with a meter while a large one is read. Press it again, or click one, to copy it. A file that OneDrive or another provider keeps in the cloud has a small cloud next to its name, and Estiba never downloads it on its own: it gets no preview, and neither a scan nor the search for duplicates reads it. It comes down when you open or copy it.
 - **Disk usage.** Scan a drive or a folder. You get a treemap coloured by file type, a tree sorted by size, the space each extension takes, and every file by size. One scan can cover every drive at once. The tree and the map fill in while the scan runs, so you can start looking around before it is done. A fast scan of an NTFS drive reads its file table instead of opening every folder. Windows asks for administrator rights for that, and only then. Once it is done it keeps up with the disk: what other programs write, grow or delete shows in a second or two, with no new scan. Sizes come with the space taken on disk, and a file with several hard links is counted once. Zoom the map into a folder, or narrow the whole scan to a file type, a name, a size or an age: `type:video >1gb older:2y`. Export the scan to CSV and open it again later, or save the map as a picture. Scan again, or pick a scan you saved, and `C` shows what grew and what shrank since.
 - **Details and thumbnails.** `V` turns the folder into a list with the date, the type and the size in columns, then into thumbnails of its photos and videos, then back. Estiba remembers which you chose.
 - **Two panes when you want them.** `F3` puts a second folder beside the first, with the preview still there. `Tab` goes from one to the other, and `Ctrl+Shift+C` or `Ctrl+Shift+X` sends what you picked straight across.
-- **Pick several at once.** `Space` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
+- **Pick several at once.** `Space` or `Insert` picks what is under the cursor. `Shift` with the arrows or with a click picks everything from where you started to where you are, and `Ctrl` with a click adds one or takes it out. Drag across the list and a box picks what it touches. `Ctrl+A` picks everything and `Ctrl+I` swaps what is picked for what is not.
 - **Copy, move, rename.** `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `F2`, and a menu on the right button. What you copy or cut here pastes in Explorer and in other programs, and what you copy or cut there pastes here. When a name is taken, Estiba asks before it copies anything: keep both and the new one gets a number, skip it, or replace what is there, which goes to the Recycle Bin. A long copy shows its progress in the status bar, where you can pause it or stop it. Start another one meanwhile and it waits its turn; `Ctrl+J` lists them all. `Ctrl+Z` undoes the last step.
 - **Rename many at once.** Select several and press `F2`. Write the new name once, with `#` where a number goes and `*` where the old name stays, or say what text to find and what to put in its place. Every new name shows before any is given, and one that is taken or not allowed stops the whole rename. `Ctrl+Z` gives all the old names back.
 - **A deletion list.** Press `M` on anything, in any view. The list adds up how much space you get back before you delete a thing.
@@ -36,20 +36,30 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Duplicates.** The next page finds the files of a scan that have the same content. It compares sizes first, which the scan already knows, and reads only the files that share one. Each group says how much its extra copies take, and the groups that give back most come first. `M` adds a copy to the list and `A` adds all but one. One copy of a group always stays. Files under 64 KB are left out, and two names of one file (a hard link) are not two copies.
 - **What Windows is holding.** Another page shows the hibernation file, the page file, the updates Windows downloaded, an earlier Windows and the restore points, with the size of each and how Windows gives the space back. Estiba does not delete these. It opens the setting that does, or copies the command. Windows shows the size of restore points only to an administrator.
 - **A log of what you deleted.** The last page of the deletion list keeps every deletion between runs: when, what, how much it took, and whether it went to the Recycle Bin or for good. Undo a deletion and it leaves the log. The log is a file next to your settings, `%APPDATA%\Estiba\deleted.jsonl`.
-- **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount.
+- **Settings.** `Ctrl+,` or the cog at the top right. Start with the tabs of last time or with one folder of your choice. Let `Enter` give a picture the whole window instead of handing it to another program. Let `Space` look at a file instead of selecting it: a picture fills the window, and music and video play or pause.
+- **In place of Explorer, if you want.** The settings can put **Open in Estiba** in the menu of a folder in Explorer (Windows 11 keeps it under "Show more options"), and can make Estiba what opens folders: `Win+E`, and a folder opened from another program, then come here. Both are your own settings in Windows, so nobody is asked for administrator rights, and both are taken back from the same place, with what was set before put back. Give folders back before you move or delete `estiba.exe`, or folders stop opening. A program that asks for Explorer by name, as a browser does for "Show in folder", still gets Explorer.
+- **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount. A network share or a WSL folder has no Recycle Bin, and Windows would delete there for good without a word: Estiba says so and asks, as for any deletion that cannot be undone.
+- **Network shares, WSL and long paths.** Type `\\server\share` or `\\wsl.localhost\Ubuntu` in the path field and browse, scan, copy and delete there. A place on another machine is asked in the background before it opens, and so are the network drives in the rail, so one that does not answer never holds the window. Paths longer than 260 characters work.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
-- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folder sizes also show while you browse, once a scan has measured them.
+- **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folders show their size while you browse, with no scan: Estiba measures the ones on show in the background, keeps what it found for the next visit, and measures a folder again when something inside it changes. After a scan the sizes come from the scan.
+- **Your bookmarks, and where you have been.** `Ctrl+D`, or the star beside the path, keeps the open folder in the rail, and takes it out again. Under the bookmarks the rail shows the folders you stopped in last, and `Ctrl+G` lists them with the bookmarks: pick one and you are there. A folder you only pass through on the way to another does not count. The bookmarks are kept with your settings, and the folders you have been in next to them, in `%APPDATA%\Estiba\visited.json`.
+- **Find any file by name.** `Ctrl+P`, or the magnifier beside the arrows, looks through everything a scan measured as you type: part of a name finds it wherever it is on the drive, with the folder it is in and its size. The words of a filter work too, so `.mp4 >1gb` lists the large videos. `Enter` shows it in its folder. It looks in what is scanned, so scan the drive first: a fast scan reads it in seconds, and from then on the list follows what changes on it.
+- **Go to a folder by typing part of its name.** In that list, type a few letters and it narrows to the folders you have been in and the bookmarks whose name has them, like zoxide: the ones you go to most and went to last come first, so `Enter` is usually enough. A second word narrows by what the folder is in: `work notes` finds the `notes` under `work`.
+- **Every command by name.** `Ctrl+Shift+P`, `?`, or **Commands** at the end of the status bar, lists what Estiba can do where you are, each with its keys. Type part of a name or a key, and `Enter` runs it.
+- **Your own keys.** In that list, `F2` on a command, or a click on its keys, asks for a key and gives it to the command. Press a key the command already has and that one is taken away. `Delete`, or the arrow a changed command shows, gives it back the keys it started with. A key that another command uses in the same place is refused, with the name of that command. The status bar, the menu and the list name the keys as you left them, and they are kept with your settings.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
-Download a build from [Releases](https://github.com/UlloaSP/estiba/releases) and run it. There is nothing to install: the `.exe` is the whole app, and the `.zip` holds the same exe with this readme and the licence. Each release has a build for x64 and one for ARM64.
+Download the installer from [Releases](https://github.com/UlloaSP/estiba/releases), the file that ends in `-setup.exe`, and run it. It installs for you alone, so it asks for no administrator rights. It puts Estiba in the Start menu, and Windows Settings can remove it again. The builds are not signed yet, so Windows may say it does not know who made them.
+
+If you would rather install nothing, take the plain `.exe` from the same release: it is the whole app. The `.zip` holds that exe with this readme and the licence. Each release has all three for x64 and for ARM64.
 
 After that, Estiba keeps itself up to date. It looks for a newer release when it starts and every two hours, downloads it in the background, and checks it against the release's checksums. Then **Restart to update** shows in the title bar. One click swaps the exe and brings back your tabs and your deletion list. Until you click, nothing changes.
 
-Click the Estiba mark at the top left, or press `Ctrl+,`, to see which version is running, to check now, or to switch channel. A nightly follows the nightlies unless you say otherwise.
+Click the Estiba mark at the top left, or press `F1`, to see which version is running, to check now, or to switch channel. A nightly follows the nightlies unless you say otherwise.
 
 | Channel | What it is                                                                                  |
 | ------- | ------------------------------------------------------------------------------------------- |
@@ -70,15 +80,17 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 
 ## Keys
 
+These are the keys Estiba starts with. To change one, open the list of commands with `Ctrl+Shift+P`, go to the command and press `F2`, then the key it should have. Press a key it already has and that one is taken away.
+
 | Keys                         | What they do                         |
 | ---------------------------- | ------------------------------------ |
-| `↓` `↑` or `j` `k`           | Move the cursor                      |
-| `→` `l` `Enter`              | Open the folder or file              |
+| `↓` `↑` or `j` `k`, `PageDown` `PageUp` | Move the cursor, by a row or by a page |
+| `→` `l` `Enter`              | Open the folder or file. The settings can make `Enter` give a picture the whole window |
 | `←` `h` `Backspace`          | Go to the parent folder              |
 | `←` `→` `h` `l` in thumbnails | Move across; `Enter` and `Backspace` change folder |
-| `Home` `End` or `g` `G`      | First, last                          |
-| `Space`                      | Select                               |
-| `Shift` with a key that moves | Select from where you started to the cursor |
+| `Home` `End` or `g` `Shift+G` | First, last                         |
+| `Space` `Insert`             | Select. The settings can make `Space` look at the file instead |
+| `Shift+↓` `Shift+↑` `Shift+PageDown` `Shift+PageUp` `Shift+Home` `Shift+End` | Select from where you started to the cursor. In thumbnails, `Shift` with `←` `→` too |
 | `Ctrl+A` `Ctrl+I`            | Select all, invert the selection     |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
 | `F2`                         | Rename; with several selected, rename them all |
@@ -90,13 +102,19 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Tab`                        | Go to the other pane                 |
 | `Ctrl+Shift+C` `Ctrl+Shift+X` | Copy, move to the other pane        |
 | `S` `Shift+S`                | Next sort order, reverse it          |
-| `Shift+F10`                  | Menu for the item under the cursor   |
+| `Shift+F10` `Menu`           | Menu for the item under the cursor   |
 | `P`                          | Play or pause the music or video     |
-| `,` `.`                      | Back, forward: 10 seconds or one page |
-| `-` `+`                      | Volume                               |
+| `F`                          | Give the picture the whole window; `F` or `Esc` to go back |
+| `←` `→`, `Home` `End` in a picture | Previous, next, first, last. The arrows move a picture that is larger than the window, and `PageUp` `PageDown` still change picture |
+| `+` `=` `-` `0` `1` in a picture | Zoom in, in, out, fit the window, real size |
+| `R` `Shift+R` in a picture   | Turn right, left. The file is not changed |
+| `P` in a picture             | Start or stop the slideshow          |
+| `,` `.`                      | Back, forward: 10 seconds, one page, or one screen of bytes |
+| `-` `+` `=`                  | Volume down, up, up                  |
 | `M`                          | Mark or unmark for deletion          |
 | `Delete`                     | Move to the Recycle Bin              |
 | `Shift+Delete`               | Delete permanently, after confirming |
+| `#`                          | Checksums of the file; again to copy SHA-256, then MD5 |
 | `/`                          | Filter the folder, or the scan       |
 | `Tab` `Shift+Tab`            | Next list or page, previous          |
 | `Z` `Shift+Z`                | Zoom the map into the folder, out    |
@@ -104,16 +122,24 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Ctrl+S` `Ctrl+Shift+S`      | Export the scan, save the map        |
 | `C` `Shift+C`                | Compare with the scan before, or with a saved one |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
-| `Ctrl+L`                     | Type a path                          |
+| `Ctrl+L` `Alt+D`             | Type a path                          |
+| `Ctrl+D`                     | Bookmark the open folder, or take it out of the bookmarks |
+| `Ctrl+G`                     | Go to a folder: type part of its name, `Enter` goes there, `Delete` forgets it |
+| `Ctrl+P`                     | Find a file in the scan by part of its name, `Enter` shows it in its folder |
+| `Ctrl+Shift+P` `?`           | List every command: type part of its name or its key, `Enter` runs it |
+| `F2` `Delete` in that list   | Give the command a key or take one away; give it back the keys it started with |
 | `Ctrl+H`                     | Show or hide hidden files            |
-| `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
-| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
-| `Alt+←` `Alt+→`              | Back, forward                        |
+| `Ctrl+1` `Ctrl+2` `Ctrl+3`, or `Alt+1` `Alt+2` `Alt+3` | Browse, disk usage, deletion list |
+| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` `Ctrl+Shift+Tab` | New tab, close tab, next tab, previous tab |
+| `Alt+←` `Alt+→` `Alt+↑`      | Back, forward, up to the parent folder |
 | `F5`                         | Refresh, rescan in disk usage, or look for duplicates again |
+| `Ctrl+R`                     | Read the folder and the drives again, from any view |
 | `Enter`, a letter, `Ctrl+A`  | Scan the open folder, that drive, every drive |
 | `Shift` and a letter         | Fast scan of that drive, as administrator |
 | `Esc`                        | Back out, or stop a running scan or search |
-| `Ctrl+,`                     | Version and updates                  |
+| `Ctrl+,`                     | Settings                             |
+| `F1`                         | Version and updates                  |
+| `Ctrl+Q`                     | Quit                                 |
 
 ## "Why another file explorer?"
 
