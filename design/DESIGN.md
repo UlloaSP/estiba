@@ -228,7 +228,8 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 - **PDF**: the page, whole, on a `chrome` letterbox. Under it, when there is more than one page, the previous and next buttons (28px, `arrow-left` and `arrow-right`, dimmed at either end) and "Page 3 of 12" in `text-2`. The page on show stays until the next one is drawn. Name, then type, pages, paper size in millimetres, size, modified. A PDF Windows cannot open, or one that asks for a password, gets the "nothing to show" preview with a sentence that says so.
 - **Text and code**: a line under the name with the language, the size and the date on the left and "First 400 lines" or "214 lines" on the right. Then a code block in Mono 12/18.6px on `chrome`, 38px line-number gutter in `#4D5855`, no wrapping. Syntax colours: keyword `#C6A4F2`, type `#7ACBB7`, string `#DDB77C`, comment `#68746F`, number `#E9A86B`, function `#8DB6F2`, macro `#E796BC`.
 - **Folder**: name, big size, Contains / In total / Modified, the category split bar (10px, 1px gaps) with a legend of the top five, then "Largest inside" (six rows with meters).
-- **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, "No preview for .vhdx files.", type, size, modified, then actions that fit the type (Mount, Show as hex; Open as folder, Extract; Run; Install).
+- **Bytes**, for a file with no other preview: the line under the name has the type, the size and the date on the left and the exact number of bytes on the right. Then a block in Mono 12/18px on `chrome`, 8px padding above and below and 10px at the sides, no wrapping. A line is the offset in hex in `#4D5855` (eight digits, more from 4 GB up), two spaces, the bytes in hex in `text` with a byte that is zero in `text-3`, two spaces, and the same bytes as characters in `text-2`, with a full stop for one that cannot be printed. A line holds 16 bytes, with a wider gap after the eighth, or 8 or 4 when the column is too narrow. Only the lines that fit are drawn, and only the part of the file they show is read. The wheel moves by lines, and `,` and `.` by a screen. A line that is not read yet shows its offset alone.
+- **Nothing to show**: vertically centred, 56px bordered glyph with the category icon, the name, one sentence that says why ("This file is empty.", "Windows keeps this file closed to your account."), type, size, modified, then Open and Show in Explorer.
 - **A file in the cloud** (one that Windows says is offline, or fetched when it is opened or read) gets the "nothing to show" preview with "In the cloud, not on this disk. Opening it downloads it.", whatever its type, and F does not fill the window with it. Its browse row has the `cloud` icon at 12px after the name, in the colour of the size, and its thumbnail tile has it in `text-2` on an 18px `hold` square in the top right corner. The tile may still show a picture: Windows asks the provider for that one.
 - **No access**: lock glyph, the name, and a sentence explaining that Windows keeps the folder closed, plus the size from the scan.
 
@@ -254,7 +255,7 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Ctrl+Shift+C, Ctrl+Shift+X | Copy, move to the other pane | — | — |
 | P | Play or pause the audio or video under the cursor | — | — |
 | F | Give the picture under the cursor the whole window | — | — |
-| , and . | Back and forward 10 s, or one page of a PDF | — | — |
+| , and . | Back and forward 10 s, one page of a PDF, or one screen of bytes | — | — |
 | - and + | Volume | — | — |
 | S, Shift+S | Next sort order, reverse it | — | — |
 | Shift+F10, Menu | Menu for the cursor item | — | — |

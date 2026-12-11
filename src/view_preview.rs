@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    ScrollWheelEvent, Styled, StyledText, canvas, div, px,
+    ScrollEvent, Styled, StyledText, canvas, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -28,7 +28,7 @@ impl Estiba {
         let per_line = hex.per_line();
         let digits = hex.digits();
         let room = hex.room.clone();
-        let fit = (room.get().height / HEX_LINE_H).ceil() as u64;
+        let fit = hex.lines_shown();
         let lines = (0..fit)
             .map(|line| hex.top + line * per_line as u64)
             .take_while(|&offset| offset < hex.size)
@@ -45,10 +45,8 @@ impl Estiba {
                     // Not read yet: the offset holds the line's place.
                     None => {
                         let text = format!("{offset:0digits$X}");
-                        StyledText::new(text).with_highlights([(
-                            0..digits,
-                            HighlightStyle::color(c(GUTTER_TEXT)),
-                        )])
+                        StyledText::new(text)
+                            .with_highlights([(0..digits, HighlightStyle::color(c(GUTTER_TEXT)))])
                     }
                 };
                 div()
@@ -76,11 +74,14 @@ impl Estiba {
                         ))
                         .flex_1(),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(files::plural(hex.size, "byte", "bytes")),
-                    ),
+                    // Under a kilobyte the size on the left is already exact.
+                    .when(hex.size >= 1024, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .child(files::plural(hex.size, "byte", "bytes")),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -94,7 +95,7 @@ impl Estiba {
                     .font_family(MONO_FONT)
                     .text_size(px(12.))
                     .line_height(px(HEX_LINE_H))
-                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.hex_wheel(event.delta);
                         cx.notify();
                     }))

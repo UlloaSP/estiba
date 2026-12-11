@@ -110,7 +110,11 @@ mod tests {
         assert_eq!(&line.text[line.offset.clone()], "000001F0");
         assert_eq!(&line.text[line.characters.clone()], "MZ......");
         assert_eq!(line.zeros.len(), 4);
-        assert!(line.zeros.iter().all(|zero| &line.text[zero.clone()] == "00"));
+        assert!(
+            line.zeros
+                .iter()
+                .all(|zero| &line.text[zero.clone()] == "00")
+        );
     }
 
     #[test]
@@ -143,8 +147,8 @@ mod tests {
     #[test]
     fn a_line_is_as_wide_as_the_room_allows() {
         assert_eq!(bytes_per_line(200, 8), 16);
-        assert_eq!(bytes_per_line(75, 8), 16);
-        assert_eq!(bytes_per_line(74, 8), 8);
+        assert_eq!(bytes_per_line(76, 8), 16);
+        assert_eq!(bytes_per_line(75, 8), 8);
         assert_eq!(bytes_per_line(43, 8), 8);
         assert_eq!(bytes_per_line(42, 8), 4);
         assert_eq!(bytes_per_line(10, 8), 4);

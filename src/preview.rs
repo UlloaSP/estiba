@@ -84,7 +84,7 @@ impl Hex {
     }
 
     /// How many whole lines fit.
-    fn lines_shown(&self) -> u64 {
+    pub fn lines_shown(&self) -> u64 {
         ((self.room.get().height / HEX_LINE_H) as u64).max(1)
     }
 
@@ -148,7 +148,7 @@ impl Estiba {
         if hex.failed.is_some() {
             return;
         }
-        let shown = (hex.lines_shown() + 1) * hex.per_line() as u64;
+        let shown = hex.lines_shown() * hex.per_line() as u64;
         let first = hex.top / hex::PIECE;
         let last = (hex.top + shown).min(hex.size.saturating_sub(1)) / hex::PIECE;
         if hex.pieces.len() > PIECES_KEPT {
@@ -183,8 +183,10 @@ impl Estiba {
                                     "Windows keeps this file closed to your account."
                                 }
                                 std::io::ErrorKind::NotFound => "This file no longer exists.",
-                                _ => "This file could not be read. Another program may have it \
-                                      open.",
+                                _ => {
+                                    "This file could not be read. Another program may have it \
+                                      open."
+                                }
                             });
                         }
                     }
