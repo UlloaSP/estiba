@@ -837,6 +837,19 @@ impl Estiba {
                 ),
                 ("M", "Mark for deletion"),
             ],
+            Mode::Browse if self.typing_search() => &[
+                ("Enter", "Search"),
+                ("Tab", "Names or contents"),
+                ("Esc", "Cancel"),
+            ],
+            Mode::Browse if tab.sweep.is_some() && self.jobs.is_empty() => &[
+                ("Ctrl+Enter", "Show in its folder"),
+                ("Esc", "Back to the folder"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+                ("F5", "Look again"),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", "Stop"),
                 ("Ctrl+J", "Copies"),
@@ -949,6 +962,7 @@ impl Estiba {
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),
+                ("Ctrl+F", "Search"),
                 ("#", "Checksums"),
                 ("Ctrl+G", "Go to"),
                 ("Ctrl+P", "Find"),

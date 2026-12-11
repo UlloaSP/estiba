@@ -32,10 +32,12 @@ use crate::{
     palette::Palette,
     pdf,
     scan::{self, Progress, Scan},
+    search::What,
     session,
     settings::{self, Choices, OnEnter, OnSpace, Session, Settings},
     shell,
     sizes::Sizes,
+    sweep::Sweep,
     syntax,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
@@ -198,6 +200,9 @@ pub struct Tab {
     pub other: Option<Box<Tab>>,
     /// Whether `other` is the pane on the left.
     pub other_on_left: bool,
+    /// A look through the folder and all below it, when what it found is
+    /// what `entries` holds.
+    pub sweep: Option<Sweep>,
 }
 
 impl Tab {
@@ -225,6 +230,7 @@ impl Tab {
             places: HashMap::new(),
             other: None,
             other_on_left: false,
+            sweep: None,
         }
     }
 
@@ -300,7 +306,7 @@ impl Tab {
 
     /// Rebuilds `view`: what passes the filter, in the chosen order. `sizes`
     /// has to be filled first, since it is one of the orders.
-    fn apply_filter(&mut self, show_hidden: bool, (key, descending): (SortKey, bool)) {
+    pub(crate) fn apply_filter(&mut self, show_hidden: bool, (key, descending): (SortKey, bool)) {
         let needle = self.filter.to_lowercase();
         self.view = self
             .entries
@@ -310,7 +316,9 @@ impl Tab {
             .filter(|(_, entry)| needle.is_empty() || entry.name.to_lowercase().contains(&needle))
             .map(|(index, _)| index)
             .collect();
-        if (key, descending) != (SortKey::Name, false) {
+        // A folder is read in the order of its names. What a look finds
+        // comes in no order at all.
+        if (key, descending) != (SortKey::Name, false) || self.sweep.is_some() {
             let (entries, sizes) = (&self.entries, &self.sizes);
             let row = |index: usize| (&entries[index], sizes.get(index).copied().flatten());
             self.view
@@ -363,7 +371,7 @@ impl Tab {
             .collect()
     }
 
-    fn put_cursor_on(&mut self, path: &Path) {
+    pub(crate) fn put_cursor_on(&mut self, path: &Path) {
         if let Some(position) = self
             .view
             .iter()
@@ -398,6 +406,8 @@ pub enum InputKind {
     Rename,
     /// One of the two fields that rename several at once.
     Bulk,
+    /// What to look for below the open folder.
+    Search,
 }
 
 pub struct Input {
@@ -420,7 +430,7 @@ impl Input {
     }
 
     /// With everything before `caret` selected, so that typing replaces it.
-    fn selected(kind: InputKind, text: String, caret: usize) -> Self {
+    pub(crate) fn selected(kind: InputKind, text: String, caret: usize) -> Self {
         Input {
             kind,
             caret,
@@ -883,6 +893,8 @@ pub struct Estiba {
     pub viewer: Option<Viewer>,
     pub places: Places,
     pub find: Option<FindList>,
+    /// Whether a look below a folder is for text in the files, not names.
+    pub search_contents: bool,
     pub palette: Option<Palette>,
     /// The keys the user gave a command in place of its own.
     pub keys: Keys,
@@ -1000,6 +1012,7 @@ impl Estiba {
             session: session::Kept::default(),
             places: Places::load(&settings),
             find: None,
+            search_contents: false,
             palette: None,
             keys: Keys::from_kept(&settings.keys),
             sizes: Sizes::default(),
@@ -1115,14 +1128,17 @@ impl Estiba {
             .or_else(|| tab.current().map(|entry| entry.path.clone()))
             .or_else(|| tab.places.get(&tab.dir).cloned());
 
-        match files::read_dir(&tab.dir) {
-            Ok(entries) => {
-                tab.entries = Rc::new(entries);
-                tab.error = None;
-            }
-            Err(error) => {
-                tab.entries = Rc::new(Vec::new());
-                tab.error = Some(read_error(&error).into());
+        // What a look found stays as it is: only looking again changes it.
+        if tab.sweep.is_none() {
+            match files::read_dir(&tab.dir) {
+                Ok(entries) => {
+                    tab.entries = Rc::new(entries);
+                    tab.error = None;
+                }
+                Err(error) => {
+                    tab.entries = Rc::new(Vec::new());
+                    tab.error = Some(read_error(&error).into());
+                }
             }
         }
         tab.selected
@@ -1410,7 +1426,7 @@ impl Estiba {
         let entries = Rc::new(entries);
         let measured = &self.sizes;
         Self::each_pane(&mut self.tabs, |tab| {
-            if tab.dir == folder {
+            if tab.dir == folder && tab.sweep.is_none() {
                 let keep = tab.current().map(|entry| entry.path.clone());
                 tab.entries = entries.clone();
                 tab.error = None;
@@ -1438,7 +1454,7 @@ impl Estiba {
     }
 
     /// Runs `change` on every pane of every tab, the ones out of sight too.
-    fn each_pane(tabs: &mut [Tab], mut change: impl FnMut(&mut Tab)) {
+    pub(crate) fn each_pane(tabs: &mut [Tab], mut change: impl FnMut(&mut Tab)) {
         for tab in tabs {
             change(tab);
             if let Some(other) = &mut tab.other {
@@ -1449,7 +1465,7 @@ impl Estiba {
 
     /// The size of each entry of a pane. A folder has the one the scan
     /// gives it, and where no scan covers it, the one it was measured at.
-    fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>, measured: &Sizes) {
+    pub(crate) fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>, measured: &Sizes) {
         let folder = scan.and_then(|scan| scan.find(&tab.dir).map(|node| (scan, node)));
         let known: HashMap<String, u64> = match folder {
             Some((scan, node)) => scan
@@ -1462,11 +1478,17 @@ impl Estiba {
                 .collect(),
             None => HashMap::new(),
         };
+        // What a look found is anywhere below the folder, so a folder among
+        // it is asked for by its own path.
+        let anywhere = tab.sweep.is_some();
         tab.sizes = tab
             .entries
             .iter()
             .map(|entry| {
-                if entry.is_dir {
+                if entry.is_dir && anywhere {
+                    scan.and_then(|scan| Some(scan.node(scan.find(&entry.path)?).size))
+                        .or_else(|| measured.of(&entry.path))
+                } else if entry.is_dir {
                     known
                         .get(&entry.name.to_lowercase())
                         .copied()
@@ -1930,13 +1952,21 @@ impl Estiba {
             return;
         }
         let tab = &mut self.tabs[self.active];
-        if dir != tab.dir {
-            if let Some(path) = tab.current().map(|entry| entry.path.clone()) {
+        // Going anywhere, even to the folder that was looked through, puts
+        // an end to the look.
+        let swept = tab.sweep.take().is_some();
+        let elsewhere = dir != tab.dir;
+        if elsewhere {
+            if let Some(path) = tab.current().map(|entry| entry.path.clone())
+                && !swept
+            {
                 tab.places.insert(tab.dir.clone(), path);
             }
             let previous = std::mem::replace(&mut tab.dir, dir);
             tab.back.push(previous);
             tab.forward.clear();
+        }
+        if elsewhere || swept {
             tab.filter.clear();
             tab.selected.clear();
             tab.cursor = 0;
@@ -1969,6 +1999,7 @@ impl Estiba {
 
     fn after_history_move(&mut self, came_from: PathBuf) {
         let tab = &mut self.tabs[self.active];
+        tab.sweep = None;
         tab.filter.clear();
         tab.selected.clear();
         tab.cursor = 0;
@@ -2555,6 +2586,7 @@ impl Estiba {
                 .ancestors()
                 .any(|above| gone_paths.contains(above))
         });
+        Self::each_pane(&mut self.tabs, |tab| tab.sweep_changed(gone, &[]));
         self.after_files_changed(None);
 
         self.notice = Some(match failures.first() {
@@ -2613,6 +2645,7 @@ impl Estiba {
                         break;
                     };
                     self.tabs[index].dir = parent;
+                    self.tabs[index].sweep = None;
                 }
                 self.reload_pane(select.clone().filter(|_| index == active && pane == panes));
             }
@@ -2653,6 +2686,7 @@ impl Estiba {
                 tab.dir = dir;
             }
             tab.selected.clear();
+            tab.sweep_changed(&change.gone, &change.renamed);
         });
         self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
@@ -2781,6 +2815,7 @@ impl Estiba {
     /// Copies or moves what Ctrl+C or Ctrl+X took into the folder of the
     /// active tab, in the background.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        self.end_sweep(None);
         self.sync_clipboard();
         let Some(clip) = &self.clipboard else {
             self.notice = Some(
@@ -3362,6 +3397,8 @@ impl Estiba {
     /// Makes "New folder" in the active tab and starts renaming it, as
     /// Explorer does.
     pub fn new_folder(&mut self, cx: &mut Context<Self>) {
+        // It is made in the folder itself, which then has to be on show.
+        self.end_sweep(None);
         let dir = self.tab().dir.clone();
         cx.spawn(async move |this, cx| {
             let created = cx
@@ -3759,7 +3796,7 @@ impl Estiba {
     }
 
     /// The scan whose numbers are final: not the one that is still running.
-    fn settled_scan(&self) -> Option<Arc<Scan>> {
+    pub(crate) fn settled_scan(&self) -> Option<Arc<Scan>> {
         match &self.scanning {
             Some(Scanning {
                 before: Some(before),
@@ -4408,6 +4445,10 @@ impl Estiba {
             }
             return;
         }
+        if self.find.is_some() {
+            self.find_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             if self.closes_list("copies", &chord, typed, plain) {
                 self.queue_panel = None;
@@ -4513,12 +4554,17 @@ impl Estiba {
                 "h" => {
                     self.show_hidden = !self.show_hidden;
                     self.reload_tab(None);
+                    // A look left the hidden ones out, or took them in.
+                    self.sweep_again(cx);
                 }
                 "r" => {
                     self.refresh_drives();
                     self.reload_tab(None);
                     self.measure_again();
                 }
+                "f" if shift && self.mode == Mode::Browse => self.toggle_flat(cx),
+                "f" if self.mode == Mode::Browse => self.edit_search(),
+                "enter" if self.mode == Mode::Browse => self.show_in_its_folder(),
                 "a" if self.mode == Mode::Browse => self.run_action(Action::SelectAll, cx),
                 "i" if self.mode == Mode::Browse => self.run_action(Action::Invert, cx),
                 "c" if shift && self.mode == Mode::Browse => {
@@ -4666,6 +4712,7 @@ impl Estiba {
             "m" => self.run_action(Action::Mark, cx),
             "delete" if shift => self.run_action(Action::DeleteForever, cx),
             "delete" => self.run_action(Action::Recycle, cx),
+            "f5" if self.tab().sweep.is_some() => self.sweep_again(cx),
             "f5" => {
                 self.refresh_drives();
                 self.reload_tab(None);
@@ -4673,13 +4720,16 @@ impl Estiba {
             }
             "escape" => {
                 // One thing per press: the selection and the filter first,
-                // and a running copy only when there is nothing else to drop.
+                // then what a look found, and a running copy only when
+                // there is nothing else to drop.
                 let tab = self.tab();
                 if !tab.selected.is_empty() || !tab.filter.is_empty() {
                     self.tab_mut().selected.clear();
                     if !self.tab().filter.is_empty() {
                         self.set_filter(String::new());
                     }
+                } else if tab.sweep.is_some() {
+                    self.end_sweep(None);
                 } else if let Some(job) = self.shown_job() {
                     self.cancel_job(job, cx);
                 } else if self.clipboard.as_ref().is_some_and(|clip| clip.own) {
@@ -4888,8 +4938,16 @@ impl Estiba {
                         self.open_place(PathBuf::from(text), cx);
                     }
                     InputKind::Rename => self.commit_rename(text, cx),
+                    InputKind::Search if self.search_contents => {
+                        self.sweep(What::Contents(text), cx);
+                    }
+                    InputKind::Search => self.sweep(What::Names(text), cx),
                     _ => {}
                 }
+                return;
+            }
+            "tab" if kind == InputKind::Search => {
+                self.search_contents = !self.search_contents;
                 return;
             }
             "a" if control => {
