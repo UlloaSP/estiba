@@ -299,7 +299,7 @@ impl Estiba {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
                 let mut chain = files::ancestors(&tab.dir);
-                let room = width - if narrow { 766. } else { 846. };
+                let room = width - if narrow { 796. } else { 876. };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
                 let mut first_shown = chain.len() - 1;
