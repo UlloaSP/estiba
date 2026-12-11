@@ -80,6 +80,7 @@ impl Estiba {
         self.updates.panel = None;
         self.settings_dialog = None;
         self.places.list = None;
+        self.find = None;
     }
 
     /// Runs the command of a row of the list, which closes.

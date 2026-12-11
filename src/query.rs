@@ -136,13 +136,34 @@ impl Query {
         *self == Query::default()
     }
 
+    /// The first word to look for in a name, in lower case.
+    pub fn first_word(&self) -> Option<&str> {
+        self.words.first().map(String::as_str)
+    }
+
+    /// Whether it names an extension or a category, which only a file has.
+    pub fn asks_for_a_kind(&self) -> bool {
+        !self.extensions.is_empty() || !self.categories.is_empty()
+    }
+
     /// Which of the words `name` contains, one bit each. Folders pass theirs
     /// down to what is inside them.
     pub fn words_in(&self, name: &str) -> u32 {
         if self.words.is_empty() {
             return 0;
         }
-        let name = name.to_lowercase();
+        // Most names are in lower case already, and this runs once for
+        // every file of a scan.
+        let lowered;
+        let name = if name
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase() || !byte.is_ascii())
+        {
+            lowered = name.to_lowercase();
+            &lowered
+        } else {
+            name
+        };
         self.words
             .iter()
             .enumerate()

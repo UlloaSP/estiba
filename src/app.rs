@@ -24,6 +24,7 @@ use crate::{
     disk::{self, DiskView},
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
+    find::FindList,
     instance,
     jump::Places,
     media, mft, ops,
@@ -876,6 +877,7 @@ pub struct Estiba {
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
+    pub find: Option<FindList>,
     pub palette: Option<Palette>,
     /// What the settings dialog changes, as it is on disk.
     pub choices: Choices,
@@ -990,6 +992,7 @@ impl Estiba {
             previews: Previews::default(),
             session: session::Kept::default(),
             places: Places::load(&settings),
+            find: None,
             palette: None,
             sizes: Sizes::default(),
             far: Far::default(),
@@ -4374,6 +4377,10 @@ impl Estiba {
             self.places_key(key, typed, typing_control, plain, cx);
             return;
         }
+        if self.find.is_some() {
+            self.find_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             self.queue_key(key, modifiers.control, cx);
             return;
@@ -4464,6 +4471,7 @@ impl Estiba {
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
                 "p" if shift => self.toggle_palette(),
+                "p" => self.toggle_find(),
                 "s" if shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),

@@ -25,7 +25,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Command palette: every action by name
 - [ ] Search inside a folder and its subfolders, by name and by content
 - [ ] Flat view: every file under a folder in one list
-- [ ] Instant search by name across a whole drive (from the file table index)
+- [x] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
 - [ ] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here

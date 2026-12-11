@@ -93,6 +93,12 @@ pub const COMMANDS: &[Command] = &[
         Scope::Anywhere,
     ),
     command(
+        "find",
+        "Find a file by name in the scan",
+        &["ctrl+p"],
+        Scope::Anywhere,
+    ),
+    command(
         "bookmark",
         "Bookmark the open folder, or take it out",
         &["ctrl+d"],
