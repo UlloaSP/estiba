@@ -380,7 +380,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         })
 }
 
-fn message(text: impl Into<SharedString>) -> gpui::Div {
+pub(crate) fn message(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .size_full()
         .p(px(24.))
@@ -1323,36 +1323,40 @@ impl Estiba {
 
         match &tab.preview {
             Preview::Empty => div().into_any_element(),
-            Preview::Image => frame
-                .child(
-                    div()
-                        .id("preview-picture")
-                        .flex_1()
-                        .min_h(px(120.))
-                        .rounded(px(4.))
-                        .bg(c(CHROME))
-                        .relative()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_viewer();
-                            cx.notify();
-                        }))
-                        .child(whole(img(entry.path.clone())).with_fallback(|| {
-                            message("This image could not be decoded.").into_any_element()
-                        })),
-                )
-                .child(title)
-                .child(fact_list)
-                .child(actions.child(
-                    button("preview-fill", "Fill the window", ButtonKind::Plain, false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_viewer();
-                            cx.notify();
-                        }),
-                    ),
-                ))
-                .into_any_element(),
+            Preview::Image => {
+                if let Some(reason) = self.picture_failed(&entry.path) {
+                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                }
+                frame
+                    .child(
+                        div()
+                            .id("preview-picture")
+                            .flex_1()
+                            .min_h(px(120.))
+                            .rounded(px(4.))
+                            .bg(c(CHROME))
+                            .relative()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_viewer();
+                                cx.notify();
+                            }))
+                            .child(self.preview_picture(entry)),
+                    )
+                    .child(title)
+                    .child(fact_list)
+                    .child(
+                        actions.child(
+                            button("preview-fill", "Fill the window", ButtonKind::Plain, false)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.open_viewer();
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .into_any_element()
+            }
             Preview::Media => {
                 let Some(media) = media else {
                     return frame.into_any_element();
@@ -2046,7 +2050,7 @@ fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
 /// A picture shown whole inside the area around it. It lies over the area
 /// and not in its flow, where a tall picture would push the area taller
 /// than the column and lose its lower part.
-fn whole(picture: gpui::Img) -> gpui::Img {
+pub(crate) fn whole(picture: gpui::Img) -> gpui::Img {
     picture
         .absolute()
         .top_0()
@@ -2105,7 +2109,13 @@ fn nothing_to_show(
                 .child(icon(entry.category.icon(), 24., entry.category.color())),
         )
         .child(title)
-        .child(div().text_color(c(TEXT_2)).child(why))
+        .child(
+            div()
+                .max_w(px(360.))
+                .text_center()
+                .text_color(c(TEXT_2))
+                .child(why),
+        )
         .child(div().w_full().max_w(px(320.)).child(fact_list))
         .child(actions)
         .into_any_element()
