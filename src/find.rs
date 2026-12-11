@@ -131,6 +131,7 @@ impl Estiba {
         self.updates.panel = None;
         self.settings_dialog = None;
         self.places.list = None;
+        self.palette = None;
     }
 
     /// The drive or folder a scan would have to measure for the open folder

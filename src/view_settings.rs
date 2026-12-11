@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::{
     app::Estiba,
-    settings_dialog::{Row, chosen, rows},
+    settings_dialog::{Row, rows},
     theme::*,
     ui::{ButtonKind, button, hint},
 };
@@ -20,22 +20,21 @@ impl Estiba {
         let cursor = self.settings_dialog.unwrap_or(0).min(rows.len() - 1);
         let choose = |row: Row, value: usize| {
             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.choose_setting(row, value, cx);
+                if row.is_button() {
+                    this.press_setting(row, cx);
+                } else {
+                    this.choose_setting(row, value, cx);
+                }
                 cx.notify();
             })
         };
 
         let lines = rows.iter().enumerate().map(|(index, &row)| {
             let focused = index == cursor;
-            let now = chosen(&self.choices, row);
+            let now = self.setting_now(row);
             let values = row.values();
-            let control = if let [label] = values {
-                let folder = self
-                    .choices
-                    .start_folder
-                    .as_ref()
-                    .map(|folder| folder.display().to_string())
-                    .unwrap_or_default();
+            let control = if row.is_button() {
+                let (note, label) = self.setting_button(row);
                 div()
                     .flex_1()
                     .min_w_0()
@@ -54,16 +53,19 @@ impl Estiba {
                                 div()
                                     .flex_none()
                                     .whitespace_nowrap()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(12.))
                                     .text_color(c(TEXT_2))
-                                    .child(folder),
+                                    .when(row == Row::StartFolder, |note| {
+                                        note.font_family(MONO_FONT).text_size(px(12.))
+                                    })
+                                    .child(note),
                             ),
                     )
-                    .child(
-                        button("setting-button", *label, ButtonKind::Plain, focused)
-                            .on_click(choose(row, 0)),
-                    )
+                    .when_some(label, |control, label| {
+                        control.child(
+                            button("setting-button", label, ButtonKind::Plain, focused)
+                                .on_click(choose(row, 0)),
+                        )
+                    })
             } else {
                 div()
                     .p(px(2.))
@@ -120,7 +122,7 @@ impl Estiba {
                 .child(div().flex_none().child(row.label()))
                 .child(control)
         });
-        let explanation = rows[cursor].explanation(chosen(&self.choices, rows[cursor]));
+        let explanation = rows[cursor].explanation(self.setting_now(rows[cursor]));
 
         div()
             .id("settings-scrim")
