@@ -1,7 +1,12 @@
 //! Browse mode: the folder as a list beside its parent, as a list with
 //! columns, or as thumbnails, and the preview.
 
-use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
@@ -14,7 +19,7 @@ use gpui::{
 use crate::{
     app::{Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
-    places,
+    git, places,
     search::What,
     sweep, syntax,
     theme::*,
@@ -61,6 +66,8 @@ struct RowData<'a> {
     /// The name is being edited.
     rename: Option<&'a Input>,
     beside: Option<Beside>,
+    /// What git says of it, in a repository.
+    git: Option<git::State>,
 }
 
 impl<'a> RowData<'a> {
@@ -77,6 +84,7 @@ impl<'a> RowData<'a> {
             details: None,
             rename: None,
             beside: None,
+            git: None,
         }
     }
 }
@@ -102,6 +110,7 @@ fn entry_row(data: RowData) -> gpui::Div {
         details,
         rename,
         beside,
+        git,
     } = data;
     let on_bone = state == RowState::Cursor;
     let beside = beside.filter(|_| rename.is_none());
@@ -206,6 +215,19 @@ fn entry_row(data: RowData) -> gpui::Div {
                 }
             })
         })
+        .when_some(git.filter(|_| rename.is_none()), |row, git| {
+            row.child(
+                div()
+                    .w(px(10.))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_2 }))
+                    .child(git.letter()),
+            )
+        })
         .when(entry.cloud && rename.is_none(), |row| {
             row.child(icon("icons/cloud.svg", 12., size_color))
         })
@@ -265,6 +287,7 @@ struct TileData<'a> {
     marked: bool,
     cut: bool,
     rename: Option<&'a Input>,
+    git: Option<git::State>,
 }
 
 /// An entry of the thumbnail layout: its picture, or its icon when Windows
@@ -278,6 +301,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         marked,
         cut,
         rename,
+        git,
     } = data;
     let on_bone = state == RowState::Cursor;
     let name_color = match (on_bone, entry.hidden) {
@@ -378,6 +402,24 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .child(icon("icons/cloud.svg", 12., TEXT_2)),
             )
         })
+        .when_some(git, |tile, git| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(if entry.cloud { 26. } else { 4. }))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(c(TEXT_2))
+                    .child(git.letter()),
+            )
+        })
 }
 
 fn message(text: impl Into<SharedString>) -> gpui::Div {
@@ -422,6 +464,7 @@ impl Estiba {
                                 }))
                                 .child(entry_row(RowData {
                                     marked: this.is_marked(&entry.path),
+                                    git: this.git.state_of(&entry.path),
                                     ..RowData::plain(
                                         entry,
                                         None,
@@ -592,13 +635,33 @@ impl Estiba {
                     }),
                 )
             });
+        // The branch a pane's folder is on, in a repository.
+        let branch = |dir: &Path, room: f32| {
+            let repo = self.git.repo_of(dir).filter(|repo| !repo.branch.is_empty());
+            repo.filter(|_| room >= 400.).map(|repo| {
+                div()
+                    .min_w_0()
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(icon("icons/git-branch.svg", 12., TEXT_3))
+                    .child(clipped(repo.branch_line()))
+            })
+        };
+        let beside_orders = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .justify_end()
+            .children(branch(&tab.dir, own_width));
         // With room for every column, each order stands over its own.
         let own_head = if tab.layout == Layout::Details && own_width >= DETAIL_TYPE_FROM {
             let over = |width: f32| div().w(px(width)).flex().flex_none();
             head()
                 .gap(px(8.))
                 .child(sort_label(SortKey::Name, cx))
-                .child(div().flex_1())
+                .child(beside_orders)
                 .child(buttons)
                 .child(over(DETAIL_DATE_W).child(sort_label(SortKey::Date, cx)))
                 .child(over(DETAIL_TYPE_W).child(sort_label(SortKey::Type, cx)))
@@ -610,7 +673,7 @@ impl Estiba {
         } else {
             head()
                 .children(SortKey::ALL.map(|key| sort_label(key, cx)))
-                .child(div().flex_1())
+                .child(beside_orders)
                 .child(buttons)
         };
         let pane = |left: bool, head: gpui::Div, cx: &mut Context<Self>| {
@@ -707,6 +770,10 @@ impl Estiba {
             .pl(px(14.))
             .child(icon("icons/folder.svg", 14., TEXT_3))
             .child(clipped(other.title()).flex_1())
+            .children(
+                branch(&other.dir, if own_side { right_width } else { left_width })
+                    .map(|branch| branch.flex_none().max_w(px(160.))),
+            )
             .child(close(!own_side, cx));
         let (left_head, right_head) = if tab.other_on_left {
             (other_head, own_head)
@@ -1069,6 +1136,7 @@ impl Estiba {
                         Self::entry_target(left, position, entry.path.clone(), cx).child(entry_row(
                             RowData {
                                 beside,
+                                git: this.git.state_of(&entry.path),
                                 entry,
                                 size: tab.sizes[index],
                                 total: tab.folder_total,
@@ -1148,6 +1216,7 @@ impl Estiba {
                                     },
                                     selected: tab.selected.contains(&entry.path),
                                     marked: this.is_marked(&entry.path),
+                                    git: this.git.state_of(&entry.path),
                                     cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
                                     rename: renaming.filter(|_| position == tab.cursor),
                                 }))
@@ -1270,6 +1339,9 @@ impl Estiba {
         let inside = sweep::found_in(&self.tab().dir, entry);
         if self.tab().sweep.is_some() && !inside.is_empty() {
             facts.push(("Folder", places::tail(&inside, 40)));
+        }
+        if let Some(state) = self.git.state_of(&entry.path) {
+            facts.push(("Git", state.words().to_string()));
         }
         let fact_list = div()
             .flex()
@@ -1617,10 +1689,14 @@ impl Estiba {
                             .line_height(px(16.))
                             .text_color(c(TEXT_3))
                             .child(format!(
-                                "{}{}, modified {}",
+                                "{}{}, modified {}{}",
                                 language.map(|name| format!("{name}, ")).unwrap_or_default(),
                                 size.map(format_size).unwrap_or_default(),
-                                format_time(entry.modified)
+                                format_time(entry.modified),
+                                self.git
+                                    .state_of(&entry.path)
+                                    .map(|state| format!(", git: {}", state.words().to_lowercase()))
+                                    .unwrap_or_default()
                             ))
                             .child(if *truncated {
                                 format!("First {count} lines")
@@ -1694,6 +1770,11 @@ impl Estiba {
                     (info.size > 0).then_some((**by_category, info.size))
                 });
                 let children = self.folder_children(entries, scanned.as_ref());
+                let repo = self.git.repo_of(&entry.path);
+                let said: Vec<Option<git::State>> = children
+                    .iter()
+                    .map(|(child, _)| repo?.state_of(&child.path))
+                    .collect();
                 let total: u64 = children.iter().filter_map(|(_, size)| *size).sum();
                 let listed = children.len();
 
@@ -1743,12 +1824,15 @@ impl Estiba {
                                     range
                                         .map(|index| {
                                             let (entry, size) = &children[index];
-                                            crate::ui::list_item(entry_row(RowData::plain(
-                                                entry,
-                                                *size,
-                                                total,
-                                                RowState::Rest,
-                                            )))
+                                            crate::ui::list_item(entry_row(RowData {
+                                                git: said[index],
+                                                ..RowData::plain(
+                                                    entry,
+                                                    *size,
+                                                    total,
+                                                    RowState::Rest,
+                                                )
+                                            }))
                                         })
                                         .collect::<Vec<_>>()
                                 })

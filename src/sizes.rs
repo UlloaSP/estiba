@@ -282,6 +282,9 @@ impl Estiba {
 
     /// Something changed below these folders, as Windows tells it.
     pub fn changed_inside(&mut self, inside: Inside, cx: &mut Context<Self>) {
+        for folder in inside.folders.iter().chain(&inside.lost) {
+            self.git.touched(folder);
+        }
         let now = Instant::now();
         let sizes = &mut self.sizes;
         let mut news = false;
