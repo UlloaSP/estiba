@@ -20,8 +20,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Progress and cancel for long copies and moves
 - [x] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [x] Bulk rename
-- [ ] User bookmarks and recent folders
-- [ ] Jump to any folder by typing part of its name
+- [x] User bookmarks and recent folders
+- [x] Jump to any folder by typing part of its name
 - [ ] Command palette: every action by name
 - [ ] Search inside a folder and its subfolders, by name and by content
 - [ ] Flat view: every file under a folder in one list
