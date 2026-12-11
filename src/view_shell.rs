@@ -14,6 +14,7 @@ use crate::{
     files::{self, Layout, format_size},
     jump::RECENT_IN_RAIL,
     places,
+    settings::OnSpace,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -76,6 +77,9 @@ impl Render for Estiba {
             .child(self.render_status(narrow, cx))
             .when(self.updates.panel.is_some(), |root| {
                 root.child(self.render_about(cx))
+            })
+            .when(self.settings_dialog.is_some(), |root| {
+                root.child(self.render_settings(cx))
             })
             .when(self.menu.is_some(), |root| {
                 root.child(self.render_menu(window, cx))
@@ -212,6 +216,22 @@ impl Estiba {
             )
             .child(div().flex_1().h_full())
             .children(self.render_update_pill(cx))
+            .child(
+                div()
+                    .h_full()
+                    .px(px(4.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(
+                        icon_button("settings-button", "icons/settings.svg", true)
+                            .occlude()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_settings();
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .h_full()
@@ -754,6 +774,7 @@ impl Estiba {
         }
 
         let own_clip = self.clipboard.as_ref().is_some_and(|clip| clip.own);
+        let looks = self.choices.space == OnSpace::Look;
         let on_picture = tab
             .current()
             .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
@@ -832,6 +853,13 @@ impl Estiba {
                 ("M", "Mark for deletion"),
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
+            ],
+            Mode::Browse if on_picture && self.enter_fills() => &[
+                ("Enter", "Fill the window"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("V", "Layout"),
+                ("/", "Filter"),
             ],
             Mode::Browse if on_picture => &[
                 ("F", "Fill the window"),
@@ -942,7 +970,7 @@ impl Estiba {
             - if marked.is_some() { 17. } else { 0. }
             - if self.shown_job().is_some() { 380. } else { 0. }
             - if update_hint {
-                hint_width("Ctrl+,", "Update")
+                hint_width("F1", "Update")
             } else {
                 0.
             };
@@ -994,13 +1022,15 @@ impl Estiba {
             .when_some(drive, |bar, drive| {
                 bar.child(div().flex_none().child(drive))
             })
-            .when(update_hint, |bar| bar.child(hint("Ctrl+,", "Update")))
-            .children(
-                hints
-                    .iter()
-                    .take(shown)
-                    .map(|&(key, label)| hint(key, label)),
-            )
+            .when(update_hint, |bar| bar.child(hint("F1", "Update")))
+            .children(hints.iter().take(shown).map(|&hinted| {
+                // Space that looks leaves selecting to Insert.
+                let (key, label) = match hinted {
+                    ("Space", "Select") if looks => ("Insert", "Select"),
+                    other => other,
+                };
+                hint(key, label)
+            }))
     }
 
     /// What can be done to the entry under the cursor, opened with a right
@@ -1057,7 +1087,7 @@ impl Estiba {
                         .font_family(MONO_FONT)
                         .text_size(px(11.))
                         .text_color(c(if focused { ON_BONE_2 } else { TEXT_3 }))
-                        .child(action.key()),
+                        .child(self.key_of(action)),
                 )
                 .into_any_element()
         });
@@ -1183,7 +1213,7 @@ impl Estiba {
     }
 
     /// Which version this is and how it keeps itself up to date. Opened from
-    /// the app mark or with Ctrl+comma.
+    /// the app mark or with F1.
     fn render_about(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let actions = self.update_actions();
         let focused = self.updates.panel.unwrap_or(0).min(actions.len() - 1);
