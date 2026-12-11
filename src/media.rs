@@ -96,6 +96,10 @@ pub struct Tags {
     pub frame_size: Option<(u32, u32)>,
     /// Frames per second.
     pub frame_rate: f32,
+    /// What the picture and the sound are packed with, by the names people
+    /// use: "H.264", "AAC". Empty when Windows does not say.
+    pub video_codec: String,
+    pub audio_codec: String,
 }
 
 #[derive(Clone, Default)]
@@ -588,6 +592,7 @@ const PKEY_ARTIST: PROPERTYKEY = key(MUSIC, 2);
 const PKEY_ALBUM: PROPERTYKEY = key(MUSIC, 4);
 const PKEY_YEAR: PROPERTYKEY = key(MUSIC, 5);
 const PKEY_GENRE: PROPERTYKEY = key(MUSIC, 11);
+const PKEY_AUDIO_FORMAT: PROPERTYKEY = key(AUDIO, 2);
 const PKEY_AUDIO_BIT_RATE: PROPERTYKEY = key(AUDIO, 4);
 const PKEY_SAMPLE_RATE: PROPERTYKEY = key(AUDIO, 5);
 const PKEY_CHANNELS: PROPERTYKEY = key(AUDIO, 7);
@@ -595,6 +600,7 @@ const PKEY_FRAME_WIDTH: PROPERTYKEY = key(VIDEO, 3);
 const PKEY_FRAME_HEIGHT: PROPERTYKEY = key(VIDEO, 4);
 const PKEY_FRAME_RATE: PROPERTYKEY = key(VIDEO, 6);
 const PKEY_VIDEO_BIT_RATE: PROPERTYKEY = key(VIDEO, 8);
+const PKEY_VIDEO_COMPRESSION: PROPERTYKEY = key(VIDEO, 10);
 
 /// What the file says about itself, as Explorer's Details tab reads it.
 fn read_tags(path: &Path) -> Tags {
@@ -635,6 +641,8 @@ fn read_tags(path: &Path) -> Tags {
             channels: number(&PKEY_CHANNELS),
             frame_size: (width > 0 && height > 0).then_some((width, height)),
             frame_rate: number(&PKEY_FRAME_RATE) as f32 / 1000.,
+            video_codec: crate::details::codec(&text(&PKEY_VIDEO_COMPRESSION)),
+            audio_codec: crate::details::codec(&text(&PKEY_AUDIO_FORMAT)),
         }
     }
 }

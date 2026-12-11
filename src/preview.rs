@@ -1,7 +1,7 @@
 //! What the preview works out in the background for the file under the
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
-//! that has no other preview, and the checksums of a file when they are
-//! asked for.
+//! that has no other preview, what a photo says about itself, and the
+//! checksums of a file when they are asked for.
 
 use std::{
     cell::Cell,
@@ -19,7 +19,7 @@ use gpui::{AppContext as _, ClipboardItem, Context, Pixels, ScrollDelta, px};
 
 use crate::{
     app::{Estiba, Preview},
-    checksum, hex,
+    checksum, details, hex,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -31,6 +31,15 @@ const PIECES_KEPT: usize = 24;
 pub struct Previews {
     pub hex: Option<Hex>,
     pub sums: Option<Checksums>,
+    pub photo: Option<Photo>,
+}
+
+/// The picture under the cursor and what it says about itself, as lines
+/// for the list of facts. They are empty until Windows has read the file.
+pub struct Photo {
+    pub path: PathBuf,
+    modified: Option<SystemTime>,
+    pub facts: Vec<(&'static str, String)>,
 }
 
 /// The checksums of the file under the cursor, from when they are asked for
@@ -194,6 +203,7 @@ impl Estiba {
         {
             self.previews.sums = None;
         }
+        self.sync_photo(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -263,6 +273,59 @@ impl Estiba {
                 });
             })
             .detach();
+        }
+    }
+
+    /// Asks Windows what the picture under the cursor says about itself,
+    /// once for each picture and each time it changes.
+    fn sync_photo(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Image, Some(entry)) => Some((entry.path.clone(), entry.modified)),
+            _ => None,
+        };
+        let Some((path, modified)) = wanted else {
+            self.previews.photo = None;
+            return;
+        };
+        if self
+            .previews
+            .photo
+            .as_ref()
+            .is_some_and(|photo| photo.path == path && photo.modified == modified)
+        {
+            return;
+        }
+        self.previews.photo = Some(Photo {
+            path: path.clone(),
+            modified,
+            facts: Vec::new(),
+        });
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let facts = cx
+                .background_spawn(async move { details::photo(&target).facts() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // The cursor may be on another picture by now.
+                if let Some(photo) = &mut this.previews.photo
+                    && photo.path == path
+                    && photo.modified == modified
+                {
+                    photo.facts = facts;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the picture under the cursor says about itself, when it has
+    /// been read.
+    pub fn photo_facts(&self, path: &std::path::Path) -> Vec<(&'static str, String)> {
+        match &self.previews.photo {
+            Some(photo) if photo.path == path => photo.facts.clone(),
+            _ => Vec::new(),
         }
     }
 
