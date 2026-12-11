@@ -17,6 +17,7 @@ use image::{Frame, RgbaImage};
 use crate::{
     app::{Estiba, Mode, is_previewable_image},
     photo::{self, UNDECODABLE, UNREADABLE},
+    settings::OnSpace,
     theme::{STATUS_H, TITLE_BAR_H, VIEWER_BAR_H},
 };
 
@@ -340,6 +341,8 @@ impl Estiba {
     }
 
     pub fn viewer_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        // Space that brought the picture here takes it away again.
+        let looks = self.choices.space == OnSpace::Look;
         let Some(viewer) = &mut self.viewer else {
             return;
         };
@@ -347,6 +350,7 @@ impl Estiba {
         let zoom = viewer.place().map_or(1., |place| place.zoom);
         match key {
             "escape" | "f" => self.close_viewer(),
+            "space" if looks => self.close_viewer(),
             "pagedown" => self.viewer_step(1, false),
             "pageup" => self.viewer_step(-1, false),
             "home" => self.viewer_step(isize::MIN / 2, false),

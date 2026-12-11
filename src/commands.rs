@@ -12,6 +12,7 @@ use gpui::{Context, Window};
 use crate::{
     app::{Estiba, Mode},
     cleanup::Page,
+    settings::OnSpace,
 };
 
 /// Where a command applies. No dialog, menu or text field has the keys in
@@ -29,6 +30,8 @@ pub enum Scope {
     Pdf,
     /// A picture that fills the window.
     Viewer,
+    /// That picture, when the settings make Space look at a file.
+    Looking,
     DiskMode,
     /// Disk usage before anything is scanned.
     Choosing,
@@ -78,7 +81,7 @@ pub const COMMANDS: &[Command] = &[
     command(
         SHOW_COMMANDS,
         "Show every command",
-        &["f1", "ctrl+shift+p", "?"],
+        &["ctrl+shift+p", "?"],
         Scope::Anywhere,
     ),
     command(
@@ -153,7 +156,8 @@ pub const COMMANDS: &[Command] = &[
         &["ctrl+j"],
         Scope::Anywhere,
     ),
-    command("about", "Version and updates", &["ctrl+,"], Scope::Anywhere),
+    command("settings", "Settings", &["ctrl+,"], Scope::Anywhere),
+    command("about", "Version and updates", &["f1"], Scope::Anywhere),
     command("quit", "Quit Estiba", &["ctrl+q"], Scope::Anywhere),
     // Browse.
     command("select-all", "Select all", &["ctrl+a"], Scope::BrowseMode),
@@ -270,7 +274,13 @@ pub const COMMANDS: &[Command] = &[
         &["backspace"],
         Scope::Browse,
     ),
-    command("browse.select", "Select", &["space"], Scope::Browse),
+    command(
+        "browse.space",
+        "Select, or look at the file when the settings say so",
+        &["space"],
+        Scope::Browse,
+    ),
+    command("browse.select", "Select", &["insert"], Scope::Browse),
     command(
         "browse.select-down",
         "Select down",
@@ -338,6 +348,12 @@ pub const COMMANDS: &[Command] = &[
         "Close the picture",
         &["escape", "f"],
         Scope::Viewer,
+    ),
+    command(
+        "viewer.look-away",
+        "Close the picture that Space opened",
+        &["space"],
+        Scope::Looking,
     ),
     command("viewer.next", "Next picture", &["pagedown"], Scope::Viewer),
     command(
@@ -884,6 +900,9 @@ impl Estiba {
             Scope::Media => list && self.media.is_some(),
             Scope::Pdf => list && self.media.is_none() && self.pdf.is_some(),
             Scope::Viewer => browse && self.viewer.is_some(),
+            Scope::Looking => {
+                browse && self.viewer.is_some() && self.choices.space == OnSpace::Look
+            }
             Scope::DiskMode => disk,
             Scope::Choosing => disk && self.choosing_scan(),
             Scope::Disk => disk && !self.choosing_scan(),

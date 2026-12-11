@@ -78,6 +78,7 @@ impl Estiba {
         self.input = None;
         self.queue_panel = None;
         self.updates.panel = None;
+        self.settings_dialog = None;
         self.places.list = None;
     }
 
