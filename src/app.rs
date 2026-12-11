@@ -24,6 +24,7 @@ use crate::{
     disk::{self, DiskView},
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
+    find::FindList,
     instance,
     jump::Places,
     keys::Keys,
@@ -877,6 +878,7 @@ pub struct Estiba {
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
+    pub find: Option<FindList>,
     pub palette: Option<Palette>,
     /// The keys the user gave a command in place of its own.
     pub keys: Keys,
@@ -993,6 +995,7 @@ impl Estiba {
             previews: Previews::default(),
             session: session::Kept::default(),
             places: Places::load(&settings),
+            find: None,
             palette: None,
             keys: Keys::from_kept(&settings.keys),
             sizes: Sizes::default(),
@@ -4391,6 +4394,14 @@ impl Estiba {
             }
             return;
         }
+        if self.find.is_some() {
+            if self.closes_list("find", &chord, typed, plain) {
+                self.find = None;
+            } else {
+                self.find_key(key, typed, typing_control, plain, cx);
+            }
+            return;
+        }
         if self.queue_panel.is_some() {
             if self.closes_list("copies", &chord, typed, plain) {
                 self.queue_panel = None;
@@ -4486,6 +4497,7 @@ impl Estiba {
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
                 "p" if shift => self.toggle_palette(),
+                "p" => self.toggle_find(),
                 "s" if shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
