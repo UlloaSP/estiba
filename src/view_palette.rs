@@ -1,15 +1,14 @@
 //! The list of every command, drawn over the window.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::{
     app::Estiba,
-    commands,
     theme::*,
-    ui::{PICKER_ROWS, clipped, list_item, picker},
+    ui::{PICKER_ROWS, clipped, icon, list_item, picker},
 };
 
 impl Estiba {
@@ -31,6 +30,14 @@ impl Estiba {
                     .map(|index| {
                         let command = palette.rows[index];
                         let on_cursor = index == palette.cursor;
+                        let asking = on_cursor && palette.asking;
+                        let changed = this.keys.changed(command);
+                        let keys = if asking {
+                            "Press a key".to_string()
+                        } else {
+                            this.keys_shown(command)
+                        };
+                        let quiet = if on_cursor { ON_BONE_2 } else { TEXT_3 };
                         list_item(
                             div()
                                 .id(("command", index))
@@ -38,7 +45,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(16.))
+                                .gap(px(8.))
                                 .rounded(px(3.))
                                 .cursor_pointer()
                                 .when(on_cursor, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
@@ -48,13 +55,56 @@ impl Estiba {
                                     cx.notify();
                                 }))
                                 .child(clipped(command.name).flex_1())
+                                // The keys are a button: a press asks for one.
                                 .child(
                                     div()
+                                        .id(("command-keys", index))
+                                        .h(px(18.))
+                                        .min_w(px(18.))
+                                        .px(px(4.))
+                                        .flex()
                                         .flex_none()
+                                        .items_center()
+                                        .justify_end()
+                                        .rounded(px(3.))
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.))
-                                        .text_color(c(if on_cursor { ON_BONE_2 } else { TEXT_3 }))
-                                        .child(commands::labels(command.keys)),
+                                        .text_color(c(if asking { ON_BONE } else { quiet }))
+                                        .when(!on_cursor, |keys| {
+                                            keys.hover(|style| style.bg(c(RAISED)))
+                                        })
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.ask_for_key(index);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(keys),
+                                )
+                                .child(
+                                    div()
+                                        .id(("command-own-keys", index))
+                                        .size(px(18.))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3.))
+                                        .when(!changed, |button| button.invisible())
+                                        .when(changed && !on_cursor, |button| {
+                                            button.hover(|style| style.bg(c(RAISED)))
+                                        })
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                if changed {
+                                                    this.own_keys_again(index, cx);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(icon("icons/rotate-ccw.svg", 12., quiet)),
                                 ),
                         )
                     })
@@ -65,12 +115,23 @@ impl Estiba {
         .w_full()
         .h(px(count.min(PICKER_ROWS) as f32 * ROW_H));
 
+        let says: Option<SharedString> = if palette.asking {
+            Some(
+                "Press the key this command should have, or one it has to take that one away. \
+                 Esc leaves its keys as they are."
+                    .into(),
+            )
+        } else if let Some(note) = &palette.note {
+            Some(note.clone().into())
+        } else {
+            (count == 0).then(|| "No command here has that in its name.".into())
+        };
         picker(
             "commands",
             window_width,
             &palette.query,
             "Run a command: type part of its name or its key",
-            (count == 0).then_some("No command here has that in its name."),
+            says,
             rows,
             cx.listener(|this, _, _, cx| {
                 this.palette = None;

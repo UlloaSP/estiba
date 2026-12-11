@@ -46,6 +46,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Find any file by name.** `Ctrl+P`, or the magnifier beside the arrows, looks through everything a scan measured as you type: part of a name finds it wherever it is on the drive, with the folder it is in and its size. The words of a filter work too, so `.mp4 >1gb` lists the large videos. `Enter` shows it in its folder. It looks in what is scanned, so scan the drive first: a fast scan reads it in seconds, and from then on the list follows what changes on it.
 - **Go to a folder by typing part of its name.** In that list, type a few letters and it narrows to the folders you have been in and the bookmarks whose name has them, like zoxide: the ones you go to most and went to last come first, so `Enter` is usually enough. A second word narrows by what the folder is in: `work notes` finds the `notes` under `work`.
 - **Every command by name.** `Ctrl+Shift+P`, `?`, or **Commands** at the end of the status bar, lists what Estiba can do where you are, each with its keys. Type part of a name or a key, and `Enter` runs it.
+- **Your own keys.** In that list, `F2` on a command, or a click on its keys, asks for a key and gives it to the command. Press a key the command already has and that one is taken away. `Delete`, or the arrow a changed command shows, gives it back the keys it started with. A key that another command uses in the same place is refused, with the name of that command. The status bar, the menu and the list name the keys as you left them, and they are kept with your settings.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -79,15 +80,17 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 
 ## Keys
 
+These are the keys Estiba starts with. To change one, open the list of commands with `Ctrl+Shift+P`, go to the command and press `F2`, then the key it should have. Press a key it already has and that one is taken away.
+
 | Keys                         | What they do                         |
 | ---------------------------- | ------------------------------------ |
-| `↓` `↑` or `j` `k`           | Move the cursor                      |
+| `↓` `↑` or `j` `k`, `PageDown` `PageUp` | Move the cursor, by a row or by a page |
 | `→` `l` `Enter`              | Open the folder or file. The settings can make `Enter` give a picture the whole window |
 | `←` `h` `Backspace`          | Go to the parent folder              |
 | `←` `→` `h` `l` in thumbnails | Move across; `Enter` and `Backspace` change folder |
-| `Home` `End` or `g` `G`      | First, last                          |
+| `Home` `End` or `g` `Shift+G` | First, last                         |
 | `Space` `Insert`             | Select. The settings can make `Space` look at the file instead |
-| `Shift` with a key that moves | Select from where you started to the cursor |
+| `Shift+↓` `Shift+↑` `Shift+PageDown` `Shift+PageUp` `Shift+Home` `Shift+End` | Select from where you started to the cursor. In thumbnails, `Shift` with `←` `→` too |
 | `Ctrl+A` `Ctrl+I`            | Select all, invert the selection     |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V`   | Copy, cut, paste                     |
 | `F2`                         | Rename; with several selected, rename them all |
@@ -99,15 +102,15 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Tab`                        | Go to the other pane                 |
 | `Ctrl+Shift+C` `Ctrl+Shift+X` | Copy, move to the other pane        |
 | `S` `Shift+S`                | Next sort order, reverse it          |
-| `Shift+F10`                  | Menu for the item under the cursor   |
+| `Shift+F10` `Menu`           | Menu for the item under the cursor   |
 | `P`                          | Play or pause the music or video     |
 | `F`                          | Give the picture the whole window; `F` or `Esc` to go back |
 | `←` `→`, `Home` `End` in a picture | Previous, next, first, last. The arrows move a picture that is larger than the window, and `PageUp` `PageDown` still change picture |
-| `+` `-` `0` `1` in a picture | Zoom in, out, fit the window, real size |
+| `+` `=` `-` `0` `1` in a picture | Zoom in, in, out, fit the window, real size |
 | `R` `Shift+R` in a picture   | Turn right, left. The file is not changed |
 | `P` in a picture             | Start or stop the slideshow          |
 | `,` `.`                      | Back, forward: 10 seconds, one page, or one screen of bytes |
-| `-` `+`                      | Volume                               |
+| `-` `+` `=`                  | Volume down, up, up                  |
 | `M`                          | Mark or unmark for deletion          |
 | `Delete`                     | Move to the Recycle Bin              |
 | `Shift+Delete`               | Delete permanently, after confirming |
@@ -119,21 +122,24 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Ctrl+S` `Ctrl+Shift+S`      | Export the scan, save the map        |
 | `C` `Shift+C`                | Compare with the scan before, or with a saved one |
 | `Ctrl+O`                     | Open a saved scan in disk usage      |
-| `Ctrl+L`                     | Type a path                          |
+| `Ctrl+L` `Alt+D`             | Type a path                          |
 | `Ctrl+D`                     | Bookmark the open folder, or take it out of the bookmarks |
 | `Ctrl+G`                     | Go to a folder: type part of its name, `Enter` goes there, `Delete` forgets it |
 | `Ctrl+P`                     | Find a file in the scan by part of its name, `Enter` shows it in its folder |
 | `Ctrl+Shift+P` `?`           | List every command: type part of its name or its key, `Enter` runs it |
+| `F2` `Delete` in that list   | Give the command a key or take one away; give it back the keys it started with |
 | `Ctrl+H`                     | Show or hide hidden files            |
-| `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
-| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |
-| `Alt+←` `Alt+→`              | Back, forward                        |
+| `Ctrl+1` `Ctrl+2` `Ctrl+3`, or `Alt+1` `Alt+2` `Alt+3` | Browse, disk usage, deletion list |
+| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` `Ctrl+Shift+Tab` | New tab, close tab, next tab, previous tab |
+| `Alt+←` `Alt+→` `Alt+↑`      | Back, forward, up to the parent folder |
 | `F5`                         | Refresh, rescan in disk usage, or look for duplicates again |
+| `Ctrl+R`                     | Read the folder and the drives again, from any view |
 | `Enter`, a letter, `Ctrl+A`  | Scan the open folder, that drive, every drive |
 | `Shift` and a letter         | Fast scan of that drive, as administrator |
 | `Esc`                        | Back out, or stop a running scan or search |
 | `Ctrl+,`                     | Settings                             |
 | `F1`                         | Version and updates                  |
+| `Ctrl+Q`                     | Quit                                 |
 
 ## "Why another file explorer?"
 

@@ -27,6 +27,7 @@ use crate::{
     find::FindList,
     instance,
     jump::Places,
+    keys::Keys,
     media, mft, ops,
     palette::Palette,
     pdf,
@@ -883,6 +884,8 @@ pub struct Estiba {
     pub places: Places,
     pub find: Option<FindList>,
     pub palette: Option<Palette>,
+    /// The keys the user gave a command in place of its own.
+    pub keys: Keys,
     /// What the settings dialog changes, as it is on disk.
     pub choices: Choices,
     /// The row of the settings dialog that has the keys, while it is open.
@@ -998,6 +1001,7 @@ impl Estiba {
             places: Places::load(&settings),
             find: None,
             palette: None,
+            keys: Keys::from_kept(&settings.keys),
             sizes: Sizes::default(),
             far: Far::default(),
         };
@@ -4369,6 +4373,13 @@ impl Estiba {
         let alt_gr = modifiers.control && modifiers.alt && typed.is_some();
         let typing_control = modifiers.control && !alt_gr;
         let plain = !modifiers.platform && (alt_gr || (!modifiers.control && !modifiers.alt));
+        // AltGr types a character. It holds no Ctrl and no Alt of a shortcut.
+        let (control, alt) = if alt_gr {
+            (false, false)
+        } else {
+            (modifiers.control, modifiers.alt)
+        };
+        let chord = commands::chord(key, typed, modifiers.shift, control, alt);
         cx.notify();
 
         if self.confirm.is_some() {
@@ -4379,24 +4390,46 @@ impl Estiba {
             self.clash_key(key, cx);
             return;
         }
+        // The key that opens a list or a panel closes it, whichever key the
+        // user gave it.
         if self.places.list.is_some() {
-            self.places_key(key, typed, typing_control, plain, cx);
+            if self.closes_list("go-to", &chord, typed, plain) {
+                self.places.list = None;
+            } else {
+                self.places_key(key, typed, typing_control, plain, cx);
+            }
             return;
         }
         if self.find.is_some() {
-            self.find_key(key, typed, typing_control, plain, cx);
+            if self.closes_list("find", &chord, typed, plain) {
+                self.find = None;
+            } else {
+                self.find_key(key, typed, typing_control, plain, cx);
+            }
             return;
         }
         if self.queue_panel.is_some() {
-            self.queue_key(key, modifiers.control, cx);
+            if self.closes_list("copies", &chord, typed, plain) {
+                self.queue_panel = None;
+            } else {
+                self.queue_key(key, modifiers.control, cx);
+            }
             return;
         }
         if self.updates.panel.is_some() {
-            self.about_key(key, cx);
+            if self.closes_list("about", &chord, typed, plain) {
+                self.updates.panel = None;
+            } else {
+                self.about_key(key, cx);
+            }
             return;
         }
         if self.settings_dialog.is_some() {
-            self.settings_key(key, modifiers.control, cx);
+            if self.closes_list("settings", &chord, typed, plain) {
+                self.settings_dialog = None;
+            } else {
+                self.settings_key(key, modifiers.control, cx);
+            }
             return;
         }
         if self.menu.is_some() {
@@ -4412,33 +4445,26 @@ impl Estiba {
             return;
         }
         if self.palette.is_some() {
-            self.palette_key(
-                key,
-                typed,
-                modifiers.shift,
-                typing_control,
-                plain,
-                window,
-                cx,
-            );
+            self.palette_key(key, typed, &chord, typing_control, plain, window, cx);
             return;
         }
 
-        // AltGr types a character. It holds no Ctrl and no Alt of a shortcut.
-        let (control, alt) = if alt_gr {
-            (false, false)
-        } else {
-            (modifiers.control, modifiers.alt)
-        };
-        let chord = commands::chord(key, typed, modifiers.shift, control, alt);
-        let command = self.command_for(&chord);
-        if alt_gr && command.is_none() {
-            return;
+        match self.command_for(&chord) {
+            // A key the command starts with does what it always did.
+            Some(command) if command.keys.contains(&chord.as_str()) => {
+                self.act(key, typed, modifiers.shift, control, alt, window, cx);
+            }
+            // A key the user gave it does what its first key does.
+            Some(command) => self.run_command(command, window, cx),
+            // A character AltGr typed with nowhere to go, or a key the user
+            // took away from its command and gave to no other.
+            None if alt_gr || self.starts_with_key(&chord) => {}
+            // A key that no row of the table has still gets here, so that
+            // one added without its row works until it has it. Give it the
+            // row: the list of commands only knows the table, and only a key
+            // in the table can be changed.
+            None => self.act(key, typed, modifiers.shift, control, alt, window, cx),
         }
-        // A key that no row of the table has still gets here, so that one
-        // added without its row works until it has it. Give it the row: the
-        // list of commands only knows the table.
-        self.act(key, typed, modifiers.shift, control, alt, window, cx);
     }
 
     /// What a key does where no dialog, list or field takes it. `on_key` and
