@@ -9,6 +9,7 @@ mod cleanup;
 mod clip;
 mod commands;
 mod deleted;
+mod details;
 mod disk;
 mod duplicates;
 mod export;
