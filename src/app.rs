@@ -22,6 +22,7 @@ use crate::{
     clip, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
+    find::FindList,
     instance,
     jump::Places,
     media, mft, ops, pdf,
@@ -863,6 +864,7 @@ pub struct Estiba {
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
+    pub find: Option<FindList>,
     /// What the settings dialog changes, as it is on disk.
     pub choices: Choices,
     /// The row of the settings dialog that has the keys, while it is open.
@@ -968,6 +970,7 @@ impl Estiba {
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
             places: Places::load(&settings),
+            find: None,
             sizes: Sizes::default(),
         };
         // The pane beside is read here. The one with the keys is read when
@@ -4315,6 +4318,10 @@ impl Estiba {
             self.places_key(key, typed, typing_control, plain, cx);
             return;
         }
+        if self.find.is_some() {
+            self.find_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             self.queue_key(key, modifiers.control, cx);
             return;
@@ -4362,6 +4369,7 @@ impl Estiba {
                 "l" => self.edit_path(),
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
+                "p" => self.toggle_find(),
                 "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),

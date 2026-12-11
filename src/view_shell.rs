@@ -34,6 +34,7 @@ impl Render for Estiba {
         self.sync_sizes(cx);
         self.sync_session(cx);
         self.sync_visits(cx);
+        self.sync_find(cx);
         self.sync_clipboard();
         self.sync_viewer(window, cx);
         // A picture that fills the window takes the place of the toolbar,
@@ -89,6 +90,9 @@ impl Render for Estiba {
             })
             .when(self.places.list.is_some(), |root| {
                 root.child(self.render_places(window, cx))
+            })
+            .when(self.find.is_some(), |root| {
+                root.child(self.render_find(window, cx))
             })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
@@ -451,6 +455,14 @@ impl Estiba {
                                 this.toggle_places();
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        icon_button("find", "icons/search.svg", true)
+                            .when(self.find.is_some(), |button| button.bg(c(RAISED)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_find();
+                                cx.notify();
+                            })),
                     ),
             )
             .child(path_field)
@@ -784,6 +796,14 @@ impl Estiba {
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
             ],
+            _ if self.find.is_some() && self.choosing_scan() => {
+                &[("Enter", "Scan the drive"), ("Esc", "Close")]
+            }
+            _ if self.find.is_some() => &[
+                ("Enter", "Show in its folder"),
+                ("↑ ↓", "Move"),
+                ("Esc", "Close"),
+            ],
             Mode::Browse if self.viewer.is_some() => &[
                 ("← →", "Previous, next"),
                 ("Esc", "Close"),
@@ -887,6 +907,7 @@ impl Estiba {
                 ("V", "Layout"),
                 ("/", "Filter"),
                 ("Ctrl+G", "Go to"),
+                ("Ctrl+P", "Find"),
                 ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
             ],
@@ -923,6 +944,7 @@ impl Estiba {
                 ("Enter", "Show in browse"),
                 ("A", "By age"),
                 ("C", "Compare"),
+                ("Ctrl+P", "Find"),
                 ("Ctrl+S", "Export"),
                 ("F5", "Rescan"),
             ],
