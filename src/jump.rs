@@ -300,6 +300,7 @@ impl Estiba {
         self.input = None;
         self.queue_panel = None;
         self.updates.panel = None;
+        self.palette = None;
     }
 
     /// Goes to a folder from the list or the rail. A recent one that is

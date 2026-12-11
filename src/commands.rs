@@ -7,6 +7,8 @@
 //! neither a letter nor a digit stands alone, whichever keys it takes to type
 //! it: `/` is Shift+7 on a Spanish keyboard.
 
+use gpui::{Context, Window};
+
 use crate::{
     app::{Estiba, Mode},
     cleanup::Page,
@@ -76,7 +78,7 @@ pub const COMMANDS: &[Command] = &[
     command(
         SHOW_COMMANDS,
         "Show every command",
-        &["ctrl+shift+p"],
+        &["f1", "ctrl+shift+p", "?"],
         Scope::Anywhere,
     ),
     command(
@@ -151,20 +153,10 @@ pub const COMMANDS: &[Command] = &[
         &["ctrl+j"],
         Scope::Anywhere,
     ),
-    command(
-        "about",
-        "Version and updates",
-        &["ctrl+,"],
-        Scope::Anywhere,
-    ),
+    command("about", "Version and updates", &["ctrl+,"], Scope::Anywhere),
     command("quit", "Quit Estiba", &["ctrl+q"], Scope::Anywhere),
     // Browse.
-    command(
-        "select-all",
-        "Select all",
-        &["ctrl+a"],
-        Scope::BrowseMode,
-    ),
+    command("select-all", "Select all", &["ctrl+a"], Scope::BrowseMode),
     command(
         "invert-selection",
         "Invert the selection",
@@ -194,12 +186,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("media.play", "Play or pause", &["p"], Scope::Media),
     command("media.back", "Back 10 seconds", &[","], Scope::Media),
-    command(
-        "media.forward",
-        "Forward 10 seconds",
-        &["."],
-        Scope::Media,
-    ),
+    command("media.forward", "Forward 10 seconds", &["."], Scope::Media),
     command("media.quieter", "Volume down", &["-"], Scope::Media),
     command("media.louder", "Volume up", &["+", "="], Scope::Media),
     command(
@@ -209,12 +196,7 @@ pub const COMMANDS: &[Command] = &[
         Scope::Pdf,
     ),
     command("pdf.next", "Next page of the PDF", &["."], Scope::Pdf),
-    command(
-        "browse.filter",
-        "Filter this folder",
-        &["/"],
-        Scope::Browse,
-    ),
+    command("browse.filter", "Filter this folder", &["/"], Scope::Browse),
     command(
         "browse.menu",
         "Menu for the item under the cursor",
@@ -240,12 +222,7 @@ pub const COMMANDS: &[Command] = &[
         &["f"],
         Scope::Browse,
     ),
-    command(
-        "browse.next-sort",
-        "Next sort order",
-        &["s"],
-        Scope::Browse,
-    ),
+    command("browse.next-sort", "Next sort order", &["s"], Scope::Browse),
     command(
         "browse.reverse-sort",
         "Reverse the sort order",
@@ -295,6 +272,42 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("browse.select", "Select", &["space"], Scope::Browse),
     command(
+        "browse.select-down",
+        "Select down",
+        &["shift+down"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.select-up",
+        "Select up",
+        &["shift+up"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.select-page-down",
+        "Select a page down",
+        &["shift+pagedown"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.select-page-up",
+        "Select a page up",
+        &["shift+pageup"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.select-to-first",
+        "Select up to the first",
+        &["shift+home"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.select-to-last",
+        "Select down to the last",
+        &["shift+end"],
+        Scope::Browse,
+    ),
+    command(
         "browse.mark",
         "Mark or unmark for deletion",
         &["m"],
@@ -326,12 +339,7 @@ pub const COMMANDS: &[Command] = &[
         &["escape", "f"],
         Scope::Viewer,
     ),
-    command(
-        "viewer.next",
-        "Next picture",
-        &["pagedown"],
-        Scope::Viewer,
-    ),
+    command("viewer.next", "Next picture", &["pagedown"], Scope::Viewer),
     command(
         "viewer.previous",
         "Previous picture",
@@ -386,12 +394,7 @@ pub const COMMANDS: &[Command] = &[
         &["p"],
         Scope::Viewer,
     ),
-    command(
-        "viewer.open",
-        "Open the picture",
-        &["enter"],
-        Scope::Viewer,
-    ),
+    command("viewer.open", "Open the picture", &["enter"], Scope::Viewer),
     command(
         "viewer.mark",
         "Mark or unmark for deletion",
@@ -442,12 +445,7 @@ pub const COMMANDS: &[Command] = &[
         &["ctrl+a"],
         Scope::Choosing,
     ),
-    command(
-        "disk.filter",
-        "Filter the scan",
-        &["/"],
-        Scope::DiskResults,
-    ),
+    command("disk.filter", "Filter the scan", &["/"], Scope::DiskResults),
     command("disk.next-list", "Next list", &["tab"], Scope::DiskResults),
     command(
         "disk.previous-list",
@@ -756,6 +754,14 @@ pub const COMMANDS: &[Command] = &[
     command("log.leave", "Back to Browse", &["escape"], Scope::Log),
 ];
 
+/// The command with that name. Every name asked for is in the table.
+pub fn find(id: &str) -> &'static Command {
+    COMMANDS
+        .iter()
+        .find(|command| command.id == id)
+        .unwrap_or(&COMMANDS[0])
+}
+
 /// A key as it is looked up in the table.
 pub fn chord(key: &str, typed: Option<&str>, shift: bool, control: bool, alt: bool) -> String {
     let mut chord = String::new();
@@ -898,6 +904,25 @@ impl Estiba {
             .find(|command| command.keys.contains(&chord) && self.in_scope(command.scope))
     }
 
+    /// Runs a command the way its first key does.
+    pub fn run_command(
+        &mut self,
+        command: &'static Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = pressed(command.keys[0]);
+        self.act(
+            pressed.key,
+            pressed.typed,
+            pressed.shift,
+            pressed.control,
+            pressed.alt,
+            window,
+            cx,
+        );
+    }
+
     /// The commands that can run where the user is now, in the order of the
     /// table.
     pub fn commands_here(&self) -> Vec<&'static Command> {
@@ -917,9 +942,7 @@ mod tests {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert!(!command.name.is_empty() && !command.keys.is_empty());
             assert!(
-                COMMANDS[..index]
-                    .iter()
-                    .all(|other| other.id != command.id),
+                COMMANDS[..index].iter().all(|other| other.id != command.id),
                 "{} is there twice",
                 command.id
             );

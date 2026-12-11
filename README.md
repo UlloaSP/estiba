@@ -41,6 +41,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folders show their size while you browse, with no scan: Estiba measures the ones on show in the background, keeps what it found for the next visit, and measures a folder again when something inside it changes. After a scan the sizes come from the scan.
 - **Your bookmarks, and where you have been.** `Ctrl+D`, or the star beside the path, keeps the open folder in the rail, and takes it out again. Under the bookmarks the rail shows the folders you stopped in last, and `Ctrl+G` lists them with the bookmarks: pick one and you are there. A folder you only pass through on the way to another does not count. The bookmarks are kept with your settings, and the folders you have been in next to them, in `%APPDATA%\Estiba\visited.json`.
 - **Go to a folder by typing part of its name.** In that list, type a few letters and it narrows to the folders you have been in and the bookmarks whose name has them, like zoxide: the ones you go to most and went to last come first, so `Enter` is usually enough. A second word narrows by what the folder is in: `work notes` finds the `notes` under `work`.
+- **Every command by name.** `F1`, or `Commands` at the end of the status bar, lists what Estiba can do where you are, each with its keys. Type part of a name or a key, and `Enter` runs it.
 - **Open.** The source code is MIT licensed.
 
 Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
@@ -116,6 +117,7 @@ To open a folder at start, pass it: `cargo run --release -- D:\Photos`. It opens
 | `Ctrl+L`                     | Type a path                          |
 | `Ctrl+D`                     | Bookmark the open folder, or take it out of the bookmarks |
 | `Ctrl+G`                     | Go to a folder: type part of its name, `Enter` goes there, `Delete` forgets it |
+| `F1` `Ctrl+Shift+P` `?`      | List every command: type part of its name or its key, `Enter` runs it |
 | `Ctrl+H`                     | Show or hide hidden files            |
 | `Ctrl+1` `Ctrl+2` `Ctrl+3`   | Browse, disk usage, deletion list    |
 | `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab         |

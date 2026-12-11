@@ -19,12 +19,14 @@ use gpui::{
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
-    clip, deleted,
+    clip, commands, deleted,
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     instance,
     jump::Places,
-    media, mft, ops, pdf,
+    media, mft, ops,
+    palette::Palette,
+    pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -863,6 +865,7 @@ pub struct Estiba {
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
+    pub palette: Option<Palette>,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -961,6 +964,7 @@ impl Estiba {
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
             places: Places::load(&settings),
+            palette: None,
             sizes: Sizes::default(),
         };
         // The pane beside is read here. The one with the keys is read when
@@ -4308,8 +4312,50 @@ impl Estiba {
             self.input_key(key, typed, typing_control, plain, cx);
             return;
         }
+        if self.palette.is_some() {
+            self.palette_key(
+                key,
+                typed,
+                modifiers.shift,
+                typing_control,
+                plain,
+                window,
+                cx,
+            );
+            return;
+        }
 
-        if modifiers.control && !modifiers.alt {
+        // AltGr types a character. It holds no Ctrl and no Alt of a shortcut.
+        let (control, alt) = if alt_gr {
+            (false, false)
+        } else {
+            (modifiers.control, modifiers.alt)
+        };
+        let chord = commands::chord(key, typed, modifiers.shift, control, alt);
+        let command = self.command_for(&chord);
+        if alt_gr && command.is_none() {
+            return;
+        }
+        // A key that no row of the table has still gets here, so that one
+        // added without its row works until it has it. Give it the row: the
+        // list of commands only knows the table.
+        self.act(key, typed, modifiers.shift, control, alt, window, cx);
+    }
+
+    /// What a key does where no dialog, list or field takes it. `on_key` and
+    /// the list of commands both end here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn act(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        shift: bool,
+        control: bool,
+        alt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if control && !alt {
             match key {
                 "1" => self.set_mode(Mode::Browse),
                 "2" => self.set_mode(Mode::Disk),
@@ -4321,7 +4367,7 @@ impl Estiba {
                 "w" => self.close_tab(self.active, cx),
                 "tab" => {
                     let count = self.tabs.len();
-                    let next = if modifiers.shift {
+                    let next = if shift {
                         (self.active + count - 1) % count
                     } else {
                         (self.active + 1) % count
@@ -4331,7 +4377,8 @@ impl Estiba {
                 "l" => self.edit_path(),
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
-                "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
+                "p" if shift => self.toggle_palette(),
+                "s" if shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
                 "a" if self.mode == Mode::Disk && self.choosing_scan() => {
@@ -4348,16 +4395,16 @@ impl Estiba {
                 }
                 "a" if self.mode == Mode::Browse => self.run_action(Action::SelectAll, cx),
                 "i" if self.mode == Mode::Browse => self.run_action(Action::Invert, cx),
-                "c" if modifiers.shift && self.mode == Mode::Browse => {
+                "c" if shift && self.mode == Mode::Browse => {
                     self.run_action(Action::CopyAcross, cx);
                 }
-                "x" if modifiers.shift && self.mode == Mode::Browse => {
+                "x" if shift && self.mode == Mode::Browse => {
                     self.run_action(Action::MoveAcross, cx);
                 }
                 "c" if self.mode == Mode::Browse => self.run_action(Action::Copy, cx),
                 "x" if self.mode == Mode::Browse => self.run_action(Action::Cut, cx),
                 "v" if self.mode == Mode::Browse => self.run_action(Action::Paste, cx),
-                "n" if modifiers.shift && self.mode == Mode::Browse => {
+                "n" if shift && self.mode == Mode::Browse => {
                     self.run_action(Action::NewFolder, cx);
                 }
                 "z" => self.run_action(Action::Undo, cx),
@@ -4368,7 +4415,7 @@ impl Estiba {
             }
             return;
         }
-        if modifiers.alt {
+        if alt {
             match key {
                 "left" => self.go_back(),
                 "right" => self.go_forward(),
@@ -4382,11 +4429,16 @@ impl Estiba {
             return;
         }
 
+        if key == "f1" {
+            self.toggle_palette();
+            return;
+        }
+
         match self.mode {
-            Mode::Browse => self.browse_key(key, typed, modifiers.shift, window, cx),
+            Mode::Browse => self.browse_key(key, typed, shift, window, cx),
             Mode::Disk if typed == Some("/") && self.scan.is_some() => self.edit_filter(),
-            Mode::Disk => self.disk_key(key, modifiers.shift, cx),
-            Mode::Deletion => self.deletion_key(key, modifiers.shift, cx),
+            Mode::Disk => self.disk_key(key, shift, cx),
+            Mode::Deletion => self.deletion_key(key, shift, cx),
         }
     }
 
