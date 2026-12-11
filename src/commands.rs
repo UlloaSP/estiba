@@ -222,6 +222,12 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("browse.filter", "Filter this folder", &["/"], Scope::Browse),
     command(
+        "browse.checksums",
+        "Checksums of the file, then copy one",
+        &["#"],
+        Scope::Browse,
+    ),
+    command(
         "browse.menu",
         "Menu for the item under the cursor",
         &["shift+f10", "apps", "menu"],

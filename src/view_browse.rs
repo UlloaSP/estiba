@@ -880,11 +880,7 @@ impl Estiba {
             .as_ref()
             .and_then(|scan| scan.find(&entry.path).map(|node| (scan.clone(), node)));
 
-        let title = div()
-            .text_size(px(15.))
-            .line_height(px(20.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(entry.name.clone());
+        let title = self.preview_title(entry, cx);
 
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         facts.push(("Type", files::kind(entry)));
@@ -981,7 +977,8 @@ impl Estiba {
                             .child(label),
                     )
                     .child(clipped(value).flex_1())
-            }));
+            }))
+            .children(self.render_checksums(entry, cx));
 
         let path = entry.path.clone();
         let open_button = button("preview-open", "Open", ButtonKind::Plain, false).on_click(
@@ -1367,6 +1364,7 @@ impl Estiba {
                                 .size_full(),
                             ),
                     )
+                    .children(self.render_checksums(entry, cx))
                     .into_any_element()
             }
             Preview::Folder { entries, error } => {
