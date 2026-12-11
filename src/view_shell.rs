@@ -33,6 +33,7 @@ impl Render for Estiba {
         self.fit_panes(width);
         self.sync_watches(cx);
         self.sync_sizes(cx);
+        self.sync_far(cx);
         self.sync_session(cx);
         self.sync_visits(cx);
         self.sync_clipboard();
@@ -563,7 +564,7 @@ impl Estiba {
                 .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mode = Mode::Browse;
-                    this.navigate(root.clone(), None);
+                    this.open_place(root.clone(), cx);
                     cx.notify();
                 }))
                 .child(div().pt(px(1.)).child(icon(
@@ -638,7 +639,7 @@ impl Estiba {
                 .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mode = Mode::Browse;
-                    this.navigate(path.clone(), None);
+                    this.open_place(path.clone(), cx);
                     cx.notify();
                 }))
                 .child(icon(bookmark.icon, 16., TEXT_2))

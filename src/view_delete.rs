@@ -495,7 +495,12 @@ impl Estiba {
         let (title, explanation, proceed, kind) = if confirm.permanently {
             (
                 format!("Delete {items} permanently?"),
-                "These files skip the Recycle Bin and cannot be restored.",
+                match &confirm.no_bin {
+                    Some(place) => {
+                        format!("{place} has no Recycle Bin. These files cannot be restored.")
+                    }
+                    None => "These files skip the Recycle Bin and cannot be restored.".to_string(),
+                },
                 if confirm.total > 0 {
                     format!("Delete {} permanently", format_size(confirm.total))
                 } else {
@@ -507,9 +512,10 @@ impl Estiba {
             (
                 format!("Move {items} to the Recycle Bin?"),
                 if count == 1 {
-                    "It carries a warning. You can restore it from the Recycle Bin."
+                    "It carries a warning. You can restore it from the Recycle Bin.".to_string()
                 } else {
                     "Some of them carry a warning. You can restore them from the Recycle Bin."
+                        .to_string()
                 },
                 "Move to Recycle Bin".to_string(),
                 ButtonKind::Primary,

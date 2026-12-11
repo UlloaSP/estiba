@@ -30,7 +30,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [ ] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here
 - [ ] Recycle Bin as a folder, with restore
-- [ ] Network shares, WSL and long paths
+- [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
