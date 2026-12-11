@@ -26,6 +26,7 @@ impl Render for Estiba {
         self.sync_disk(cx);
         self.sync_cleanup(cx);
         self.sync_pdf(cx);
+        self.sync_previews(cx);
         self.fit_panes(width);
         self.sync_watches(cx);
         self.sync_session(cx);
@@ -650,6 +651,13 @@ impl Estiba {
             ],
             Mode::Browse if self.pdf.as_ref().is_some_and(|pdf| pdf.pages > 1) => &[
                 (", .", "Previous, next page"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
+            Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
+                (", .", "Back, forward in the bytes"),
                 ("M", "Mark for deletion"),
                 ("Space", "Select"),
                 ("F2", "Rename"),

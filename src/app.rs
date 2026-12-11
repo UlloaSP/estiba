@@ -23,6 +23,7 @@ use crate::{
     disk::{self, DiskView},
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     instance, media, mft, ops, pdf,
+    preview::Previews,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -63,6 +64,10 @@ pub enum Preview {
         language: Option<&'static str>,
         truncated: bool,
     },
+    /// The bytes of a file that has no other preview. What was read of them
+    /// is in [`Estiba::previews`].
+    Hex,
+    /// An empty file.
     Other,
 }
 
@@ -854,6 +859,7 @@ pub struct Estiba {
 
     pub updates: Updates,
     pub cleanup: Cleanup,
+    pub previews: Previews,
     pub session: session::Kept,
 }
 
@@ -950,6 +956,7 @@ impl Estiba {
                 feed: None,
             },
             cleanup: Cleanup::default(),
+            previews: Previews::default(),
             session: session::Kept::default(),
         };
         // The pane beside is read here. The one with the keys is read when
@@ -1591,8 +1598,9 @@ impl Estiba {
             Some(entry) if has_extension(&entry.name, "pdf") => Preview::Pdf,
             Some(entry) => match entry.category {
                 Category::Video | Category::Audio => Preview::Media,
-                Category::Archives | Category::Apps => Preview::Other,
-                _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Other),
+                _ if entry.size == 0 => Preview::Other,
+                Category::Archives | Category::Apps => Preview::Hex,
+                _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Hex),
             },
         };
         let document = match (&tab.preview, tab.current()) {
@@ -4399,6 +4407,8 @@ impl Estiba {
             }
             "," if self.pdf.is_some() => self.turn_page(-1),
             "." if self.pdf.is_some() => self.turn_page(1),
+            "," if self.previews.hex.is_some() => self.hex_page(-1),
+            "." if self.previews.hex.is_some() => self.hex_page(1),
             "s" if shift => self.set_sort(self.sort, cx),
             "s" => {
                 let position = SortKey::ALL

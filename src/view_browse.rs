@@ -1419,15 +1419,23 @@ impl Estiba {
                     })
                     .into_any_element()
             }
-            Preview::Other => {
-                let why = match entry.name.rsplit_once('.') {
-                    Some((stem, extension)) if !stem.is_empty() => {
-                        format!("No preview for .{} files yet.", extension.to_lowercase())
+            Preview::Hex => match &self.previews.hex {
+                Some(hex) if hex.path == entry.path => match hex.failed {
+                    Some(reason) => {
+                        nothing_to_show(frame, entry, title, reason.into(), fact_list, actions)
                     }
-                    _ => "No preview for this file.".to_string(),
-                };
-                nothing_to_show(frame, entry, title, why, fact_list, actions)
-            }
+                    None => self.render_hex(frame, title, entry, hex, cx),
+                },
+                _ => frame.into_any_element(),
+            },
+            Preview::Other => nothing_to_show(
+                frame,
+                entry,
+                title,
+                "This file is empty.".into(),
+                fact_list,
+                actions,
+            ),
         }
     }
 
