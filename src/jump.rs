@@ -308,6 +308,12 @@ impl Estiba {
     pub fn go_to_place(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.places.list = None;
         self.mode = Mode::Browse;
+        // One on another machine may only be out of reach, and asking it
+        // here would hold the window.
+        if crate::files::is_far(&folder) {
+            self.open_place(folder, cx);
+            return;
+        }
         let gone = !folder.is_dir() && folder.ancestors().last().is_some_and(Path::is_dir);
         self.navigate(folder.clone(), None);
         if gone && self.places.visited.forget(&folder) {

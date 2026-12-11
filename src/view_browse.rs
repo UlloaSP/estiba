@@ -1450,18 +1450,28 @@ impl Estiba {
                     })
                     .into_any_element()
             }
-            Preview::Other => {
-                let why = match entry.name.rsplit_once('.') {
-                    _ if entry.cloud => {
-                        "In the cloud, not on this disk. Opening it downloads it.".to_string()
+            Preview::Hex => match &self.previews.hex {
+                Some(hex) if hex.path == entry.path => match hex.failed {
+                    Some(reason) => {
+                        nothing_to_show(frame, entry, title, reason.into(), fact_list, actions)
                     }
-                    Some((stem, extension)) if !stem.is_empty() => {
-                        format!("No preview for .{} files yet.", extension.to_lowercase())
-                    }
-                    _ => "No preview for this file.".to_string(),
-                };
-                nothing_to_show(frame, entry, title, why, fact_list, actions)
-            }
+                    None => self.render_hex(frame, title, entry, hex, cx),
+                },
+                _ => frame.into_any_element(),
+            },
+            Preview::Other => nothing_to_show(
+                frame,
+                entry,
+                title,
+                if entry.cloud {
+                    "In the cloud, not on this disk. Opening it downloads it."
+                } else {
+                    "This file is empty."
+                }
+                .into(),
+                fact_list,
+                actions,
+            ),
         }
     }
 

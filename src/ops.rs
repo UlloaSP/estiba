@@ -22,14 +22,69 @@ use windows::{
     Win32::{
         Foundation::HANDLE,
         Storage::FileSystem::{
-            COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
+            COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, GetDriveTypeW,
             LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE,
         },
+        UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW},
     },
     core::PCWSTR,
 };
 
+use crate::listing;
+
 const ERROR_NOT_SAME_DEVICE: i32 = 17;
+const DRIVE_REMOTE: u32 = 4;
+
+/// The drive or the share a path is on, as Windows wants it named: with the
+/// backslash at the end.
+fn volume_of(path: &Path) -> Option<PathBuf> {
+    let root = path.ancestors().last()?;
+    let mut root = root.as_os_str().to_os_string();
+    if root.is_empty() {
+        return None;
+    }
+    if !root.to_string_lossy().ends_with('\\') {
+        root.push("\\");
+    }
+    Some(PathBuf::from(root))
+}
+
+/// Whether what is deleted at `path` has a Recycle Bin to go to. A network
+/// share has none, nor has WSL, nor most memory sticks: asked to recycle
+/// there, Windows deletes for good and says nothing.
+pub fn has_bin(path: &Path) -> bool {
+    let Some(volume) = volume_of(path) else {
+        return false;
+    };
+    let name: Vec<u16> = volume.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut bin = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetDriveTypeW(PCWSTR(name.as_ptr())) != DRIVE_REMOTE
+            && SHQueryRecycleBinW(PCWSTR(name.as_ptr()), &mut bin).is_ok()
+    }
+}
+
+/// The paths that have no Recycle Bin to go to, and the first place found
+/// without one, named as the user knows it.
+pub fn without_bin(paths: &[PathBuf]) -> Option<(String, Vec<PathBuf>)> {
+    let mut known: HashMap<PathBuf, bool> = HashMap::new();
+    let mut place = None;
+    let mut lost = Vec::new();
+    for path in paths {
+        let Some(volume) = volume_of(path) else {
+            continue;
+        };
+        if !*known.entry(volume.clone()).or_insert_with(|| has_bin(path)) {
+            let name = || volume.to_string_lossy().trim_end_matches('\\').to_string();
+            place.get_or_insert_with(name);
+            lost.push(path.clone());
+        }
+    }
+    place.map(|place| (place, lost))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -297,13 +352,6 @@ pub fn rename_all(
     (done, failures)
 }
 
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
-
 /// Bytes in `path`, not following links. Stops early when cancelled.
 fn measure(path: &Path, progress: &Progress) -> u64 {
     if progress.cancel.load(Ordering::Relaxed) {
@@ -373,7 +421,7 @@ fn copy_file(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
         progress,
         counted: 0,
     };
-    let (from_wide, to_wide) = (wide(from), wide(to));
+    let (from_wide, to_wide) = (listing::wide(from), listing::wide(to));
     let copied = unsafe {
         CopyFileExW(
             PCWSTR(from_wide.as_ptr()),
@@ -464,6 +512,10 @@ pub fn transfer(
     progress: &Progress,
 ) -> Outcome {
     transfer_with(kind, sources, folder, clash, progress, &|path| {
+        // Without a bin Windows would delete what is there for good.
+        if !has_bin(path) {
+            return Err("There is no Recycle Bin here to put it in.".to_string());
+        }
         trash::delete(path).map_err(|error| error.to_string())
     })
 }
@@ -594,6 +646,54 @@ mod tests {
         fs::write(folder.join("from/album/cover.png"), vec![1u8; 500]).unwrap();
         fs::write(folder.join("from/notes.txt"), b"hello").unwrap();
         folder
+    }
+
+    #[test]
+    fn a_copy_goes_through_a_path_longer_than_the_old_limit() {
+        let folder = scratch("long");
+        let mut deep = folder.clone();
+        for level in 0..5 {
+            deep.push(format!(
+                "{level}-a-folder-with-a-name-of-about-sixty-characters-to-go-deep"
+            ));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        assert!(deep.as_os_str().len() > 300);
+        fs::write(deep.join("crate.txt"), b"tea").unwrap();
+        let to = deep.join("hold");
+        fs::create_dir(&to).unwrap();
+
+        let outcome = transfer(
+            Kind::Copy,
+            &[deep.join("crate.txt")],
+            &to,
+            Clash::KeepBoth,
+            &Progress::default(),
+        );
+        let copied = fs::read(to.join("crate.txt"));
+        fs::remove_dir_all(&folder).unwrap();
+
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(copied.unwrap(), b"tea");
+    }
+
+    #[test]
+    fn a_share_has_no_recycle_bin() {
+        assert_eq!(
+            volume_of(Path::new(r"\\server\hold\crates\tea.txt")),
+            Some(PathBuf::from(r"\\server\hold\"))
+        );
+        assert_eq!(
+            volume_of(Path::new(r"C:\crates")),
+            Some(PathBuf::from(r"C:\"))
+        );
+        assert_eq!(volume_of(Path::new("crates")), None);
+
+        let far = PathBuf::from(r"\\localhost\C$\crates\tea.txt");
+        assert!(!has_bin(&far));
+        let (place, lost) = without_bin(std::slice::from_ref(&far)).unwrap();
+        assert_eq!(place, r"\\localhost\C$");
+        assert_eq!(lost, [far]);
     }
 
     #[test]
