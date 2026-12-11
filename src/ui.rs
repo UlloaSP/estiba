@@ -1,8 +1,9 @@
 //! Small shared pieces of the interface.
 
 use gpui::{
-    Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful, Styled, Svg, div,
-    prelude::FluentBuilder, px, svg,
+    App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, Stateful, Styled, Svg, Window, div, prelude::FluentBuilder, px,
+    svg,
 };
 
 use crate::theme::*;
@@ -213,4 +214,81 @@ pub fn editing(text: &str, caret: usize, selection: Option<std::ops::Range<usize
 /// full-width holds them.
 pub fn list_item(row: impl gpui::IntoElement) -> Div {
     div().w_full().child(row)
+}
+
+pub const PICKER_W: f32 = 560.;
+/// How many rows of a picker show before it scrolls.
+pub const PICKER_ROWS: usize = 12;
+
+/// A list that opens over the window, centred under the toolbar, with a
+/// field at its top that narrows it. `nothing` is the line it shows when no
+/// row answers what was typed. A press outside it calls `close`.
+pub fn picker(
+    id: &'static str,
+    window_width: f32,
+    query: &str,
+    hint: &'static str,
+    nothing: Option<&'static str>,
+    rows: impl IntoElement,
+    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let field = div()
+        .h(px(30.))
+        .mb(px(6.))
+        .px(px(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(4.))
+        .bg(c(HOLD))
+        .border_1()
+        .border_color(c(BONE))
+        .child(icon("icons/search.svg", 14., TEXT_3))
+        .child(if query.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                .child(clipped(hint).text_color(c(TEXT_3)))
+        } else {
+            editing(query, query.len(), None)
+        });
+    div()
+        .id(id)
+        .occlude()
+        .absolute()
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, close)
+        .child(
+            div()
+                .id((id, 1usize))
+                .occlude()
+                .absolute()
+                .top(px(TITLE_BAR_H + TOOLBAR_H + 8.))
+                .left(px(((window_width - PICKER_W) / 2.).max(8.)))
+                .w(px(PICKER_W))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .rounded(px(6.))
+                .bg(c(DECK))
+                .border_1()
+                .border_color(c(LINE_2))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(field)
+                .when_some(nothing, |panel, nothing| {
+                    panel.child(
+                        div()
+                            .px(px(8.))
+                            .pb(px(4.))
+                            .text_color(c(TEXT_3))
+                            .child(nothing),
+                    )
+                })
+                .child(rows),
+        )
 }

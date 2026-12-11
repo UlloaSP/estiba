@@ -48,7 +48,7 @@ Take what follows as good defaults, not hard rules. What the maintainer asks for
 The most common defect here is a change that works in the view you tested and is missing in the others. Before you call a change done, walk this list and say which entries applied:
 
 - **Views.** Browse, Disk usage and Deletion list. A mark made in one shows in the other two. Sizes from a scan show in Browse.
-- **Keyboard and mouse.** A new action needs a key in `Estiba::on_key`, something to click, a hint in the status bar, and a row in the README's key table.
+- **Keyboard and mouse.** A new action needs a key in `Estiba::on_key`, a row in the table of `src/commands.rs`, something to click, a hint in the status bar, and a row in the README's key table.
 - **Window sizes.** The window goes down to 960×600. Below 1200 wide, the rail shrinks to icons and the toolbar and legend shorten. Look at a small window and at a large one.
 - **After a deletion.** The tree, the treemap, the totals and the lists update without a new scan. Anything new that is computed from a scan has to do the same.
 - **Awkward content.** Long names, deep paths, empty folders, folders Windows will not open, and a real drive. A demo folder hides what a drive with 400,000 files shows.
@@ -102,6 +102,7 @@ Most changes need no new documentation. The code can be read.
 - `src/ops.rs`: copying, moving, renaming and making folders. `src/media.rs`: playing audio and video with what Windows ships. `src/pdf.rs`: the pages of a PDF as pictures, also from Windows. `src/photo.rs`: a picture file as pixels, upright and turned as asked. `src/thumb.rs`: the thumbnail Windows keeps for a file. `src/clip.rs`: the files on the Windows clipboard. `src/watch.rs`: hearing from Windows when a folder changes. `src/syntax.rs`: what to colour in a line of code. `src/update.rs`: finding, checking and installing a newer release. None of them knows about GPUI.
 - `src/settings.rs`: what is kept between runs. `src/settings_dialog.rs`: the rows of the settings dialog and what choosing in one does. A new setting is a field of `Choices` in the first and a `Row` in the second. `src/session.rs`: the open tabs as they are kept, and when they are written. `src/sizes.rs`: the sizes of the folders in a list where no scan covers them, measured in the background and kept. `src/instance.rs`: finding the Estiba that is already running and handing it a folder, without GPUI. `src/shell.rs`: the registry values that put Estiba in Explorer's menu and make it what opens folders, written and taken back, the same.
 - `src/places.rs`: the folders the user has been in, how often and when, without GPUI. `src/jump.rs`: the user's own bookmarks, the count of where they stop, and the list of folders to go to. `src/view_jump.rs` draws that list.
+- `src/commands.rs`: the table of commands: the name of each, its keys and where it applies. The key handler looks a key up in it, and the list of commands shows it. `src/palette.rs`: that list and its keys. `src/view_palette.rs` draws it.
 - `src/files.rs`: reading folders, drives, bookmarks, and formatting sizes and dates.
 - `src/theme.rs`: colours, sizes and the file categories.
 - `src/ui.rs`: the small pieces the views share, such as buttons, key hints and meters.
@@ -112,7 +113,7 @@ Most changes need no new documentation. The code can be read.
 ## Taste
 
 - State and behaviour live in `src/app.rs`. Views read the state and draw it.
-- Keys go through the one handler, `Estiba::on_key`. Do not add a second way to bind them.
+- Keys go through the one handler, `Estiba::on_key`. Do not add a second way to bind them. A key that is not a dialog's or a field's has a row in `src/commands.rs`: the list of commands shows that table and nothing else.
 - Colours and sizes are constants in `src/theme.rs`. A view does not invent its own.
 - A row in a `uniform_list` goes through `ui::list_item`. Without it, the row shrinks to its content.
 - Text that can grow gets a width and an ellipsis. A path keeps its end, since the end is what tells two paths apart.

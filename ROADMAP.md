@@ -22,7 +22,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Bulk rename
 - [x] User bookmarks and recent folders
 - [x] Jump to any folder by typing part of its name
-- [ ] Command palette: every action by name
+- [x] Command palette: every action by name
 - [ ] Search inside a folder and its subfolders, by name and by content
 - [ ] Flat view: every file under a folder in one list
 - [ ] Instant search by name across a whole drive (from the file table index)
