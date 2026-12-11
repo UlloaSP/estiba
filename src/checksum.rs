@@ -123,16 +123,16 @@ impl Md5 {
         tail[padding..padding + 8].copy_from_slice(&bits.to_le_bytes());
         self.update(&tail[..padding + 8]);
         let mut sum = [0; 16];
-        for (bytes, word) in sum.chunks_exact_mut(4).zip(self.state) {
-            bytes.copy_from_slice(&word.to_le_bytes());
+        for (bytes, word) in sum.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *bytes = word.to_le_bytes();
         }
         sum
     }
 
     fn block(&mut self, block: &[u8; 64]) {
         let mut words = [0u32; 16];
-        for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*bytes);
         }
         let [mut a, mut b, mut c, mut d] = self.state;
         for step in 0..64 {
