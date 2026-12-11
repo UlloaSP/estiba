@@ -156,6 +156,9 @@ fn entry_row(data: RowData) -> gpui::Div {
                 .text_color(c(name_color))
                 .when(cut, |name| name.opacity(0.45)),
         })
+        .when(entry.cloud && rename.is_none(), |row| {
+            row.child(icon("icons/cloud.svg", 12., size_color))
+        })
         .when_some(detail.filter(|_| rename.is_none()), |row, detail| {
             row.child(
                 div()
@@ -308,6 +311,21 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .rounded(px(3.))
                     .bg(c(HOLD))
                     .child(icon("icons/trash-2.svg", 12., DANGER)),
+            )
+        })
+        .when(entry.cloud, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .child(icon("icons/cloud.svg", 12., TEXT_2)),
             )
         })
 }
@@ -1434,6 +1452,9 @@ impl Estiba {
             }
             Preview::Other => {
                 let why = match entry.name.rsplit_once('.') {
+                    _ if entry.cloud => {
+                        "In the cloud, not on this disk. Opening it downloads it.".to_string()
+                    }
                     Some((stem, extension)) if !stem.is_empty() => {
                         format!("No preview for .{} files yet.", extension.to_lowercase())
                     }

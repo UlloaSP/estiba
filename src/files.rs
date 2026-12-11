@@ -18,7 +18,10 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::{listing, theme::Category};
+use crate::{
+    listing::{self, NOT_ON_THIS_DISK},
+    theme::Category,
+};
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
@@ -35,6 +38,9 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub hidden: bool,
+    /// Kept somewhere else, such as OneDrive, and fetched when it is read.
+    /// Nothing reads one unless the user asks for the file itself.
+    pub cloud: bool,
     pub category: Category,
 }
 
@@ -59,6 +65,7 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<Entry>> {
             size: if is_dir { 0 } else { meta.len() },
             modified: meta.modified().ok(),
             hidden: attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+            cloud: attributes & NOT_ON_THIS_DISK != 0,
         });
     }
     entries.sort_by(|a, b| {
@@ -86,6 +93,7 @@ pub fn entry_at(path: &Path) -> Option<Entry> {
         size: if is_dir { 0 } else { meta.len() },
         modified: meta.modified().ok(),
         hidden: meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        cloud: meta.file_attributes() & NOT_ON_THIS_DISK != 0,
     })
 }
 
@@ -480,6 +488,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_not_on_this_disk_says_so() {
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+
+        let dir = std::env::temp_dir().join(format!("estiba-cloud-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("here.txt"), b"tea").unwrap();
+        fs::write(dir.join("away.txt"), b"salt").unwrap();
+        let away = wide(dir.join("away.txt").as_os_str());
+        unsafe { SetFileAttributesW(PCWSTR(away.as_ptr()), FILE_ATTRIBUTE_OFFLINE) }.unwrap();
+
+        let listed = read_dir(&dir).unwrap();
+        let alone = entry_at(&dir.join("away.txt")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let cloud: Vec<(&str, bool)> = listed
+            .iter()
+            .map(|entry| (&*entry.name, entry.cloud))
+            .collect();
+        assert_eq!(cloud, [("away.txt", true), ("here.txt", false)]);
+        assert!(alone.cloud);
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!(format_size(0), "0 B");
         assert_eq!(format_size(1023), "1023 B");
@@ -516,6 +548,7 @@ mod tests {
             size: 0,
             modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age)),
             hidden: false,
+            cloud: false,
             category: Category::Other,
         };
         let entries = [

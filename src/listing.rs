@@ -27,6 +27,9 @@ use windows::{
 /// Set in the tag of a reparse point that stands for another file or folder:
 /// a symlink, a junction or a mounted volume.
 pub(crate) const NAME_SURROGATE: u32 = 0x2000_0000;
+/// The attributes of a file that is not here: offline, or kept in the cloud
+/// and fetched when it is opened or read. Reading one would download it.
+pub const NOT_ON_THIS_DISK: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 /// Between 1601, where Windows starts counting, and 1970, in units of 100 ns.
 const TO_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 const BUFFER_BYTES: usize = 64 * 1024;

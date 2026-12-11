@@ -23,7 +23,9 @@ use crate::{
     disk::{self, DiskView},
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
-    instance, media, mft, ops, pdf,
+    instance,
+    jump::Places,
+    media, mft, ops, pdf,
     scan::{self, Progress, Scan},
     session,
     settings::{self, Session, Settings},
@@ -864,6 +866,7 @@ pub struct Estiba {
     pub far: Far,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
+    pub places: Places,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -961,6 +964,7 @@ impl Estiba {
             },
             cleanup: Cleanup::default(),
             session: session::Kept::default(),
+            places: Places::load(&settings),
             sizes: Sizes::default(),
             far: Far::default(),
         };
@@ -1635,6 +1639,9 @@ impl Estiba {
                     error: Some(read_error(&error).into()),
                 },
             },
+            // Showing what is in a file that lives in the cloud would
+            // download it.
+            Some(entry) if entry.cloud => Preview::Other,
             Some(entry) if is_previewable_image(&entry.name) => Preview::Image,
             Some(entry) if has_extension(&entry.name, "pdf") => Preview::Pdf,
             Some(entry) => match entry.category {
@@ -3912,6 +3919,7 @@ impl Estiba {
             size: info.size,
             modified: info.modified,
             hidden: false,
+            cloud: false,
             category: info.category,
         })
     }
@@ -4315,6 +4323,10 @@ impl Estiba {
             self.clash_key(key, cx);
             return;
         }
+        if self.places.list.is_some() {
+            self.places_key(key, typed, typing_control, plain, cx);
+            return;
+        }
         if self.queue_panel.is_some() {
             self.queue_key(key, modifiers.control, cx);
             return;
@@ -4356,6 +4368,8 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "d" => self.toggle_bookmark(cx),
+                "g" => self.toggle_places(),
                 "s" if modifiers.shift && self.mode == Mode::Disk => self.save_map_picture(cx),
                 "s" if self.mode == Mode::Disk => self.export_scan(cx),
                 "o" if self.mode == Mode::Disk => self.open_saved_scan(cx),
