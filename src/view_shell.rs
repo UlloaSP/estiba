@@ -91,6 +91,9 @@ impl Render for Estiba {
             .when(self.places.list.is_some(), |root| {
                 root.child(self.render_places(window, cx))
             })
+            .when(self.palette.is_some(), |root| {
+                root.child(self.render_palette(window, cx))
+            })
             .when(self.confirm.is_some(), |root| {
                 root.child(self.render_confirm(cx))
             })
@@ -785,6 +788,7 @@ impl Estiba {
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
             ],
+            _ if self.palette.is_some() => &[("Enter", "Run it"), ("Esc", "Close")],
             Mode::Browse if self.viewer.is_some() => &[
                 ("← →", "Previous, next"),
                 ("Esc", "Close"),
@@ -972,9 +976,17 @@ impl Estiba {
             .chain(&drive)
             .map(|text| text_width(text) + 16.)
             .sum();
+        // The way to every command stays at the end of the bar, whatever
+        // else has to go.
+        let listing = self.places.list.is_some() || self.palette.is_some();
         let mut room = self.width
             - 24.
             - taken
+            - if listing {
+                0.
+            } else {
+                hint_width("?", "Commands")
+            }
             - if marked.is_some() { 17. } else { 0. }
             - if self.shown_job().is_some() { 380. } else { 0. }
             - if update_hint {
@@ -1039,6 +1051,18 @@ impl Estiba {
                 };
                 hint(key, label)
             }))
+            .when(!listing, |bar| {
+                bar.child(
+                    hint("?", "Commands")
+                        .id("show-commands")
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(c(TEXT)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_palette();
+                            cx.notify();
+                        })),
+                )
+            })
     }
 
     /// What can be done to the entry under the cursor, opened with a right

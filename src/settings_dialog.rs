@@ -147,6 +147,7 @@ impl Estiba {
         self.updates.panel = None;
         self.menu = None;
         self.input = None;
+        self.palette = None;
         if self.settings_dialog.is_some() {
             self.read_shell(cx);
         }
