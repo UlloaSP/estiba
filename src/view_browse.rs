@@ -9,11 +9,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, FontWeight,
-    HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, RenderImage, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, canvas, div,
-    fill, img, outline, point, prelude::FluentBuilder, px, relative, size, uniform_list,
+    AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase,
+    ExternalPaths, FontWeight, HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
+    RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    StyledText, Window, canvas, div, fill, img, outline, point, prelude::FluentBuilder, px,
+    relative, size, uniform_list,
 };
 
 use crate::{
@@ -743,6 +744,11 @@ impl Estiba {
             };
             column(head, list)
                 .id(if left { "pane-left" } else { "pane-right" })
+                .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(c(HOVER)))
+                .on_drop(cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
+                    this.dropped(left, dropped.paths(), cx);
+                    cx.notify();
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {

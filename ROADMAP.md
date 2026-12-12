@@ -27,7 +27,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Search inside a folder and its subfolders, by name and by content
 - [x] Flat view: every file under a folder in one list
 - [x] Instant search by name across a whole drive (from the file table index)
-- [ ] Windows shell context menu and drag and drop
+- [x] Windows shell context menu and drag and drop
 - [x] Archives opened as folders (zip, 7z, tar)
 - [x] Compress to zip and extract here
 - [x] Recycle Bin as a folder, with restore
