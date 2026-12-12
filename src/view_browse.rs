@@ -1184,6 +1184,7 @@ impl Estiba {
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         facts.push(("Type", files::kind(entry)));
         facts.extend(self.photo_facts(&entry.path));
+        facts.extend(self.document_facts(&entry.path));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
         if let Some(media) = media {
             let tags = &media.state.tags;
@@ -1681,6 +1682,7 @@ impl Estiba {
                     .children(self.render_checksums(entry, cx))
                     .into_any_element()
             }
+            Preview::Document => self.render_document(frame, title, entry, fact_list, actions, cx),
             Preview::Folder { entries, error } => {
                 let folders = entries.iter().filter(|child| child.is_dir).count() as u64;
                 let file_count = entries.len() as u64 - folders;
@@ -2086,7 +2088,7 @@ fn with_codec(codec: &str, rest: String) -> String {
     }
 }
 
-fn nothing_to_show(
+pub(crate) fn nothing_to_show(
     frame: gpui::Div,
     entry: &Entry,
     title: impl IntoElement,
