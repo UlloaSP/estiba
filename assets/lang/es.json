@@ -102,7 +102,7 @@
   "Renamed {} items.": "Se cambió el nombre de {} elementos.",
   "{} item kept its name: {}": "{} elemento conservó su nombre: {}",
   "{} items kept their names: {}": "{} elementos conservaron su nombre: {}",
-  "{} path copied.": "{} ruta copiada.",
+  "Path copied.": "Ruta copiada.",
   "{} paths copied.": "{} rutas copiadas.",
   "Gave {} name back.": "Se devolvió {} nombre.",
   "Gave {} names back.": "Se devolvieron {} nombres.",

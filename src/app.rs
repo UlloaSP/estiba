@@ -3726,7 +3726,7 @@ impl Estiba {
                 let paths: Vec<PathBuf> =
                     self.targets().into_iter().map(|entry| entry.path).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(outside::as_text(&paths)));
-                self.notice = Some(tn!(paths.len(), "{} path copied.", "{} paths copied.").into());
+                self.notice = Some(tn!(paths.len(), "Path copied.", "{} paths copied.").into());
             }
             Action::Terminal => {
                 let dir = self.tab().dir.clone();
