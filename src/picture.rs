@@ -27,7 +27,7 @@ use windows::{
 use crate::{
     files::format_size,
     scan::Scan,
-    theme::{GROUP_1, GROUP_2, HOLD, LINE_2, TEXT, TEXT_2, TILE_TEXT},
+    theme::{self, GROUP_1, GROUP_2, HOLD, LINE_2, TEXT, TEXT_2, TILE_TEXT, Theme},
     treemap::{FREE_SPACE, Rect, Tile, TileKind},
 };
 
@@ -225,7 +225,8 @@ impl Drop for Canvas {
 /// Draws `tiles`, laid out for a map `width` by `height`, under a line with
 /// the `place` the map is of on the left and `facts` about it on the right.
 /// `scale` is how many pixels one unit of the layout takes. `None` when
-/// Windows would not give a surface to draw on.
+/// Windows would not give a surface to draw on. The colours are those of the
+/// theme in force, as the map in the window has them.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     scan: &Scan,
@@ -237,7 +238,33 @@ pub fn draw(
     place: &str,
     facts: &str,
 ) -> Option<Picture> {
+    draw_in(
+        theme::theme(),
+        scan,
+        tiles,
+        width,
+        height,
+        scale,
+        free,
+        place,
+        facts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_in(
+    worn: Theme,
+    scan: &Scan,
+    tiles: &[Tile],
+    width: f32,
+    height: f32,
+    scale: f32,
+    free: u64,
+    place: &str,
+    facts: &str,
+) -> Option<Picture> {
     let canvas = Canvas::new(width, height + CAPTION_H, scale)?;
+    let of = |dark: u32| theme::shade_in(worn, dark);
     canvas.fill(
         Rect {
             x: 0.,
@@ -245,18 +272,26 @@ pub fn draw(
             w: width,
             h: height + CAPTION_H,
         },
-        HOLD,
+        of(HOLD),
     );
     let facts_width = (facts.chars().count() as f32 * 7.).min(width * 0.6);
     let place_width = width - facts_width - 24.;
-    canvas.line(place, 6., 6., place_width, false, TEXT, DT_PATH_ELLIPSIS);
+    canvas.line(
+        place,
+        6.,
+        6.,
+        place_width,
+        false,
+        of(TEXT),
+        DT_PATH_ELLIPSIS,
+    );
     canvas.line(
         facts,
         width - facts_width - 6.,
         6.,
         facts_width,
         false,
-        TEXT_2,
+        of(TEXT_2),
         DT_RIGHT | DT_END_ELLIPSIS,
     );
 
@@ -272,15 +307,22 @@ pub fn draw(
         };
         match tile.kind {
             TileKind::Group { depth, header } => {
-                canvas.fill(rect, if depth <= 1 { GROUP_1 } else { GROUP_2 });
+                canvas.fill(rect, of(if depth <= 1 { GROUP_1 } else { GROUP_2 }));
                 if header {
                     let info = scan.node(tile.node);
                     let label = format!("{}  {}", info.name, format_size(info.size));
-                    canvas.text(&label, rect.x + 4., rect.y + 1., rect.w - 8., false, TEXT_2);
+                    canvas.text(
+                        &label,
+                        rect.x + 4.,
+                        rect.y + 1.,
+                        rect.w - 8.,
+                        false,
+                        of(TEXT_2),
+                    );
                 }
             }
             TileKind::Leaf if tile.node == FREE_SPACE => {
-                canvas.fill(rect, LINE_2);
+                canvas.fill(rect, of(LINE_2));
                 canvas.fill(
                     Rect {
                         x: rect.x + 1.,
@@ -288,18 +330,25 @@ pub fn draw(
                         w: rect.w - 2.,
                         h: rect.h - 2.,
                     },
-                    HOLD,
+                    of(HOLD),
                 );
                 if rect.w >= 58. && rect.h >= 34. {
                     let width = rect.w - 10.;
-                    canvas.text("Free space", rect.x + 5., rect.y + 3., width, true, TEXT_2);
+                    canvas.text(
+                        "Free space",
+                        rect.x + 5.,
+                        rect.y + 3.,
+                        width,
+                        true,
+                        of(TEXT_2),
+                    );
                     let size = format_size(free);
-                    canvas.text(&size, rect.x + 5., rect.y + 16., width, false, TEXT_2);
+                    canvas.text(&size, rect.x + 5., rect.y + 16., width, false, of(TEXT_2));
                 }
             }
             TileKind::Rest => {
                 let color = scan.node(tile.node).category.color();
-                canvas.fill(face, blend(color, GROUP_2, 0.55));
+                canvas.fill(face, blend(color, of(GROUP_2), 0.55));
             }
             TileKind::Leaf => {
                 if rect.w < 2. || rect.h < 2. {
@@ -309,10 +358,11 @@ pub fn draw(
                 canvas.fill(face, info.category.color());
                 if rect.w >= 58. && rect.h >= 17. {
                     let width = rect.w - 9.;
-                    canvas.text(&info.name, rect.x + 4., rect.y + 2., width, true, TILE_TEXT);
+                    let ink = of(TILE_TEXT);
+                    canvas.text(&info.name, rect.x + 4., rect.y + 2., width, true, ink);
                     if rect.h >= 30. {
                         let size = format_size(info.size);
-                        canvas.text(&size, rect.x + 4., rect.y + 15., width, false, TILE_TEXT);
+                        canvas.text(&size, rect.x + 4., rect.y + 15., width, false, ink);
                     }
                 }
             }
@@ -358,7 +408,9 @@ mod tests {
             h: 100.,
         };
         let tiles = treemap::layout(&scan, scan::ROOT, area, 0);
-        let picture = draw(&scan, &tiles, 200., 100., 2., 0, "film", "9 KB").unwrap();
+        let drawn =
+            |worn: Theme| draw_in(worn, &scan, &tiles, 200., 100., 2., 0, "film", "9 KB").unwrap();
+        let picture = drawn(Theme::Dark);
         assert_eq!((picture.width, picture.height), (400, 252));
         assert_eq!(picture.rgb.len(), 400 * 252 * 3);
 
@@ -374,5 +426,18 @@ mod tests {
         // caption's strip.
         assert_eq!(at(300, 200), [0xB4, 0x8C, 0xE6]);
         assert_eq!(at(398, 2), [0x1A, 0x20, 0x1F]);
+
+        // In another theme the tile is the same and what is around it is not.
+        let picture = drawn(Theme::Light);
+        let at = |x: usize, y: usize| {
+            let start = (y * 400 + x) * 3;
+            [
+                picture.rgb[start],
+                picture.rgb[start + 1],
+                picture.rgb[start + 2],
+            ]
+        };
+        assert_eq!(at(300, 200), [0xB4, 0x8C, 0xE6]);
+        assert_eq!(at(398, 2), [0xF4, 0xF6, 0xF5]);
     }
 }

@@ -49,6 +49,7 @@ pub struct Choices {
     pub start_folder: Option<PathBuf>,
     pub enter: OnEnter,
     pub space: OnSpace,
+    pub theme: Look,
 }
 
 /// What a start opens.
@@ -69,6 +70,19 @@ pub enum OnEnter {
     Open,
     /// Gives it the whole window.
     Fill,
+}
+
+/// The theme the window wears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    #[default]
+    Dark,
+    Light,
+    Contrast,
+    /// Light or dark as Windows is, and high contrast while Windows is in
+    /// one of its contrast themes.
+    Windows,
 }
 
 /// What Space does in a folder.
@@ -239,6 +253,7 @@ mod tests {
                 start_folder: Some(PathBuf::from(r"C:\one")),
                 enter: OnEnter::Fill,
                 space: OnSpace::Look,
+                theme: Look::Windows,
             },
         };
         write(&path, &settings).unwrap();

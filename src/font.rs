@@ -9,7 +9,7 @@ use std::{fmt::Write as _, path::Path};
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder, name_id};
 
-use crate::theme::TEXT;
+use crate::theme::{self, TEXT};
 
 pub const UNREADABLE: &str = "This font could not be read.";
 pub const UNDRAWABLE: &str = "Estiba cannot draw this font.";
@@ -262,9 +262,12 @@ fn specimen(face: &Face, width: f32, height: f32) -> String {
         // A font of symbols, or of another script: the signs it has.
         page.write(&signs(face), 28.);
     }
+    // The colour of the text in the theme in force. A change of theme has
+    // the specimen drawn again.
+    let ink = theme::shade(TEXT);
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width:.0}\" height=\"{height:.0}\" \
-         viewBox=\"0 0 {width:.0} {height:.0}\"><path fill=\"#{TEXT:06X}\" d=\"{}\"/></svg>",
+         viewBox=\"0 0 {width:.0} {height:.0}\"><path fill=\"#{ink:06X}\" d=\"{}\"/></svg>",
         page.path
     )
 }
