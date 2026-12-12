@@ -24,6 +24,7 @@ mod instance;
 mod jump;
 mod keys;
 mod listing;
+mod look;
 mod media;
 mod mft;
 mod ops;
@@ -109,6 +110,7 @@ fn main() {
                 },
                 |window, cx| {
                     let view = cx.new(app::Estiba::new);
+                    view.update(cx, |app, cx| app.follow_windows(window, cx));
                     if let Some(others) = others {
                         view.update(cx, |app, cx| app.hear_other_copies(others, window, cx));
                     }

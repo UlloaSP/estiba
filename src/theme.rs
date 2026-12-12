@@ -1,4 +1,9 @@
 //! Colour and size tokens. `design/DESIGN.md` is the source of truth.
+//!
+//! The colour constants are the dark theme, and they are the names the views
+//! use in every theme: `c` gives the colour a name has in the theme in force.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 
@@ -47,6 +52,12 @@ pub const CODE_NUMBER: u32 = 0xE9A86B;
 pub const CODE_FUNCTION: u32 = 0x8DB6F2;
 pub const CODE_MACRO: u32 = 0xE796BC;
 pub const CLOSE_HOVER: u32 = 0xC42B1C;
+/// Text on `DANGER_FILL`.
+pub const ON_DANGER: u32 = 0xFFFFFF;
+/// The outline of the tile the keys are on, with `TILE_TEXT` inside it. A
+/// tile wears the same colours in every theme, and so does what is drawn on
+/// one: this, `tile_hover` and `hatch`.
+pub const TILE_CURSOR: u32 = 0xF4F7F5;
 
 pub const TITLE_BAR_H: f32 = 36.;
 pub const TOOLBAR_H: f32 = 44.;
@@ -82,12 +93,137 @@ pub const GRID_ROW_H: f32 = 120.;
 pub const GRID_THUMB_H: f32 = 84.;
 pub const GRID_PAD: f32 = 6.;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    /// High contrast: black surfaces, white text, lines that can be seen.
+    Contrast,
+}
+
+static IN_FORCE: AtomicU8 = AtomicU8::new(Theme::Dark as u8);
+
+pub fn theme() -> Theme {
+    match IN_FORCE.load(Ordering::Relaxed) {
+        1 => Theme::Light,
+        2 => Theme::Contrast,
+        _ => Theme::Dark,
+    }
+}
+
+/// Puts a theme in force for everything drawn from now on. True when it is
+/// another than before, which is when the window has to be drawn again.
+pub fn set_theme(theme: Theme) -> bool {
+    IN_FORCE.swap(theme as u8, Ordering::Relaxed) != theme as u8
+}
+
+/// A dark colour, and what stands in its place in the light theme and in
+/// high contrast. A colour without a row is the same in all three.
+///
+/// `GROUP_1` has the value of `METER_TRACK` and so shares its row. The last
+/// rows are the file categories: on a light surface an icon or a meter in
+/// the colour of a tile is too pale to see, so there they are a deeper shade
+/// of the same hue. `tile_color` gives the colour without looking here.
+const SHADES: [(u32, u32, u32); 51] = [
+    (CHROME, 0xDCE1DE, 0x000000),
+    (HOLD, 0xF4F6F5, 0x000000),
+    (DECK, 0xE8ECEA, 0x121615),
+    (HOVER, 0xE2E7E4, 0x232B29),
+    (RAISED, 0xFFFFFF, 0x232B29),
+    (RAISED_HOVER, 0xEDF1EF, 0x37423F),
+    (LINE, 0xD3DAD6, 0x75827E),
+    (LINE_2, 0xB9C3BE, 0xC9D1CE),
+    (METER_TRACK, 0xD9DFDC, 0x2A3230),
+    (METER_TRACK_ON_BONE, 0x0C1211, 0x586360),
+    (WAVE_REST, 0xB4BEBA, 0x75827E),
+    (TEXT, 0x18201E, 0xFFFFFF),
+    (TEXT_2, 0x55625E, 0xD5DCD9),
+    (TEXT_3, 0x7D8985, 0xA9B3AF),
+    (BONE, 0x1F2A28, 0xFFFFFF),
+    (BONE_HOVER, 0x2F3D3A, 0xE3E8E5),
+    (ON_BONE, 0xF1F4F2, 0x000000),
+    (ON_BONE_2, 0xB4BFBA, 0x333D3A),
+    (TRAIL, 0xD3DCD8, 0x2E3836),
+    (SELECT, 0xCFE0EA, 0x153B52),
+    (SELECT_2, 0x7FB0CC, 0x1D6FA3),
+    (DANGER, 0xC42F38, 0xFF6B72),
+    (DANGER_ON_BONE, 0xFF7A81, 0xB3202A),
+    (DANGER_FILL, 0xC42F38, 0xFF6B72),
+    (DANGER_FILL_HOVER, 0xAD242D, 0xFF8A90),
+    (DANGER_WASH, 0xF8E1E2, 0x4A1518),
+    (DANGER_LINE, 0xDFA0A4, 0xFF6B72),
+    (TILE_TEXT, 0x121817, 0x000000),
+    (FOLDER_METER, 0x6B7774, 0xC9D1CE),
+    (GROUP_2, 0xE3E8E5, 0x1C2220),
+    (TAB_HOVER, 0xE2E7E4, 0x1A201F),
+    (GUTTER_TEXT, 0x97A29E, 0xA9B3AF),
+    (CODE_KEYWORD, 0x6F3FB5, 0xD4B8FF),
+    (CODE_TYPE, 0x0F6B5A, 0x8FE3CF),
+    (CODE_STRING, 0x7A4E08, 0xF0CC8F),
+    (CODE_COMMENT, 0x66726D, 0xA9B3AF),
+    (CODE_NUMBER, 0x9A4A0C, 0xFFB87A),
+    (CODE_FUNCTION, 0x2452AD, 0xA8CBFF),
+    (CODE_MACRO, 0xA62E69, 0xFFAFD2),
+    (CLOSE_HOVER, 0xF4A9A2, 0xA8200F),
+    (ON_DANGER, 0xFFFFFF, 0x000000),
+    (TILE_CURSOR, 0xF4F7F5, 0xFFFFFF),
+    (Category::Video.color(), 0x8059AE, 0xB48CE6),
+    (Category::Images.color(), 0x03806B, 0x4FBFA5),
+    (Category::Audio.color(), 0x9F6804, 0xE9A23B),
+    (Category::Documents.color(), 0x3D6AB8, 0x6FA0F2),
+    (Category::Archives.color(), 0x8C7040, 0xCDB07E),
+    (Category::Code.color(), 0x538517, 0x93C963),
+    (Category::Apps.color(), 0xAB537D, 0xEB8DB8),
+    (Category::System.color(), 0x566571, 0x7D8C99),
+    (Category::Other.color(), 0x76675A, 0xA8978A),
+];
+
+/// What a dark colour is in `theme`.
+pub fn shade_in(theme: Theme, dark: u32) -> u32 {
+    if theme == Theme::Dark {
+        return dark;
+    }
+    match SHADES.iter().find(|row| row.0 == dark) {
+        Some(row) if theme == Theme::Light => row.1,
+        Some(row) => row.2,
+        None => dark,
+    }
+}
+
+/// What a dark colour is in the theme in force, for what is not drawn by
+/// GPUI.
+pub fn shade(dark: u32) -> u32 {
+    shade_in(theme(), dark)
+}
+
 pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
+    rgb(shade(hex)).into()
 }
 
 pub fn scrim() -> Rgba {
-    rgba(0x0A0D0C9E)
+    rgba(match theme() {
+        Theme::Dark => 0x0A0D0C9E,
+        Theme::Light => 0x18201E66,
+        Theme::Contrast => 0x000000C7,
+    })
+}
+
+/// The colour of a category as a tile and its swatch in the legend wear it:
+/// the same in every theme, with `TILE_TEXT` on it.
+pub fn tile_color(category: Category) -> Hsla {
+    rgb(category.color()).into()
+}
+
+/// The stripes over a tile that is marked.
+pub fn hatch() -> Rgba {
+    rgba(0x1216159E)
+}
+
+/// The outline of the tile under the pointer.
+pub fn tile_hover() -> Rgba {
+    rgba(0xFFFFFFD9)
 }
 
 /// What a file is, judged by its extension alone. Each category owns one
@@ -121,7 +257,7 @@ impl Category {
         Category::Other,
     ];
 
-    pub fn color(self) -> u32 {
+    pub const fn color(self) -> u32 {
         match self {
             Category::Video => 0xB48CE6,
             Category::Images => 0x4FBFA5,
@@ -223,6 +359,178 @@ impl Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::Contrast];
+
+    /// The contrast of two colours as WCAG counts it, from 1 to 21.
+    fn contrast(one: u32, other: u32) -> f32 {
+        let light = |hex: u32| {
+            let part = |shift: u32| {
+                let value = ((hex >> shift) & 0xFF) as f32 / 255.;
+                if value <= 0.03928 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        };
+        let (one, other) = (light(one), light(other));
+        (one.max(other) + 0.05) / (one.min(other) + 0.05)
+    }
+
+    #[test]
+    fn every_colour_has_a_row_and_no_row_is_there_twice() {
+        let named = [
+            CHROME,
+            HOLD,
+            DECK,
+            HOVER,
+            RAISED,
+            RAISED_HOVER,
+            LINE,
+            LINE_2,
+            METER_TRACK,
+            METER_TRACK_ON_BONE,
+            WAVE_REST,
+            TEXT,
+            TEXT_2,
+            TEXT_3,
+            BONE,
+            BONE_HOVER,
+            ON_BONE,
+            ON_BONE_2,
+            TRAIL,
+            SELECT,
+            SELECT_2,
+            DANGER,
+            DANGER_ON_BONE,
+            DANGER_FILL,
+            DANGER_FILL_HOVER,
+            DANGER_WASH,
+            DANGER_LINE,
+            TILE_TEXT,
+            FOLDER_METER,
+            GROUP_1,
+            GROUP_2,
+            TAB_HOVER,
+            GUTTER_TEXT,
+            CODE_KEYWORD,
+            CODE_TYPE,
+            CODE_STRING,
+            CODE_COMMENT,
+            CODE_NUMBER,
+            CODE_FUNCTION,
+            CODE_MACRO,
+            CLOSE_HOVER,
+            ON_DANGER,
+            TILE_CURSOR,
+        ];
+        let categories = Category::ALL.map(Category::color);
+        for colour in named.iter().chain(&categories) {
+            assert!(
+                SHADES.iter().any(|row| row.0 == *colour),
+                "{colour:06X} has no row"
+            );
+        }
+        for (at, row) in SHADES.iter().enumerate() {
+            assert!(
+                SHADES[..at].iter().all(|other| other.0 != row.0),
+                "{:06X} has two rows",
+                row.0
+            );
+        }
+        assert_eq!(shade_in(Theme::Dark, TEXT), TEXT);
+        assert_eq!(shade_in(Theme::Light, TEXT), 0x18201E);
+        assert_eq!(shade_in(Theme::Contrast, TEXT), 0xFFFFFF);
+        assert_eq!(shade_in(Theme::Light, 0x123456), 0x123456);
+    }
+
+    #[test]
+    fn text_can_be_read_on_every_surface_of_every_theme() {
+        for theme in THEMES {
+            let on =
+                |text: u32, surface: u32| contrast(shade_in(theme, text), shade_in(theme, surface));
+            let high = theme == Theme::Contrast;
+            for surface in [CHROME, HOLD, DECK, HOVER, RAISED, TRAIL, SELECT, GROUP_1] {
+                assert!(on(TEXT, surface) >= 7., "{theme:?} text on {surface:06X}");
+                let least = if high { 7. } else { 4.1 };
+                assert!(
+                    on(TEXT_2, surface) >= least,
+                    "{theme:?} text-2 on {surface:06X}: {}",
+                    on(TEXT_2, surface)
+                );
+            }
+            for surface in [CHROME, HOLD, DECK] {
+                let least = if high { 7. } else { 2.7 };
+                assert!(
+                    on(TEXT_3, surface) >= least,
+                    "{theme:?} text-3 on {surface:06X}: {}",
+                    on(TEXT_3, surface)
+                );
+                let least = if high { 6.5 } else { 4.1 };
+                assert!(
+                    on(DANGER, surface) >= least,
+                    "{theme:?} danger on {surface:06X}: {}",
+                    on(DANGER, surface)
+                );
+                for code in [
+                    CODE_KEYWORD,
+                    CODE_TYPE,
+                    CODE_STRING,
+                    CODE_NUMBER,
+                    CODE_FUNCTION,
+                    CODE_MACRO,
+                ] {
+                    assert!(on(code, surface) >= 4.5, "{theme:?} code {code:06X}");
+                }
+            }
+            assert!(on(ON_BONE, BONE) >= 7., "{theme:?} on-bone");
+            assert!(on(ON_BONE_2, BONE) >= 4.5, "{theme:?} on-bone-2");
+            assert!(on(DANGER_ON_BONE, BONE) >= 4.4, "{theme:?} danger on bone");
+            assert!(on(ON_DANGER, DANGER_FILL) >= 4.5, "{theme:?} on danger");
+            assert!(
+                on(ON_DANGER, DANGER_FILL_HOVER) >= 4.,
+                "{theme:?} on danger"
+            );
+            if high {
+                for surface in [CHROME, HOLD, DECK] {
+                    assert!(on(LINE, surface) >= 3., "a line on {surface:06X}");
+                    assert!(on(LINE_2, surface) >= 7., "a border on {surface:06X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_category_can_be_seen_on_every_surface_and_read_on_its_tile() {
+        for theme in THEMES {
+            for category in Category::ALL {
+                let tile = category.color();
+                assert!(
+                    contrast(shade_in(theme, TILE_TEXT), tile) >= 4.4,
+                    "{theme:?} the label on a tile of {category:?}"
+                );
+                let ink = shade_in(theme, tile);
+                for surface in [
+                    CHROME,
+                    HOLD,
+                    DECK,
+                    HOVER,
+                    RAISED,
+                    TRAIL,
+                    SELECT,
+                    METER_TRACK,
+                ] {
+                    let seen = contrast(ink, shade_in(theme, surface));
+                    assert!(
+                        seen >= 3.,
+                        "{theme:?} {category:?} on {surface:06X}: {seen}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn categories_by_extension() {
