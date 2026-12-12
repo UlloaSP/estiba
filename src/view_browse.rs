@@ -431,7 +431,8 @@ pub(crate) fn message(text: impl Into<SharedString>) -> gpui::Div {
         .items_center()
         .justify_center()
         .text_color(c(TEXT_3))
-        .child(text.into())
+        // A long one takes the lines it needs.
+        .child(div().min_w_0().text_center().child(text.into()))
 }
 
 impl Estiba {
@@ -558,7 +559,7 @@ impl Estiba {
             .gap(px(2.))
             // The narrowest pane has no room for these two beside the
             // orders. Their keys work in it all the same.
-            .when(own_width >= 330. && !in_bin, |buttons| {
+            .when(own_width >= 330. && !in_bin && !tab.packed, |buttons| {
                 buttons
                     .child(
                         head_button("search-below", "icons/folder-search.svg")
@@ -577,30 +578,29 @@ impl Estiba {
                             })),
                     )
             })
+            .when(!in_bin && !tab.packed, |buttons| {
+                buttons.child(head_button("new-folder", "icons/folder-plus.svg").on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.new_folder(cx);
+                        cx.notify();
+                    }),
+                ))
+            })
             .when(!in_bin, |buttons| {
-                buttons
-                    .child(head_button("new-folder", "icons/folder-plus.svg").on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.new_folder(cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        head_button(
-                            "layout",
-                            match tab.layout {
-                                Layout::Columns => "icons/columns-3.svg",
-                                Layout::Details => "icons/list.svg",
-                                Layout::Grid => "icons/layout-grid.svg",
-                            },
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.set_layout(this.tab().layout.next(), cx);
-                                cx.notify();
-                            },
-                        )),
+                buttons.child(
+                    head_button(
+                        "layout",
+                        match tab.layout {
+                            Layout::Columns => "icons/columns-3.svg",
+                            Layout::Details => "icons/list.svg",
+                            Layout::Grid => "icons/layout-grid.svg",
+                        },
                     )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.set_layout(this.tab().layout.next(), cx);
+                        cx.notify();
+                    })),
+                )
             })
             .when(split && own_width >= 330. && !in_bin, |buttons| {
                 buttons.child(
@@ -1439,6 +1439,9 @@ impl Estiba {
                     )
                     .on_click(act(Action::DeleteForever)),
                 )
+        } else if tab.packed {
+            // Nothing in an archive is a file another program can be handed.
+            div()
         } else {
             div()
                 .flex()
@@ -1923,10 +1926,12 @@ impl Estiba {
                 frame,
                 entry,
                 title,
-                if entry.cloud {
-                    "In the cloud, not on this disk. Opening it downloads it."
-                } else {
-                    "This file is empty."
+                match self.place_note() {
+                    Some(note) => note,
+                    None if entry.cloud => {
+                        "In the cloud, not on this disk. Opening it downloads it."
+                    }
+                    None => "This file is empty.",
                 }
                 .into(),
                 fact_list,

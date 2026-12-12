@@ -40,6 +40,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **In place of Explorer, if you want.** The settings can put **Open in Estiba** in the menu of a folder in Explorer (Windows 11 keeps it under "Show more options"), and can make Estiba what opens folders: `Win+E`, and a folder opened from another program, then come here. Both are your own settings in Windows, so nobody is asked for administrator rights, and both are taken back from the same place, with what was set before put back. Give folders back before you move or delete `estiba.exe`, or folders stop opening. A program that asks for Explorer by name, as a browser does for "Show in folder", still gets Explorer.
 - **The Recycle Bin first.** `Delete` moves files to the Recycle Bin. Deleting for good is a separate step that asks first and names the amount. A network share or a WSL folder has no Recycle Bin, and Windows would delete there for good without a word: Estiba says so and asks, as for any deletion that cannot be undone.
 - **The Recycle Bin as a folder.** `Ctrl+B`, or **Recycle Bin** in the rail, lists what is in it: each item with the folder it was deleted from, when, and its size, a folder with everything in it. The preview works there as anywhere. `R` puts what you picked back where it was; an item whose place something else has taken stays in the bin, and Estiba says so. `Delete` there deletes for good, after it asks. The rail says how much the bin holds.
+- **Archives as folders.** `Enter` on a zip, a 7z or a tar (plain, `.tar.gz` or `.tgz`) goes into it as into a folder: its folders and files with their sizes and dates, a folder with the size of everything in it, the filter, the orders and the three layouts. Nothing is unpacked to disk, and nothing in it can be changed. A text file shows in the preview, read straight from the archive. The path goes on through the archive, `D:\Backups\photos.zip\2024`, so it can be typed, bookmarked and handed to Estiba at start. An archive that is in the cloud is not downloaded to look inside.
 - **Network shares, WSL and long paths.** Type `\\server\share` or `\\wsl.localhost\Ubuntu` in the path field and browse, scan, copy and delete there. A place on another machine is asked in the background before it opens, and so are the network drives in the rail, so one that does not answer never holds the window. Paths longer than 260 characters work.
 - **A warning when it matters.** Estiba tells you when something belongs to Windows or to an installed program, and when a program has it open, with the program's name. You see it when you mark the item, in the deletion list, and before it is deleted. It warns and leaves the decision to you.
 - **Tabs, a filter, and a path you can type.** Estiba opens with the tabs you had last time, each on the file you left it on, with its second pane if it had one. Open a folder with Estiba while it is running and it becomes a tab in the window you have, not a second window. Sort a folder by name, size, date or type. Folders show their size while you browse, with no scan: Estiba measures the ones on show in the background, keeps what it found for the next visit, and measures a folder again when something inside it changes. After a scan the sizes come from the scan.
@@ -54,7 +55,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/). _Estiba_ is the Spanish
 - **Your own keys.** In that list, `F2` on a command, or a click on its keys, asks for a key and gives it to the command. Press a key the command already has and that one is taken away. `Delete`, or the arrow a changed command shows, gives it back the keys it started with. A key that another command uses in the same place is refused, with the name of that command. The status bar, the menu and the list name the keys as you left them, and they are kept with your settings.
 - **Open.** The source code is MIT licensed.
 
-Estiba is early. Archives opened as folders are not there yet. Neither are drag and drop with other apps, or scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
+Estiba is early. Drag and drop with other apps is not there yet, and neither are scans that read the NTFS file table. [ROADMAP.md](./ROADMAP.md) has the full list.
 
 ## Install
 
@@ -90,7 +91,7 @@ These are the keys Estiba starts with. To change one, open the list of commands 
 | Keys                         | What they do                         |
 | ---------------------------- | ------------------------------------ |
 | `↓` `↑` or `j` `k`, `PageDown` `PageUp` | Move the cursor, by a row or by a page |
-| `→` `l` `Enter`              | Open the folder or file. The settings can make `Enter` give a picture the whole window |
+| `→` `l` `Enter`              | Open the folder or file. A zip, a 7z or a tar opens as a folder. The settings can make `Enter` give a picture the whole window |
 | `←` `h` `Backspace`          | Go to the parent folder              |
 | `←` `→` `h` `l` in thumbnails | Move across; `Enter` and `Backspace` change folder |
 | `Home` `End` or `g` `Shift+G` | First, last                         |

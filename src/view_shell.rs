@@ -852,6 +852,13 @@ impl Estiba {
                 ),
                 ("M", "Mark for deletion"),
             ],
+            Mode::Browse if self.in_archive() => &[
+                ("Enter", "Open the folder"),
+                ("Backspace", "Back"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+                ("V", "Layout"),
+            ],
             Mode::Browse if self.in_bin() => &[
                 ("R", "Restore"),
                 ("Del", "Delete for good"),

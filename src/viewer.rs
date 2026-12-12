@@ -202,6 +202,7 @@ impl Estiba {
             // What is in the Recycle Bin is looked at in the preview: the
             // keys of a picture that fills the window mark and delete.
             && !self.in_bin()
+            && !tab.packed
         {
             let viewer = Viewer::new(tab.dir.clone(), entry.path.clone());
             self.menu = None;
