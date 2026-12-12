@@ -28,8 +28,8 @@ impl Render for Estiba {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pump_media(window, cx);
         let width = f32::from(window.viewport_size().width);
-        let narrow = width < 1200.;
-        let short = f32::from(window.viewport_size().height) < 720.;
+        let narrow = narrow(width);
+        let short = unscaled(f32::from(window.viewport_size().height)) < 720.;
         self.sync_disk(cx);
         self.sync_cleanup(cx);
         self.sync_pdf(cx);
@@ -77,8 +77,8 @@ impl Render for Estiba {
             .text_color(c(TEXT))
             .font_family(UI_FONT)
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-            .text_size(px(13.))
-            .line_height(px(18.))
+            .text_size(scaled(13.))
+            .line_height(scaled(18.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(self.render_title_bar(window, cx))
@@ -89,7 +89,7 @@ impl Render for Estiba {
                 root.child(self.render_about(cx))
             })
             .when(self.settings_dialog.is_some(), |root| {
-                root.child(self.render_settings(cx))
+                root.child(self.render_settings(window, cx))
             })
             .when(self.menu.is_some(), |root| {
                 root.child(self.render_menu(window, cx))
@@ -131,9 +131,9 @@ impl Estiba {
             div()
                 .id(("tab", index))
                 .occlude()
-                .h(px(30.))
-                .min_w(px(120.))
-                .max_w(px(200.))
+                .h(scaled(30.))
+                .min_w(scaled(120.))
+                .max_w(scaled(200.))
                 .flex_1()
                 .px(px(10.))
                 .flex()
@@ -154,7 +154,7 @@ impl Estiba {
                     tab.child(
                         div()
                             .id(("close-tab", index))
-                            .size(px(18.))
+                            .size(scaled(18.))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -194,7 +194,7 @@ impl Estiba {
         div()
             .id("title-bar")
             .window_control_area(WindowControlArea::Drag)
-            .h(px(TITLE_BAR_H))
+            .h(px(title_bar_h()))
             .flex()
             .flex_none()
             .items_end()
@@ -222,7 +222,7 @@ impl Estiba {
                 div()
                     .id("new-tab")
                     .occlude()
-                    .size(px(30.))
+                    .size(scaled(30.))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -297,7 +297,7 @@ impl Estiba {
             Some(input) => div()
                 .flex_1()
                 .min_w_0()
-                .h(px(30.))
+                .h(scaled(30.))
                 .px(px(10.))
                 .flex()
                 .items_center()
@@ -312,7 +312,12 @@ impl Estiba {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
                 let mut chain = special::crumbs(&tab.dir);
-                let room = width - if narrow { 796. } else { 876. };
+                let room = unscaled(width)
+                    - match (tight(width), narrow) {
+                        (true, _) => 640.,
+                        (false, true) => 796.,
+                        (false, false) => 876.,
+                    };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
                 let mut first_shown = chain.len() - 1;
@@ -336,7 +341,7 @@ impl Estiba {
                         let crumb = div()
                             .id(("crumb", index))
                             .px(px(6.))
-                            .h(px(22.))
+                            .h(scaled(22.))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -361,7 +366,7 @@ impl Estiba {
                     .id("path")
                     .flex_1()
                     .min_w_0()
-                    .h(px(30.))
+                    .h(scaled(30.))
                     .px(px(4.))
                     .flex()
                     .items_center()
@@ -381,8 +386,8 @@ impl Estiba {
 
         let filter_field = div()
             .id("filter")
-            .w(px(if narrow { 150. } else { 210. }))
-            .h(px(30.))
+            .w(scaled(if narrow { 150. } else { 210. }))
+            .h(scaled(30.))
             .px(px(8.))
             .flex()
             .flex_none()
@@ -408,7 +413,7 @@ impl Estiba {
             let on = self.mode == mode;
             div()
                 .id(id)
-                .h(px(28.))
+                .h(scaled(28.))
                 .px(px(10.))
                 .flex()
                 .flex_none()
@@ -424,14 +429,14 @@ impl Estiba {
                     cx.notify();
                 }))
                 .child(icon(path, 14., if on { TEXT } else { TEXT_2 }))
-                .child(label)
+                .when(on || !tight(width), |segment| segment.child(label))
         };
 
         let can_go_up = special::parent(&tab.dir).is_some();
         let bookmarked = self.is_bookmarked(&tab.dir);
         let fixed = self.is_fixed_bookmark(&tab.dir);
         div()
-            .h(px(TOOLBAR_H))
+            .h(px(toolbar_h()))
             .px(px(8.))
             .flex()
             .flex_none()
@@ -487,7 +492,7 @@ impl Estiba {
             .child(
                 div()
                     .id("bookmark")
-                    .size(px(28.))
+                    .size(scaled(28.))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -561,8 +566,8 @@ impl Estiba {
                 .px(px(12.))
                 .pt(px(12.))
                 .pb(px(4.))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(TEXT_3))
                 .child(label)
@@ -604,8 +609,8 @@ impl Estiba {
                 .when(narrow, |row| {
                     row.flex_col().items_center().gap(px(4.)).child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(14.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(14.))
                             .child(format!("{}:", drive.letter)),
                     )
                 })
@@ -624,8 +629,8 @@ impl Estiba {
                                     format_size(drive.free),
                                     format_size(drive.total)
                                 ))
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
                                 .text_color(c(TEXT_2)),
                             )
                             .child(
@@ -653,7 +658,7 @@ impl Estiba {
                 .id(("bookmark", index))
                 .mx(px(4.))
                 .px(px(8.))
-                .h(px(ROW_H))
+                .h(px(row_h()))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -678,7 +683,7 @@ impl Estiba {
                 .id(id)
                 .mx(px(4.))
                 .px(px(8.))
-                .h(px(ROW_H))
+                .h(px(row_h()))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -705,7 +710,7 @@ impl Estiba {
                     row.child(
                         div()
                             .id(("remove-bookmark", index))
-                            .size(px(18.))
+                            .size(scaled(18.))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -734,7 +739,7 @@ impl Estiba {
 
         div()
             .id("rail")
-            .w(px(if narrow { 52. } else { RAIL_W }))
+            .w(px(rail_width(self.width)))
             .h_full()
             .flex()
             .flex_none()
@@ -1105,9 +1110,9 @@ impl Estiba {
 
         // A hint the edge of the window would cut is left out, and so are
         // the ones after it. The widths are those of the average letter.
-        let text_width = |text: &str| text.chars().count() as f32 * 6.2;
+        let text_width = |text: &str| text.chars().count() as f32 * 6.2 * text_scale();
         let hint_width = |key: &str, label: &str| {
-            key.chars().count() as f32 * 6.4 + 15. + text_width(label) + 16.
+            key.chars().count() as f32 * 6.4 * text_scale() + 15. + text_width(label) + 16.
         };
         let taken: f32 = left
             .iter()
@@ -1157,7 +1162,11 @@ impl Estiba {
                 hint_width(&commands_key, "Commands")
             }
             - if marked.is_some() { 17. } else { 0. }
-            - if self.shown_job().is_some() { 380. } else { 0. }
+            - if self.shown_job().is_some() {
+                380. * text_scale()
+            } else {
+                0.
+            }
             - if update_hint {
                 hint_width(&update_key, "Update")
             } else {
@@ -1178,7 +1187,7 @@ impl Estiba {
         };
 
         div()
-            .h(px(STATUS_H))
+            .h(px(status_h()))
             .px(px(12.))
             .flex()
             .flex_none()
@@ -1187,8 +1196,8 @@ impl Estiba {
             .bg(c(DECK))
             .border_t_1()
             .border_color(c(LINE))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
             .text_color(c(TEXT_2))
             .children(left.into_iter().map(|text| div().flex_none().child(text)))
             .when_some(marked, |bar, marked| {
@@ -1238,11 +1247,11 @@ impl Estiba {
         let Some(menu) = &self.menu else {
             return div().into_any_element();
         };
-        const WIDTH: f32 = 248.;
+        let width = 248. * text_scale();
         let lines = menu.items.iter().filter(|item| item.is_none()).count() as f32;
-        let height = (menu.items.len() as f32 - lines) * ROW_H + lines * 9. + 10.;
+        let height = (menu.items.len() as f32 - lines) * row_h() + lines * 9. + 10.;
         let size = window.viewport_size();
-        let left = menu.x.min(f32::from(size.width) - WIDTH - 8.).max(8.);
+        let left = menu.x.min(f32::from(size.width) - width - 8.).max(8.);
         let top = menu.y.min(f32::from(size.height) - height - 8.).max(8.);
 
         let rows = menu.items.iter().enumerate().map(|(index, item)| {
@@ -1260,7 +1269,7 @@ impl Estiba {
             };
             div()
                 .id(("menu-item", index))
-                .h(px(ROW_H))
+                .h(px(row_h()))
                 .mx(px(4.))
                 .px(px(8.))
                 .flex()
@@ -1284,7 +1293,7 @@ impl Estiba {
                 .child(
                     div()
                         .font_family(MONO_FONT)
-                        .text_size(px(11.))
+                        .text_size(scaled(11.))
                         .text_color(c(if focused { ON_BONE_2 } else { TEXT_3 }))
                         .child(self.key_now(self.key_of(action)).unwrap_or_default()),
                 )
@@ -1317,7 +1326,7 @@ impl Estiba {
                     .absolute()
                     .left(px(left))
                     .top(px(top))
-                    .w(px(WIDTH))
+                    .w(px(width))
                     .py(px(4.))
                     .flex()
                     .flex_col()
@@ -1381,7 +1390,7 @@ impl Estiba {
                     div()
                         .id("update")
                         .occlude()
-                        .h(px(24.))
+                        .h(scaled(24.))
                         .px(px(8.))
                         .flex()
                         .items_center()
@@ -1390,8 +1399,8 @@ impl Estiba {
                         .border_1()
                         .border_color(c(LINE_2))
                         .bg(c(RAISED))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(scaled(12.))
+                        .line_height(scaled(16.))
                         .cursor_pointer()
                         .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1435,7 +1444,7 @@ impl Estiba {
             let on = self.updates.track == track;
             div()
                 .id(id)
-                .h(px(24.))
+                .h(scaled(24.))
                 .px(px(10.))
                 .flex()
                 .items_center()
@@ -1490,9 +1499,9 @@ impl Estiba {
                     .id("about-panel")
                     .occlude()
                     .absolute()
-                    .top(px(TITLE_BAR_H - 2.))
+                    .top(px(title_bar_h() - 2.))
                     .left(px(8.))
-                    .w(px(340.))
+                    .w(scaled(340.))
                     .p(px(16.))
                     .flex()
                     .flex_col()
@@ -1510,8 +1519,8 @@ impl Estiba {
                             .child(app_mark())
                             .child(
                                 div()
-                                    .text_size(px(17.))
-                                    .line_height(px(22.))
+                                    .text_size(scaled(17.))
+                                    .line_height(scaled(22.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Estiba"),
                             )
@@ -1520,7 +1529,7 @@ impl Estiba {
                                     .flex_1()
                                     .pt(px(2.))
                                     .font_family(MONO_FONT)
-                                    .text_size(px(12.))
+                                    .text_size(scaled(12.))
                                     .text_color(c(TEXT_2)),
                             ),
                     )

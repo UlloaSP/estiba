@@ -11,7 +11,7 @@ use crate::{
     find::{self, SHOWN_MAX},
     places,
     theme::*,
-    ui::{ButtonKind, button, clipped, editing, icon, list_item},
+    ui::{ButtonKind, button, clipped, editing, icon, list_item, rows_shown},
 };
 
 const WIDTH: f32 = 640.;
@@ -25,7 +25,8 @@ impl Estiba {
             return div().into_any_element();
         };
         let window_width = f32::from(window.viewport_size().width);
-        let width = WIDTH.min(window_width - 16.);
+        let fit = rows_shown(f32::from(window.viewport_size().height), ROWS_SHOWN);
+        let width = (WIDTH * text_scale()).min(window_width - 16.);
         let count = list.found.hits.len();
         let total = list.found.total;
         let typed = !list.query.trim().is_empty();
@@ -53,7 +54,7 @@ impl Estiba {
                         // What the name and the size leave of the row, in
                         // characters of the smaller text.
                         let name_width = (name.chars().count() as f32 * 7.2).min(NAME_W);
-                        let room = ((width - 142. - name_width) / 6.4) as usize;
+                        let room = ((unscaled(width) - 142. - name_width) / 6.4) as usize;
                         let (glyph, colour) = match (hit.is_dir, on_cursor) {
                             (true, true) => ("icons/folder.svg", ON_BONE),
                             (true, false) => ("icons/folder.svg", TEXT_2),
@@ -69,7 +70,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("found", index))
-                                .h(px(ROW_H))
+                                .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
@@ -83,14 +84,14 @@ impl Estiba {
                                     cx.notify();
                                 }))
                                 .child(icon(glyph, 16., colour))
-                                .child(clipped(name).flex_none().max_w(px(NAME_W)))
+                                .child(clipped(name).flex_none().max_w(scaled(NAME_W)))
                                 .when(marked, |row| {
                                     row.child(icon("icons/trash-2.svg", 12., quiet))
                                 })
                                 .child(
                                     div().flex_1().min_w_0().flex().justify_end().child(
                                         clipped(places::tail(&inside, room))
-                                            .text_size(px(12.))
+                                            .text_size(scaled(12.))
                                             .text_color(c(if on_cursor {
                                                 ON_BONE_2
                                             } else {
@@ -100,11 +101,11 @@ impl Estiba {
                                 )
                                 .child(
                                     div()
-                                        .w(px(SIZE_W))
+                                        .w(scaled(SIZE_W))
                                         .flex_none()
                                         .flex()
                                         .justify_end()
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(quiet))
                                         .child(format_size(hit.size)),
                                 ),
@@ -115,7 +116,7 @@ impl Estiba {
         )
         .track_scroll(&list.scroll)
         .w_full()
-        .h(px(count.min(ROWS_SHOWN) as f32 * ROW_H));
+        .h(px(count.min(fit) as f32 * row_h()));
 
         let prompt = match &place {
             Some(place) => format!("Find in {place}: type part of a name"),
@@ -152,7 +153,7 @@ impl Estiba {
                     .id("find-panel")
                     .occlude()
                     .absolute()
-                    .top(px(TITLE_BAR_H + TOOLBAR_H + 8.))
+                    .top(px(title_bar_h() + toolbar_h() + 8.))
                     .left(px(((window_width - width) / 2.).max(8.)))
                     .w(px(width))
                     .p(px(8.))
@@ -166,7 +167,7 @@ impl Estiba {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .h(px(30.))
+                            .h(scaled(30.))
                             .mb(px(6.))
                             .px(px(8.))
                             .flex()
@@ -184,7 +185,7 @@ impl Estiba {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                                    .child(div().w(px(1.)).h(scaled(16.)).flex_none().bg(c(BONE)))
                                     .child(clipped(prompt).text_color(c(TEXT_3)))
                             } else {
                                 editing(&list.query, list.query.len(), None)
@@ -193,7 +194,7 @@ impl Estiba {
                                 field.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
                                         .child(tally),
                                 )

@@ -121,7 +121,9 @@ pub fn squarify(sizes: &[f64], rect: Rect, mut emit: impl FnMut(usize, Rect)) ->
 }
 
 /// Tiles in paint order: every group comes before what is inside it.
-pub fn layout(scan: &Scan, root: u32, bounds: Rect, free_bytes: u64) -> Vec<Tile> {
+/// `text` is how much larger than drawn the names are, 1.0 unless the user
+/// chose a larger text: the strip with a folder's name grows with it.
+pub fn layout(scan: &Scan, root: u32, bounds: Rect, free_bytes: u64, text: f32) -> Vec<Tile> {
     let mut tiles = Vec::new();
     let children = &scan.node(root).children;
     let mut items: Vec<(u32, f64)> = children
@@ -146,12 +148,12 @@ pub fn layout(scan: &Scan, root: u32, bounds: Rect, free_bytes: u64) -> Vec<Tile
         });
     }
     for (node, rect) in placed {
-        place(scan, node, rect, 1, &mut tiles);
+        place(scan, node, rect, 1, text, &mut tiles);
     }
     tiles
 }
 
-fn place(scan: &Scan, node: u32, rect: Rect, depth: u8, tiles: &mut Vec<Tile>) {
+fn place(scan: &Scan, node: u32, rect: Rect, depth: u8, text: f32, tiles: &mut Vec<Tile>) {
     let opens = node != FREE_SPACE
         && scan.node(node).is_dir
         && !scan.node(node).children.is_empty()
@@ -167,13 +169,13 @@ fn place(scan: &Scan, node: u32, rect: Rect, depth: u8, tiles: &mut Vec<Tile>) {
         return;
     }
 
-    let header = rect.w >= 70. && rect.h >= 40.;
+    let header = rect.w >= 70. * text && rect.h >= 40. * text;
     tiles.push(Tile {
         node,
         rect,
         kind: TileKind::Group { depth, header },
     });
-    let top = if header { HEADER_H } else { 1. };
+    let top = if header { HEADER_H * text } else { 1. };
     let inner = Rect {
         x: rect.x + 1.,
         y: rect.y + top,
@@ -202,7 +204,7 @@ fn place(scan: &Scan, node: u32, rect: Rect, depth: u8, tiles: &mut Vec<Tile>) {
         });
     }
     for (child, rect) in placed {
-        place(scan, child, rect, depth + 1, tiles);
+        place(scan, child, rect, depth + 1, text, tiles);
     }
 }
 

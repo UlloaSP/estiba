@@ -843,7 +843,7 @@ impl Estiba {
                         w: width as f32,
                         h: height as f32,
                     };
-                    let tiles = treemap::layout(&scan, zoom, area, free);
+                    let tiles = treemap::layout(&scan, zoom, area, free, 1.);
                     let picture = picture::draw(
                         &scan,
                         &tiles,

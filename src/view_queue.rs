@@ -47,7 +47,7 @@ fn progress(job: &Job) -> (f32, Option<String>) {
 fn small_button(id: (&'static str, usize), icon_path: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(18.))
+        .size(scaled(18.))
         .flex()
         .flex_none()
         .items_center()
@@ -188,7 +188,7 @@ impl Estiba {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(12.))
+                                    .text_size(scaled(12.))
                                     .text_color(c(TEXT_2))
                                     .child(state),
                             )
@@ -238,9 +238,9 @@ impl Estiba {
                     .id("queue-panel")
                     .occlude()
                     .absolute()
-                    .bottom(px(STATUS_H + 6.))
+                    .bottom(px(status_h() + 6.))
                     .left(px(8.))
-                    .w(px(440.))
+                    .w(scaled(440.))
                     .p(px(8.))
                     .flex()
                     .flex_col()
@@ -272,7 +272,7 @@ impl Estiba {
                         panel.child(
                             div()
                                 .px(px(8.))
-                                .text_size(px(12.))
+                                .text_size(scaled(12.))
                                 .text_color(c(TEXT_3))
                                 .child(format!(
                                     "{} of {} shown",
@@ -289,7 +289,7 @@ impl Estiba {
                                 .pb(px(4.))
                                 .flex()
                                 .gap(px(14.))
-                                .text_size(px(12.))
+                                .text_size(scaled(12.))
                                 .text_color(c(TEXT_2))
                                 .child(key("Space", "Pause or go on"))
                                 .child(key("Del", "Stop"))
@@ -310,8 +310,8 @@ impl Estiba {
         let names = ask.taken.iter().take(5).map(|path| {
             clipped(name_of(path))
                 .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(scaled(12.))
+                .line_height(scaled(18.))
                 .text_color(c(TEXT_2))
         });
         let others = ask.count.saturating_sub(taken);
@@ -355,7 +355,7 @@ impl Estiba {
                 div()
                     .id("clash")
                     .occlude()
-                    .w(px(520.))
+                    .w(scaled(520.))
                     .p(px(20.))
                     .flex()
                     .flex_col()
@@ -371,8 +371,8 @@ impl Estiba {
                             files::plural(taken as u64, "name is", "names are"),
                             name_of(&ask.folder)
                         ))
-                        .text_size(px(17.))
-                        .line_height(px(22.))
+                        .text_size(scaled(17.))
+                        .line_height(scaled(22.))
                         .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(div().text_color(c(TEXT_2)).child(match ask.kind {
@@ -400,7 +400,7 @@ impl Estiba {
                             .when(taken > 5, |list| {
                                 list.child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
                                         .child(format!("and {} more", taken - 5)),
                                 )
@@ -409,8 +409,8 @@ impl Estiba {
                     .when(others > 0, |dialog| {
                         dialog.child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
                                 .text_color(c(TEXT_3))
                                 .child(format!(
                                     "The other {} {} either way.",

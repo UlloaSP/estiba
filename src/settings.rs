@@ -50,6 +50,7 @@ pub struct Choices {
     pub enter: OnEnter,
     pub space: OnSpace,
     pub theme: Look,
+    pub text_size: TextSize,
 }
 
 /// What a start opens.
@@ -83,6 +84,28 @@ pub enum Look {
     /// Light or dark as Windows is, and high contrast while Windows is in
     /// one of its contrast themes.
     Windows,
+}
+
+/// How large the text is, and with it what holds text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSize {
+    /// The size Estiba was drawn with.
+    #[default]
+    Normal,
+    Large,
+    Larger,
+}
+
+impl TextSize {
+    /// In hundredths of the size Estiba was drawn with.
+    pub fn percent(self) -> u8 {
+        match self {
+            TextSize::Normal => 100,
+            TextSize::Large => 115,
+            TextSize::Larger => 130,
+        }
+    }
 }
 
 /// What Space does in a folder.
@@ -254,6 +277,7 @@ mod tests {
                 enter: OnEnter::Fill,
                 space: OnSpace::Look,
                 theme: Look::Windows,
+                text_size: TextSize::Larger,
             },
         };
         write(&path, &settings).unwrap();

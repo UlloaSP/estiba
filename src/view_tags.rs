@@ -10,7 +10,7 @@ use crate::{
     files, places,
     tags::{Row, Showing},
     theme::*,
-    ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker},
+    ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker, rows_shown},
 };
 
 const NAME_W: f32 = 280.;
@@ -21,6 +21,7 @@ impl Estiba {
             return div().into_any_element();
         };
         let window_width = f32::from(window.viewport_size().width);
+        let fit = rows_shown(f32::from(window.viewport_size().height), PICKER_ROWS);
         let count = list.rows.len();
         let in_hand = match &list.showing {
             Showing::Give(paths) => paths.len(),
@@ -45,14 +46,14 @@ impl Estiba {
                         let small = |text: String| {
                             div().flex_1().min_w_0().flex().justify_end().child(
                                 clipped(text)
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(scaled(12.))
+                                    .line_height(scaled(16.))
                                     .text_color(c(quiet)),
                             )
                         };
                         let row = div()
                             .id(("tag-row", index))
-                            .h(px(ROW_H))
+                            .h(px(row_h()))
                             .px(px(8.))
                             .flex()
                             .items_center()
@@ -84,16 +85,16 @@ impl Estiba {
                                 };
                                 row.child(
                                     div()
-                                        .size(px(16.))
+                                        .size(scaled(16.))
                                         .flex_none()
                                         .children(glyph.map(|glyph| icon(glyph, 16., strong))),
                                 )
-                                .child(clipped(name.clone()).flex_none().max_w(px(NAME_W)))
+                                .child(clipped(name.clone()).flex_none().max_w(scaled(NAME_W)))
                                 .child(small(said))
                             }
                             Row::Tag { name, count } => row
                                 .child(icon("icons/tag.svg", 16., strong))
-                                .child(clipped(name.clone()).flex_none().max_w(px(NAME_W)))
+                                .child(clipped(name.clone()).flex_none().max_w(scaled(NAME_W)))
                                 .child(small(files::plural(*count as u64, "file", "files"))),
                             Row::File(path) => {
                                 let name = places::name_of(path);
@@ -109,7 +110,7 @@ impl Estiba {
                                     16.,
                                     if on_cursor { ON_BONE } else { category.color() },
                                 ))
-                                .child(clipped(name).flex_none().max_w(px(NAME_W)))
+                                .child(clipped(name).flex_none().max_w(scaled(NAME_W)))
                                 .child(small(places::tail(&inside, room)))
                             }
                         })
@@ -119,7 +120,7 @@ impl Estiba {
         )
         .track_scroll(&list.scroll)
         .w_full()
-        .h(px(count.min(PICKER_ROWS) as f32 * ROW_H));
+        .h(px(count.min(fit) as f32 * row_h()));
 
         let typed = !list.query.trim().is_empty();
         let (hint, nothing): (SharedString, Option<SharedString>) = match &list.showing {
@@ -179,7 +180,7 @@ impl Estiba {
             .id("tags-door")
             .mx(px(4.))
             .px(px(8.))
-            .h(px(ROW_H))
+            .h(px(row_h()))
             .flex()
             .flex_none()
             .items_center()
@@ -199,8 +200,8 @@ impl Estiba {
                     row.child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(TEXT_2))
                             .child(count.to_string()),
                     )

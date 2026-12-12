@@ -36,7 +36,7 @@ impl Estiba {
             };
             div()
                 .id(("page", index))
-                .h(px(26.))
+                .h(scaled(26.))
                 .px(px(10.))
                 .flex()
                 .flex_none()
@@ -98,7 +98,7 @@ impl Estiba {
         };
 
         div()
-            .h(px(40.))
+            .h(scaled(40.))
             .px(px(12.))
             .flex()
             .flex_none()
@@ -121,8 +121,8 @@ impl Estiba {
             .child(
                 clipped(context)
                     .flex_1()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(TEXT_2)),
             )
             .when(
@@ -171,7 +171,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("suggestion-group", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(8.))
                 .pr(px(10.))
@@ -204,28 +204,28 @@ impl Estiba {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(secondary))
                         .child(files::plural(info.items.len() as u64, "item", "items")),
                 )
                 .child(
                     clipped(info.kind.about())
                         .flex_1()
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 })),
                 )
                 .when(marked > 0, |row| {
                     row.child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(scaled(12.))
                             .text_color(c(if on_bone { DANGER_ON_BONE } else { DANGER }))
                             .child(format!("{marked} on the list")),
                     )
                 })
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(scaled(72.))
                         .flex()
                         .flex_none()
                         .justify_end()
@@ -235,8 +235,8 @@ impl Estiba {
                 .child(
                     div()
                         .id(("suggestion-group-add", index))
-                        .w(px(84.))
-                        .h(px(22.))
+                        .w(scaled(84.))
+                        .h(scaled(22.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -245,7 +245,7 @@ impl Estiba {
                         .border_1()
                         .border_color(c(LINE_2))
                         .bg(c(RAISED))
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(TEXT))
                         .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -284,7 +284,7 @@ impl Estiba {
         let row_button = |id: &'static str, glyph: &'static str| {
             div()
                 .id((id, index))
-                .size(px(22.))
+                .size(scaled(22.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -297,7 +297,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("suggestion", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(26.))
                 .pr(px(10.))
@@ -313,7 +313,7 @@ impl Estiba {
                     this.cleanup.cursor = index;
                     cx.notify();
                 }))
-                .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
+                .child(div().w(scaled(12.)).flex_none().when(marked, |gutter| {
                     gutter.child(icon("icons/trash-2.svg", 12., danger))
                 }))
                 .child(if item.is_dir {
@@ -331,17 +331,17 @@ impl Estiba {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(clipped(item.name.to_string()).line_height(px(17.)))
+                        .child(clipped(item.name.to_string()).line_height(scaled(17.)))
                         .child(
                             div()
                                 .flex()
                                 .gap(px(10.))
-                                .text_size(px(12.))
-                                .line_height(px(15.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(15.))
                                 .child(
                                     clipped(item.why.clone())
                                         .flex_none()
-                                        .max_w(px(420.))
+                                        .max_w(scaled(420.))
                                         .text_color(c(secondary)),
                                 )
                                 .child(
@@ -358,7 +358,7 @@ impl Estiba {
                 )
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(scaled(72.))
                         .flex()
                         .flex_none()
                         .justify_end()
@@ -429,14 +429,14 @@ impl Estiba {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(18.))
-                    .line_height(px(24.))
+                    .text_size(scaled(18.))
+                    .line_height(scaled(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
             .child(
                 div()
-                    .max_w(px(520.))
+                    .max_w(scaled(520.))
                     .px(px(20.))
                     .text_color(c(TEXT_2))
                     .text_center()
@@ -489,14 +489,14 @@ impl Estiba {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .line_height(px(24.))
+                        .text_size(scaled(18.))
+                        .line_height(scaled(24.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
                 .child(
                     div()
-                        .max_w(px(520.))
+                        .max_w(scaled(520.))
                         .px(px(20.))
                         .text_color(c(TEXT_2))
                         .text_center()
@@ -576,30 +576,30 @@ impl Estiba {
                                         .whitespace_nowrap()
                                         .text_ellipsis_start()
                                         .font_family(MONO_FONT)
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
                                         .child(path),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(17.))
                                 .text_color(c(TEXT_2))
                                 .child(item.kind.about()),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(17.))
                                 .text_color(c(TEXT_2))
                                 .child(item.kind.how()),
                         )
                         .when_some(reserve, |column, reserve| {
                             column.child(
                                 div()
-                                    .text_size(px(12.))
-                                    .line_height(px(17.))
+                                    .text_size(scaled(12.))
+                                    .line_height(scaled(17.))
                                     .text_color(c(TEXT_3))
                                     .child(reserve),
                             )
@@ -607,7 +607,7 @@ impl Estiba {
                 )
                 .child(
                     div()
-                        .w(px(190.))
+                        .w(scaled(190.))
                         .flex()
                         .flex_none()
                         .flex_col()
@@ -622,7 +622,7 @@ impl Estiba {
                         .child(
                             div()
                                 .id(("held-action", index))
-                                .h(px(26.))
+                                .h(scaled(26.))
                                 .px(px(10.))
                                 .flex()
                                 .flex_none()
@@ -632,7 +632,7 @@ impl Estiba {
                                 .border_color(c(LINE_2))
                                 .bg(c(RAISED))
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(scaled(12.))
                                 .hover(|style| style.bg(c(RAISED_HOVER)))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -668,14 +668,14 @@ impl Estiba {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .line_height(px(24.))
+                        .text_size(scaled(18.))
+                        .line_height(scaled(24.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Nothing deleted yet"),
                 )
                 .child(
                     div()
-                        .max_w(px(520.))
+                        .max_w(scaled(520.))
                         .px(px(20.))
                         .text_color(c(TEXT_2))
                         .text_center()
@@ -738,7 +738,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("log-entry", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(8.))
                 .pr(px(12.))
@@ -766,7 +766,7 @@ impl Estiba {
                     div()
                         .flex_none()
                         .font_family(MONO_FONT)
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(secondary))
                         .child(format_time(Some(info.when()))),
                 )
@@ -774,7 +774,7 @@ impl Estiba {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(match (info.permanently, on_bone) {
                             (true, true) => DANGER_ON_BONE,
                             (true, false) => DANGER,
@@ -788,7 +788,7 @@ impl Estiba {
                 )
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(scaled(72.))
                         .flex()
                         .flex_none()
                         .justify_end()
@@ -820,7 +820,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("log-item", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(28.))
                 .pr(px(12.))
@@ -850,21 +850,21 @@ impl Estiba {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(clipped(name).line_height(px(17.)))
+                        .child(clipped(name).line_height(scaled(17.)))
                         .child(
                             div()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_start()
-                                .text_size(px(12.))
-                                .line_height(px(15.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(15.))
                                 .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 }))
                                 .child(location),
                         ),
                 )
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(scaled(72.))
                         .flex()
                         .flex_none()
                         .justify_end()
@@ -874,7 +874,7 @@ impl Estiba {
                 .child(
                     div()
                         .id(("log-item-show", index))
-                        .size(px(22.))
+                        .size(scaled(22.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -901,14 +901,14 @@ impl Estiba {
         list_item(
             div()
                 .id(("log-more", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(52.))
                 .pr(px(12.))
                 .flex()
                 .items_center()
                 .rounded(px(3.))
-                .text_size(px(12.))
+                .text_size(scaled(12.))
                 .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_3 }))
                 .when(on_bone, |row| row.bg(c(BONE)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -935,7 +935,7 @@ impl Estiba {
         };
 
         div()
-            .w(px(340.))
+            .w(scaled(340.))
             .h_full()
             .p(px(20.))
             .flex()
@@ -952,8 +952,8 @@ impl Estiba {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(28.))
-                            .line_height(px(31.))
+                            .text_size(scaled(28.))
+                            .line_height(scaled(31.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format_size(totals.for_good + totals.to_bin)),
                     )
@@ -973,8 +973,8 @@ impl Estiba {
             )
             .child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(17.))
                     .text_color(c(TEXT_3))
                     .child(
                         "What went to the Recycle Bin frees its space when the bin is emptied. The log keeps the newest 500 deletions.",
@@ -988,7 +988,7 @@ const SAME_SIZE_FLOOR: &str = "64 KB";
 fn small_button(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(24.))
+        .h(scaled(24.))
         .px(px(10.))
         .flex()
         .flex_none()
@@ -997,7 +997,7 @@ fn small_button(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
         .border_1()
         .border_color(c(LINE_2))
         .bg(c(RAISED))
-        .text_size(px(12.))
+        .text_size(scaled(12.))
         .cursor_pointer()
         .hover(|style| style.bg(c(RAISED_HOVER)))
         .child(label)
@@ -1085,7 +1085,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("dupe-group", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(8.))
                 .pr(px(10.))
@@ -1123,7 +1123,7 @@ impl Estiba {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(secondary))
                         .child(format!(
                             "{} copies, {} each",
@@ -1136,7 +1136,7 @@ impl Estiba {
                     row.child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(scaled(12.))
                             .text_color(c(danger))
                             .child(if staying == 0 {
                                 "No copy stays".to_string()
@@ -1147,7 +1147,7 @@ impl Estiba {
                 })
                 .child(
                     div()
-                        .w(px(104.))
+                        .w(scaled(104.))
                         .flex()
                         .flex_none()
                         .justify_end()
@@ -1157,8 +1157,8 @@ impl Estiba {
                 .child(
                     div()
                         .id(("dupe-group-add", index))
-                        .w(px(84.))
-                        .h(px(22.))
+                        .w(scaled(84.))
+                        .h(scaled(22.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -1167,7 +1167,7 @@ impl Estiba {
                         .border_1()
                         .border_color(c(LINE_2))
                         .bg(c(RAISED))
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(TEXT))
                         .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1209,7 +1209,7 @@ impl Estiba {
         let row_button = |id: &'static str, glyph: &'static str| {
             div()
                 .id((id, index))
-                .size(px(22.))
+                .size(scaled(22.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1222,7 +1222,7 @@ impl Estiba {
         list_item(
             div()
                 .id(("dupe", index))
-                .h(px(SUGGESTION_ROW_H))
+                .h(scaled(SUGGESTION_ROW_H))
                 .mx(px(4.))
                 .pl(px(26.))
                 .pr(px(10.))
@@ -1238,7 +1238,7 @@ impl Estiba {
                     this.cleanup.dupes.cursor = index;
                     cx.notify();
                 }))
-                .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
+                .child(div().w(scaled(12.)).flex_none().when(marked, |gutter| {
                     gutter.child(icon("icons/trash-2.svg", 12., danger))
                 }))
                 .child(
@@ -1247,25 +1247,25 @@ impl Estiba {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(clipped(name_of(&copy.path)).line_height(px(17.)))
+                        .child(clipped(name_of(&copy.path)).line_height(scaled(17.)))
                         .child(
                             div()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_start()
-                                .text_size(px(12.))
-                                .line_height(px(15.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(15.))
                                 .text_color(c(tertiary))
                                 .child(location),
                         ),
                 )
                 .child(
                     div()
-                        .w(px(128.))
+                        .w(scaled(128.))
                         .flex()
                         .flex_none()
                         .justify_end()
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(if marked { danger } else { secondary }))
                         .child(format_time(copy.modified)),
                 )
@@ -1420,14 +1420,14 @@ impl Estiba {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(18.))
-                    .line_height(px(24.))
+                    .text_size(scaled(18.))
+                    .line_height(scaled(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
             .child(
                 div()
-                    .max_w(px(520.))
+                    .max_w(scaled(520.))
                     .px(px(20.))
                     .text_color(c(TEXT_2))
                     .text_center()

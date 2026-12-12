@@ -16,7 +16,7 @@ use crate::{
     files::{self, Entry, format_size, format_time},
     hex,
     markdown::{self, Block, Marker, Part, Rich},
-    preview::{DocKind, DocState, HEX_LINE_H, Hex, PictureState, Room, Sum, SumState},
+    preview::{DocKind, DocState, Hex, PictureState, Room, Sum, SumState, hex_line_h},
     theme::*,
     ui::{clipped, icon, meter},
     view_browse::{message, nothing_to_show, whole},
@@ -58,8 +58,8 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
                 _ => (13., 20.),
             };
             div()
-                .text_size(px(size))
-                .line_height(px(line))
+                .text_size(scaled(size))
+                .line_height(scaled(line))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(rich_text(rich))
         }
@@ -71,11 +71,11 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
             .bg(c(DECK))
             .overflow_hidden()
             .font_family(MONO_FONT)
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(scaled(12.))
+            .line_height(scaled(18.))
             .children(code.lines().map(|line| {
                 div()
-                    .h(px(18.))
+                    .h(scaled(18.))
                     .whitespace_nowrap()
                     .child(SharedString::from(line.to_string()))
             })),
@@ -124,14 +124,14 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
     div()
         .w_full()
         .flex()
-        .line_height(px(20.))
+        .line_height(scaled(20.))
         .pt(px(above + if first { 12. } else { 0. }))
         .pb(px(if last { 12. } else { 0. }))
         .pl(px(16. + inset))
         .pr(px(16.))
         .when(block.quoted, |row| row.text_color(c(TEXT_2)))
         .when(block.depth > 0, |row| {
-            row.child(marker.w(px(24.)).flex_none().text_color(c(TEXT_3)))
+            row.child(marker.w(scaled(24.)).flex_none().text_color(c(TEXT_3)))
         })
         .child(div().flex_1().min_w_0().child(body))
 }
@@ -156,8 +156,8 @@ impl Estiba {
         let name = div()
             .flex_1()
             .min_w_0()
-            .text_size(px(15.))
-            .line_height(px(20.))
+            .text_size(scaled(15.))
+            .line_height(scaled(20.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(entry.name.clone());
         div()
@@ -174,7 +174,7 @@ impl Estiba {
         self.can_checksum().then(|| {
             div()
                 .id("preview-checksums")
-                .size(px(22.))
+                .size(scaled(22.))
                 .my(px(-1.))
                 .flex()
                 .flex_none()
@@ -201,7 +201,7 @@ impl Estiba {
         let line = |label: &'static str| {
             div().flex().gap(px(8.)).child(
                 div()
-                    .w(px(104.))
+                    .w(scaled(104.))
                     .flex_none()
                     .text_color(c(TEXT_3))
                     .child(label),
@@ -249,7 +249,7 @@ impl Estiba {
                             .flex_1()
                             .min_w_0()
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
+                            .text_size(scaled(12.))
                             .child(in_groups(which.of(found))),
                     )
                     .child(icon("icons/copy.svg", 14., TEXT_3).mt(px(2.)))
@@ -352,8 +352,8 @@ impl Estiba {
                     .flex()
                     .justify_between()
                     .gap(px(12.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
                     .child(clipped(format!(
                         "{kind}, {}, modified {}",
@@ -418,7 +418,7 @@ impl Estiba {
                     }
                 };
                 div()
-                    .h(px(HEX_LINE_H))
+                    .h(px(hex_line_h()))
                     .flex_none()
                     .whitespace_nowrap()
                     .child(text)
@@ -430,8 +430,8 @@ impl Estiba {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
                     .child(
                         clipped(format!(
@@ -461,8 +461,8 @@ impl Estiba {
                     .rounded(px(4.))
                     .bg(c(CHROME))
                     .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .line_height(px(HEX_LINE_H))
+                    .text_size(scaled(12.))
+                    .line_height(px(hex_line_h()))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.hex_wheel(event.delta);
                         cx.notify();

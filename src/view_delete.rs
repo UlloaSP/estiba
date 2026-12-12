@@ -45,8 +45,8 @@ impl Estiba {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .line_height(px(24.))
+                        .text_size(scaled(18.))
+                        .line_height(scaled(24.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Nothing is marked for deletion"),
                 )
@@ -74,7 +74,7 @@ impl Estiba {
         }
 
         let header = div()
-            .h(px(28.))
+            .h(scaled(28.))
             .px(px(16.))
             .flex()
             .flex_none()
@@ -82,21 +82,21 @@ impl Estiba {
             .gap(px(10.))
             .border_b_1()
             .border_color(c(LINE))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
             .text_color(c(TEXT_3))
-            .child(div().w(px(16.)).flex_none())
+            .child(div().w(scaled(16.)).flex_none())
             .child(div().flex_1().child("Name"))
-            .child(div().w(px(140.)).flex_none().child("Modified"))
+            .child(div().w(scaled(140.)).flex_none().child("Modified"))
             .child(
                 div()
-                    .w(px(72.))
+                    .w(scaled(72.))
                     .flex_none()
                     .flex()
                     .justify_end()
                     .child("Size"),
             )
-            .child(div().w(px(22.)).flex_none());
+            .child(div().w(scaled(22.)).flex_none());
 
         let list = uniform_list(
             "deletion-list",
@@ -133,7 +133,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("mark", index))
-                                .h(px(44.))
+                                .h(scaled(44.))
                                 .mx(px(4.))
                                 .px(px(12.))
                                 .flex()
@@ -149,7 +149,7 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("keep", index))
-                                        .size(px(16.))
+                                        .size(scaled(16.))
                                         .flex()
                                         .flex_none()
                                         .items_center()
@@ -202,8 +202,8 @@ impl Estiba {
                                                     div()
                                                         .flex()
                                                         .gap(px(10.))
-                                                        .text_size(px(12.))
-                                                        .line_height(px(16.))
+                                                        .text_size(scaled(12.))
+                                                        .line_height(scaled(16.))
                                                         .text_color(c(TEXT_3))
                                                         .when(!note.is_empty(), |line| {
                                                             line.child(
@@ -217,7 +217,7 @@ impl Estiba {
                                                             line.child(
                                                                 div()
                                                                     .min_w_0()
-                                                                    .max_w(px(380.))
+                                                                    .max_w(scaled(380.))
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(4.))
@@ -243,15 +243,15 @@ impl Estiba {
                                         )
                                         .child(
                                             div()
-                                                .w(px(140.))
+                                                .w(scaled(140.))
                                                 .flex_none()
-                                                .text_size(px(12.))
+                                                .text_size(scaled(12.))
                                                 .text_color(c(TEXT_2))
                                                 .child(format_time(mark.modified)),
                                         )
                                         .child(
                                             div()
-                                                .w(px(72.))
+                                                .w(scaled(72.))
                                                 .flex_none()
                                                 .flex()
                                                 .justify_end()
@@ -268,7 +268,7 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("unmark", index))
-                                        .size(px(22.))
+                                        .size(scaled(22.))
                                         .flex()
                                         .flex_none()
                                         .items_center()
@@ -350,7 +350,7 @@ impl Estiba {
         };
 
         div()
-            .w(px(340.))
+            .w(scaled(340.))
             .h_full()
             .p(px(20.))
             .flex()
@@ -367,8 +367,8 @@ impl Estiba {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(28.))
-                            .line_height(px(31.))
+                            .text_size(scaled(28.))
+                            .line_height(scaled(31.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format_size(total)),
                     )
@@ -475,8 +475,8 @@ impl Estiba {
             )
             .child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
                     .child(
                         "Moving to the Recycle Bin frees the space only after you empty the bin.",
@@ -530,8 +530,8 @@ impl Estiba {
             let shown = bin.item(path).map(|item| item.original());
             clipped(shown.as_ref().unwrap_or(path).display().to_string())
                 .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(scaled(12.))
+                .line_height(scaled(18.))
                 .text_color(c(TEXT_2))
         });
         let warnings = confirm
@@ -544,7 +544,7 @@ impl Estiba {
                     .items_center()
                     .gap(px(8.))
                     .child(icon("icons/triangle-alert.svg", 14., TEXT))
-                    .child(clipped(name_of(path)).flex_none().max_w(px(200.)))
+                    .child(clipped(name_of(path)).flex_none().max_w(scaled(200.)))
                     .child(clipped(caution.note()).flex_1().text_color(c(TEXT_2)))
             });
         let more_warnings = confirm.cautions.len().saturating_sub(WARNINGS_SHOWN);
@@ -569,7 +569,7 @@ impl Estiba {
                 div()
                     .id("confirm")
                     .occlude()
-                    .w(px(520.))
+                    .w(scaled(520.))
                     .p(px(20.))
                     .flex()
                     .flex_col()
@@ -581,8 +581,8 @@ impl Estiba {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(17.))
-                            .line_height(px(22.))
+                            .text_size(scaled(17.))
+                            .line_height(scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -598,7 +598,7 @@ impl Estiba {
                             .when(count > 5, |list| {
                                 list.child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
                                         .child(format!("and {} more", count - 5)),
                                 )
@@ -611,7 +611,7 @@ impl Estiba {
                                 list.child(
                                     div()
                                         .pl(px(22.))
-                                        .text_size(px(12.))
+                                        .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
                                         .child(format!("and {more_warnings} more with a warning")),
                                 )
@@ -621,8 +621,8 @@ impl Estiba {
                     .when(confirm.checked != Checked::Done, |dialog| {
                         dialog.child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
                                 .text_color(c(TEXT_3))
                                 .child("Looking for files in use\u{2026}"),
                         )

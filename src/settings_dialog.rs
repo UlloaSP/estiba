@@ -7,7 +7,7 @@ use gpui::{AppContext as _, Context};
 
 use crate::{
     app::{Action, Estiba, is_previewable_image},
-    settings::{Choices, Look, OnEnter, OnSpace, Settings, Start},
+    settings::{Choices, Look, OnEnter, OnSpace, Settings, Start, TextSize},
     shell,
 };
 
@@ -21,6 +21,7 @@ pub enum Row {
     Enter,
     Space,
     Theme,
+    TextSize,
     /// "Open in Estiba" in the menu of a folder in Explorer.
     Menu,
     /// Whether folders and Win+E open Estiba.
@@ -35,6 +36,7 @@ impl Row {
             Row::Enter => "Enter on a picture",
             Row::Space => "Space",
             Row::Theme => "Theme",
+            Row::TextSize => "Text size",
             Row::Menu => "Explorer's menu",
             Row::Default => "Default file manager",
         }
@@ -52,6 +54,7 @@ impl Row {
             Row::Enter => &["Opens it", "Fills the window"],
             Row::Space => &["Selects", "Looks"],
             Row::Theme => &["Dark", "Light", "High contrast", "As Windows"],
+            Row::TextSize => &["100 %", "115 %", "130 %"],
             Row::StartFolder | Row::Menu | Row::Default => &[],
         }
     }
@@ -84,6 +87,10 @@ impl Row {
                 "Light or dark as Windows is, and high contrast while Windows is in one of \
                  its contrast themes."
             }
+            (Row::TextSize, 0) => "Text is the size Estiba was drawn with.",
+            (Row::TextSize, _) => {
+                "Text is larger, and so are the rows, the buttons and the icons that go with it."
+            }
             (Row::Menu, 0) => {
                 "Puts Open in Estiba in the menu of a folder in Explorer. Windows 11 keeps it \
                  under Show more options."
@@ -107,6 +114,9 @@ impl Row {
 /// The values of `Row::Theme`, in the order it names them.
 const THEMES: [Look; 4] = [Look::Dark, Look::Light, Look::Contrast, Look::Windows];
 
+/// The values of `Row::TextSize`, in the order it names them.
+const TEXT_SIZES: [TextSize; 3] = [TextSize::Normal, TextSize::Large, TextSize::Larger];
+
 /// The rows these choices leave: the start folder has one only while a start
 /// opens it.
 pub fn rows(choices: &Choices) -> Vec<Row> {
@@ -114,7 +124,14 @@ pub fn rows(choices: &Choices) -> Vec<Row> {
     if choices.start == Start::Folder {
         rows.push(Row::StartFolder);
     }
-    rows.extend([Row::Enter, Row::Space, Row::Theme, Row::Menu, Row::Default]);
+    rows.extend([
+        Row::Enter,
+        Row::Space,
+        Row::Theme,
+        Row::TextSize,
+        Row::Menu,
+        Row::Default,
+    ]);
     rows
 }
 
@@ -128,6 +145,10 @@ pub fn chosen(choices: &Choices, row: Row) -> usize {
         Row::Theme => THEMES
             .iter()
             .position(|&look| look == choices.theme)
+            .unwrap_or(0),
+        Row::TextSize => TEXT_SIZES
+            .iter()
+            .position(|&size| size == choices.text_size)
             .unwrap_or(0),
     }
 }
@@ -153,6 +174,7 @@ pub fn choose(choices: &mut Choices, row: Row, value: usize, open: &Path) {
         Row::Space if value == 0 => choices.space = OnSpace::Select,
         Row::Space => choices.space = OnSpace::Look,
         Row::Theme => choices.theme = THEMES[value.min(THEMES.len() - 1)],
+        Row::TextSize => choices.text_size = TEXT_SIZES[value.min(TEXT_SIZES.len() - 1)],
         // These two are kept by Windows, not in the settings.
         Row::Menu | Row::Default => {}
     }
@@ -279,6 +301,7 @@ impl Estiba {
             return;
         }
         self.wear_theme(cx);
+        self.wear_text_size(cx);
         let choices = self.choices.clone();
         cx.background_spawn(async move {
             Settings::change(|settings| settings.choices = choices);
@@ -335,7 +358,13 @@ mod tests {
     fn every_row_can_be_chosen_and_read_back() {
         let open = std::env::temp_dir();
         let mut choices = Choices::default();
-        for row in [Row::Start, Row::Enter, Row::Space, Row::Theme] {
+        for row in [
+            Row::Start,
+            Row::Enter,
+            Row::Space,
+            Row::Theme,
+            Row::TextSize,
+        ] {
             assert_eq!(chosen(&choices, row), 0, "{row:?}");
             for value in (0..row.values().len()).rev() {
                 choose(&mut choices, row, value, &open);
@@ -355,6 +384,7 @@ mod tests {
                 Row::Enter,
                 Row::Space,
                 Row::Theme,
+                Row::TextSize,
                 Row::Menu,
                 Row::Default
             ]

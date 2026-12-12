@@ -147,7 +147,7 @@ fn entry_row(data: RowData) -> gpui::Div {
     let by_date = detail.is_some();
 
     div()
-        .h(px(ROW_H))
+        .h(px(row_h()))
         .mx(px(4.))
         .pl(px(4.))
         .pr(px(10.))
@@ -162,7 +162,7 @@ fn entry_row(data: RowData) -> gpui::Div {
             (RowState::Trail, false) => row.bg(c(TRAIL)),
             (RowState::Rest, false) => row.hover(|style| style.bg(c(HOVER))),
         })
-        .child(div().w(px(12.)).flex_none().when(marked, |gutter| {
+        .child(div().w(scaled(12.)).flex_none().when(marked, |gutter| {
             gutter.child(icon("icons/trash-2.svg", 12., danger))
         }))
         .child(
@@ -177,7 +177,7 @@ fn entry_row(data: RowData) -> gpui::Div {
             Some(input) => div()
                 .flex_1()
                 .min_w_0()
-                .h(px(22.))
+                .h(scaled(22.))
                 .px(px(5.))
                 .flex()
                 .items_center()
@@ -191,7 +191,7 @@ fn entry_row(data: RowData) -> gpui::Div {
                 .text_color(c(name_color))
                 .when(cut, |name| name.opacity(0.45))
                 .map(|name| match named_beside {
-                    true => name.flex_none().max_w(px(BESIDE_NAME_W)),
+                    true => name.flex_none().max_w(scaled(BESIDE_NAME_W)),
                     false => name.flex_1(),
                 }),
         })
@@ -203,8 +203,8 @@ fn entry_row(data: RowData) -> gpui::Div {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .flex_1()
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .text_color(c(quiet));
             row.child(match beside {
                 Beside::In(folder) => said.child(folder),
@@ -227,7 +227,7 @@ fn entry_row(data: RowData) -> gpui::Div {
             let quiet = if on_bone { ON_BONE_2 } else { TEXT_3 };
             row.child(
                 div()
-                    .max_w(px(TAGS_W))
+                    .max_w(scaled(TAGS_W))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -235,8 +235,8 @@ fn entry_row(data: RowData) -> gpui::Div {
                     .child(icon("icons/tag.svg", 12., quiet))
                     .child(
                         clipped(tags)
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(quiet)),
                     ),
             )
@@ -244,12 +244,12 @@ fn entry_row(data: RowData) -> gpui::Div {
         .when_some(git.filter(|_| rename.is_none()), |row, git| {
             row.child(
                 div()
-                    .w(px(10.))
+                    .w(scaled(10.))
                     .flex_none()
                     .flex()
                     .justify_center()
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(scaled(11.))
+                    .line_height(scaled(16.))
                     .text_color(c(if on_bone { ON_BONE_2 } else { TEXT_2 }))
                     .child(git.letter()),
             )
@@ -261,8 +261,8 @@ fn entry_row(data: RowData) -> gpui::Div {
             row.child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(size_color))
                     .child(detail),
             )
@@ -275,30 +275,30 @@ fn entry_row(data: RowData) -> gpui::Div {
                     .w(px(width))
                     .pl(px(12.))
                     .flex_none()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(size_color))
             };
             row.when(date, |row| {
-                row.child(cell(DETAIL_DATE_W, format_time(entry.modified)))
+                row.child(cell(detail_date_w(), format_time(entry.modified)))
             })
             .when(kind, |row| {
-                row.child(cell(DETAIL_TYPE_W, files::kind(entry)))
+                row.child(cell(detail_type_w(), files::kind(entry)))
             })
             // A folder nobody has measured keeps the columns in line.
             .when(size.is_none() && !by_date, |row| {
-                row.child(div().w(px(DETAIL_SIZE_W)).flex_none())
+                row.child(div().w(px(detail_size_w())).flex_none())
             })
         })
         .when(size.is_some() && rename.is_none() && !by_date, |row| {
             row.child(share_meter(size, total, fill, on_bone)).child(
                 div()
-                    .w(px(64.))
+                    .w(scaled(64.))
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(size_color))
                     .child(size.map(format_size).unwrap_or_default()),
             )
@@ -344,7 +344,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
     };
 
     div()
-        .h(px(GRID_ROW_H - 4.))
+        .h(px(grid_row_h() - 4.))
         .mx(px(2.))
         .p(px(5.))
         .relative()
@@ -377,7 +377,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         .child(match rename {
             Some(input) => div()
                 .w_full()
-                .h(px(18.))
+                .h(scaled(18.))
                 .px(px(3.))
                 .flex()
                 .flex_none()
@@ -386,17 +386,17 @@ fn entry_tile(data: TileData) -> gpui::Div {
                 .bg(c(HOLD))
                 .border_1()
                 .border_color(c(BONE))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .text_color(c(TEXT))
                 .child(editing(&input.text, input.caret, input.selection())),
             None => clipped(entry.name.clone())
                 .w_full()
-                .h(px(18.))
+                .h(scaled(18.))
                 .flex_none()
                 .text_center()
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(scaled(12.))
+                .line_height(scaled(18.))
                 .text_color(c(name_color))
                 .when(cut, |name| name.opacity(0.45)),
         })
@@ -406,7 +406,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .absolute()
                     .top(px(4.))
                     .left(px(4.))
-                    .size(px(18.))
+                    .size(scaled(18.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -421,7 +421,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .absolute()
                     .top(px(4.))
                     .right(px(4.))
-                    .size(px(18.))
+                    .size(scaled(18.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -435,8 +435,8 @@ fn entry_tile(data: TileData) -> gpui::Div {
                 div()
                     .absolute()
                     .top(px(4.))
-                    .left(px(if marked { 26. } else { 4. }))
-                    .size(px(18.))
+                    .left(if marked { px(8.) + scaled(18.) } else { px(4.) })
+                    .size(scaled(18.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -450,15 +450,19 @@ fn entry_tile(data: TileData) -> gpui::Div {
                 div()
                     .absolute()
                     .top(px(4.))
-                    .right(px(if entry.cloud { 26. } else { 4. }))
-                    .size(px(18.))
+                    .right(if entry.cloud {
+                        px(8.) + scaled(18.)
+                    } else {
+                        px(4.)
+                    })
+                    .size(scaled(18.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(3.))
                     .bg(c(HOLD))
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(scaled(11.))
+                    .line_height(scaled(16.))
                     .text_color(c(TEXT_2))
                     .child(git.letter()),
             )
@@ -531,7 +535,7 @@ impl Estiba {
 
         let head = || {
             div()
-                .h(px(COLUMN_HEAD_H))
+                .h(px(column_head_h()))
                 .px(px(8.))
                 .flex()
                 .flex_none()
@@ -539,8 +543,8 @@ impl Estiba {
                 .gap(px(2.))
                 .border_b_1()
                 .border_color(c(LINE))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .text_color(c(TEXT_3))
         };
         let column = |head: gpui::Div, list: AnyElement| {
@@ -559,7 +563,7 @@ impl Estiba {
         let head_button = |id: &'static str, glyph: &'static str| {
             div()
                 .id(id)
-                .size(px(22.))
+                .size(scaled(22.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -687,17 +691,17 @@ impl Estiba {
         // With room for every column, each order stands over its own.
         let own_head = if in_bin {
             self.bin_head(head(), buttons, own_width, cx)
-        } else if tab.layout == Layout::Details && own_width >= DETAIL_TYPE_FROM {
+        } else if tab.layout == Layout::Details && own_width >= detail_type_from() {
             let over = |width: f32| div().w(px(width)).flex().flex_none();
             head()
                 .gap(px(8.))
                 .child(sort_label(SortKey::Name, cx))
                 .child(beside_orders)
                 .child(buttons)
-                .child(over(DETAIL_DATE_W).child(sort_label(SortKey::Date, cx)))
-                .child(over(DETAIL_TYPE_W).child(sort_label(SortKey::Type, cx)))
+                .child(over(detail_date_w()).child(sort_label(SortKey::Date, cx)))
+                .child(over(detail_type_w()).child(sort_label(SortKey::Type, cx)))
                 .child(
-                    over(DETAIL_SIZE_W)
+                    over(detail_size_w())
                         .justify_end()
                         .child(sort_label(SortKey::Size, cx)),
                 )
@@ -803,7 +807,7 @@ impl Estiba {
             .child(clipped(other.title()).flex_1())
             .children(
                 branch(&other.dir, if own_side { right_width } else { left_width })
-                    .map(|branch| branch.flex_none().max_w(px(160.))),
+                    .map(|branch| branch.flex_none().max_w(scaled(160.))),
             )
             .child(close(!own_side, cx));
         let (left_head, right_head) = if tab.other_on_left {
@@ -830,7 +834,7 @@ impl Estiba {
         let on = key == self.sort;
         div()
             .id(("sort", key as usize))
-            .h(px(20.))
+            .h(scaled(20.))
             .px(px(6.))
             .flex()
             .flex_none()
@@ -910,15 +914,15 @@ impl Estiba {
             let to_contents = id == "search-contents";
             div()
                 .id(id)
-                .h(px(20.))
+                .h(scaled(20.))
                 .px(px(6.))
                 .flex()
                 .flex_none()
                 .items_center()
                 .rounded(px(3.))
                 .cursor_pointer()
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .when(on, |choice| choice.bg(c(RAISED)).text_color(c(TEXT)))
                 .when(!on, |choice| {
                     choice
@@ -935,7 +939,7 @@ impl Estiba {
             (Some(input), _) => div()
                 .flex_1()
                 .min_w_0()
-                .h(px(22.))
+                .h(scaled(22.))
                 .px(px(5.))
                 .flex()
                 .items_center()
@@ -949,7 +953,7 @@ impl Estiba {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                        .child(div().w(px(1.)).h(scaled(16.)).flex_none().bg(c(BONE)))
                         .child(
                             clipped(if contents {
                                 "Text in the files below this folder"
@@ -979,7 +983,7 @@ impl Estiba {
         };
         Some(
             div()
-                .h(px(30.))
+                .h(scaled(30.))
                 .mt(px(-4.))
                 .px(px(8.))
                 .flex()
@@ -1002,8 +1006,8 @@ impl Estiba {
                     bar.child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(TEXT_3))
                             .child(said),
                     )
@@ -1015,7 +1019,7 @@ impl Estiba {
                 .child(
                     div()
                         .id("search-close")
-                        .size(px(22.))
+                        .size(scaled(22.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -1155,7 +1159,7 @@ impl Estiba {
         }
         let width = self.pane_width(left);
         let details = (tab.layout == Layout::Details)
-            .then_some((width >= DETAIL_DATE_FROM, width >= DETAIL_TYPE_FROM));
+            .then_some((width >= detail_date_from(), width >= detail_type_from()));
         let dated = details.is_some_and(|(date, _)| date);
         uniform_list(
             if left {
@@ -1175,11 +1179,11 @@ impl Estiba {
                 let cut = this.clipboard.as_ref().filter(|clip| clip.cut);
                 // What the name, the meter, the size and the columns leave
                 // of the row, in characters of the smaller text.
-                let taken = 190.
+                let taken = 190. * text_scale()
                     + match details {
                         Some((date, kind)) => {
-                            (if date { DETAIL_DATE_W } else { 0. })
-                                + (if kind { DETAIL_TYPE_W } else { 0. })
+                            (if date { detail_date_w() } else { 0. })
+                                + (if kind { detail_type_w() } else { 0. })
                         }
                         None => 0.,
                     };
@@ -1199,7 +1203,9 @@ impl Estiba {
                                     ),
                                     None => {
                                         let name = entry.name.chars().count() as f32 * 7.2;
-                                        let room = (width - taken - name.min(BESIDE_NAME_W)) / 6.4;
+                                        let room =
+                                            unscaled(width - taken) - name.min(BESIDE_NAME_W);
+                                        let room = room / 6.4;
                                         Beside::In(places::tail(
                                             &sweep::found_in(&tab.dir, entry),
                                             (room as usize).max(8),
@@ -1299,7 +1305,7 @@ impl Estiba {
                         });
                         div()
                             .w_full()
-                            .h(px(GRID_ROW_H))
+                            .h(px(grid_row_h()))
                             .px(px(GRID_PAD))
                             .flex()
                             .children(tiles)
@@ -1435,7 +1441,7 @@ impl Estiba {
                     .gap(px(8.))
                     .child(
                         div()
-                            .w(px(104.))
+                            .w(scaled(104.))
                             .flex_none()
                             .text_color(c(TEXT_3))
                             .child(label),
@@ -1568,7 +1574,7 @@ impl Estiba {
                 let round = |id: &'static str, glyph: &'static str| {
                     div()
                         .id(id)
-                        .size(px(28.))
+                        .size(scaled(28.))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -1581,7 +1587,7 @@ impl Estiba {
                 };
                 let play = div()
                     .id("media-play")
-                    .size(px(32.))
+                    .size(scaled(32.))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1614,7 +1620,7 @@ impl Estiba {
                     div()
                         .flex_none()
                         .font_family(MONO_FONT)
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(TEXT_2))
                         .child(text)
                 };
@@ -1811,8 +1817,8 @@ impl Estiba {
                         div()
                             .flex()
                             .justify_between()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(TEXT_3))
                             .gap(px(8.))
                             .child(div().min_w_0().truncate().child(format!(
@@ -1846,19 +1852,19 @@ impl Estiba {
                             .rounded(px(4.))
                             .bg(c(CHROME))
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(18.))
                             .child(
                                 uniform_list("text-preview", count, move |range, _, _| {
                                     range
                                         .map(|index| {
                                             crate::ui::list_item(
                                                 div()
-                                                    .h(px(18.))
+                                                    .h(scaled(18.))
                                                     .flex()
                                                     .child(
                                                         div()
-                                                            .w(px(38.))
+                                                            .w(scaled(38.))
                                                             .pr(px(10.))
                                                             .flex_none()
                                                             .flex()
@@ -1918,8 +1924,8 @@ impl Estiba {
                     .when_some(big_size, |frame, size| {
                         frame.child(
                             div()
-                                .text_size(px(28.))
-                                .line_height(px(31.))
+                                .text_size(scaled(28.))
+                                .line_height(scaled(31.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(size),
                         )
@@ -1935,7 +1941,7 @@ impl Estiba {
                                     .gap(px(8.))
                                     .child(
                                         div()
-                                            .w(px(104.))
+                                            .w(scaled(104.))
                                             .flex_none()
                                             .text_color(c(TEXT_3))
                                             .child("Contains"),
@@ -2296,8 +2302,8 @@ fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
                     } else {
                         tags.title.clone()
                     })
-                    .text_size(px(15.))
-                    .line_height(px(20.))
+                    .text_size(scaled(15.))
+                    .line_height(scaled(20.))
                     .font_weight(FontWeight::SEMIBOLD),
                 )
                 .when(!tags.artist.is_empty(), |column| {
@@ -2375,12 +2381,12 @@ pub(crate) fn nothing_to_show(
         .child(title)
         .child(
             div()
-                .max_w(px(360.))
+                .max_w(scaled(360.))
                 .text_center()
                 .text_color(c(TEXT_2))
                 .child(why),
         )
-        .child(div().w_full().max_w(px(320.)).child(fact_list))
+        .child(div().w_full().max_w(scaled(320.)).child(fact_list))
         .child(actions)
         .into_any_element()
 }
@@ -2413,8 +2419,8 @@ pub fn category_split(by_category: &[u64; CATEGORY_COUNT], total: u64) -> impl I
         .flex_wrap()
         .gap_x(px(14.))
         .gap_y(px(4.))
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(scaled(12.))
+        .line_height(scaled(16.))
         .children(parts.iter().take(5).map(|&(category, bytes)| {
             div()
                 .flex()
@@ -2451,7 +2457,7 @@ impl Estiba {
                 .gap(px(12.))
                 .child(
                     div()
-                        .w(px(96.))
+                        .w(scaled(96.))
                         .flex_none()
                         .text_color(c(TEXT_2))
                         .child(label),
@@ -2461,7 +2467,7 @@ impl Estiba {
                         .id(id)
                         .flex_1()
                         .min_w_0()
-                        .h(px(30.))
+                        .h(scaled(30.))
                         .px(px(10.))
                         .flex()
                         .items_center()
@@ -2501,8 +2507,8 @@ impl Estiba {
                 .items_center()
                 .gap(px(8.))
                 .font_family(MONO_FONT)
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(scaled(12.))
+                .line_height(scaled(18.))
                 .child(
                     clipped(bulk.old[index].0.clone())
                         .flex_1()
@@ -2545,7 +2551,7 @@ impl Estiba {
                 div()
                     .id("bulk")
                     .occlude()
-                    .w(px(560.))
+                    .w(scaled(560.))
                     .p(px(20.))
                     .flex()
                     .flex_col()
@@ -2557,8 +2563,8 @@ impl Estiba {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(17.))
-                            .line_height(px(22.))
+                            .text_size(scaled(17.))
+                            .line_height(scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Rename {count} items")),
                     )
@@ -2575,8 +2581,8 @@ impl Estiba {
                     ))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(TEXT_3))
                             .child("* is the name it has now. # is its place in the list, and ## counts 01, 02, 03."),
                     )
@@ -2591,8 +2597,8 @@ impl Estiba {
                             .when(count > NAMES_SHOWN, |list| {
                                 list.child(
                                     div()
-                                        .text_size(px(12.))
-                                        .line_height(px(18.))
+                                        .text_size(scaled(12.))
+                                        .line_height(scaled(18.))
                                         .text_color(c(TEXT_3))
                                         .child(format!("and {} more", count - NAMES_SHOWN)),
                                 )
@@ -2607,7 +2613,7 @@ impl Estiba {
                             .child(
                                 clipped(summary)
                                     .flex_1()
-                                    .text_size(px(12.))
+                                    .text_size(scaled(12.))
                                     .text_color(c(if blocked > 0 { DANGER } else { TEXT_2 })),
                             )
                             .child(

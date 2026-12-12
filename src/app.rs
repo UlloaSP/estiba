@@ -46,9 +46,9 @@ use crate::{
     syntax,
     tags::Tags,
     theme::{
-        COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
-        PANE_SHARE, PARENT_MIN_W, PARENT_SHARE, PREVIEW_MIN_W, RAIL_W, ROW_H, SPLIT_PREVIEW_SHARE,
-        STATUS_H, TITLE_BAR_H, TOOLBAR_H,
+        Category, GRID_PAD, GRID_TILE_W, LIST_SHARE, PANE_MIN_W, PANE_SHARE, PARENT_MIN_W,
+        PARENT_SHARE, PREVIEW_MIN_W, SPLIT_PREVIEW_SHARE, column_head_h, grid_row_h, rail_width,
+        row_h, status_h, title_bar_h, toolbar_h,
     },
     thumb,
     treemap::{self, Tile},
@@ -377,9 +377,9 @@ impl Tab {
         let (line, columns) = if self.layout == Layout::Grid {
             let tile = (width - 2. * GRID_PAD) / self.across as f32;
             let columns = span(a.0 - GRID_PAD, b.0 - GRID_PAD, tile, self.across);
-            (GRID_ROW_H, columns)
+            (grid_row_h(), columns)
         } else {
-            (ROW_H, Some(0..=0))
+            (row_h(), Some(0..=0))
         };
         let lines = span(a.1, b.1, line, self.view.len().div_ceil(self.across));
         let (Some(lines), Some(columns)) = (lines, columns) else {
@@ -971,6 +971,7 @@ impl Estiba {
         }
         let settings = Settings::load();
         crate::look::wear(settings.choices.theme, cx);
+        crate::theme::set_text_size(settings.choices.text_size.percent());
         let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active, far) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
@@ -1660,7 +1661,7 @@ impl Estiba {
     /// the left and the pane on the right. The preview has the rest. Only
     /// the columns layout shows the parent, and one pane counts as the left.
     pub fn browse_widths(&self) -> (f32, f32, f32) {
-        let rail = if self.width < 1200. { 52. } else { RAIL_W };
+        let rail = rail_width(self.width);
         let room = (self.width - rail).max(0.);
         let tab = self.tab();
         let wide = |tab: &Tab| tab.layout != Layout::Columns;
@@ -2277,7 +2278,7 @@ impl Estiba {
         band.drawn = true;
         if y < list_top || y > list_bottom {
             let handle = &tab.scroll.0.borrow().base_handle;
-            let step = if y < list_top { ROW_H } else { -ROW_H };
+            let step = if y < list_top { row_h() } else { -row_h() };
             let furthest = -f32::from(handle.max_offset().y);
             scrolled = (scrolled + step).clamp(furthest.min(0.), 0.);
             handle.set_offset(point(handle.offset().x, px(scrolled)));
@@ -4809,10 +4810,10 @@ impl Estiba {
         let grid = self.tab().layout == Layout::Grid;
         let across = self.tab().across as isize;
         let page = if grid {
-            let list = height - TITLE_BAR_H - TOOLBAR_H - COLUMN_HEAD_H - STATUS_H;
-            ((list / GRID_ROW_H) as isize).max(1) * across
+            let list = height - title_bar_h() - toolbar_h() - column_head_h() - status_h();
+            ((list / grid_row_h()) as isize).max(1) * across
         } else {
-            (height / ROW_H) as isize - 6
+            (height / row_h()) as isize - 6
         };
         if typed == Some("/") {
             self.input = Some(Input::new(InputKind::Filter, self.tab().filter.clone()));
@@ -4931,7 +4932,7 @@ impl Estiba {
     /// Opens the menu next to the cursor, for the Menu key and Shift+F10.
     fn open_menu_at_cursor(&mut self, window: &Window) {
         let width = f32::from(window.viewport_size().width);
-        let rail = if width < 1200. { 52. } else { RAIL_W };
+        let rail = rail_width(width);
         let (parent, left, right) = self.browse_widths();
         let tab = self.tab();
         // What lies to the left of the pane with the keys, and its width.
@@ -4940,17 +4941,17 @@ impl Estiba {
             _ => (parent, left),
         };
         let scrolled = f32::from(tab.scroll.0.borrow().base_handle.offset().y);
-        let top = TITLE_BAR_H + TOOLBAR_H + COLUMN_HEAD_H;
+        let top = title_bar_h() + toolbar_h() + column_head_h();
         let (x, y) = if tab.layout == Layout::Grid {
             let tile = (pane - 2. * GRID_PAD) / tab.across as f32;
             let across = (tab.cursor % tab.across) as f32;
             let down = (tab.cursor / tab.across) as f32;
             (
                 GRID_PAD + (across + 0.5) * tile,
-                (down + 0.75) * GRID_ROW_H + scrolled,
+                (down + 0.75) * grid_row_h() + scrolled,
             )
         } else {
-            (48., (tab.cursor + 1) as f32 * ROW_H + scrolled)
+            (48., (tab.cursor + 1) as f32 * row_h() + scrolled)
         };
         self.open_menu(rail + before + x, top + y.max(0.));
     }
@@ -5628,10 +5629,10 @@ mod tests {
     fn a_box_touches_the_rows_and_the_thumbnails_under_it() {
         let mut tab = Tab::new(PathBuf::from("folder"));
         tab.view = (0..10).collect();
-        let (a, b) = ((40., ROW_H * 1.5), (5., ROW_H * 3.2));
+        let (a, b) = ((40., row_h() * 1.5), (5., row_h() * 3.2));
         assert_eq!(tab.touched(300., a, b), vec![1, 2, 3]);
         assert_eq!(tab.touched(300., b, a), vec![1, 2, 3]);
-        let row = |line: f32| (0., ROW_H * line);
+        let row = |line: f32| (0., row_h() * line);
         assert_eq!(tab.touched(300., row(8.5), row(40.)), vec![8, 9]);
         assert_eq!(tab.touched(300., row(-2.), row(0.5)), vec![0]);
         assert!(tab.touched(300., row(10.5), row(12.)).is_empty());
@@ -5640,7 +5641,7 @@ mod tests {
         tab.layout = Layout::Grid;
         tab.across = 4;
         let width = 4. * GRID_TILE_W + 2. * GRID_PAD;
-        let tile = |column: f32, line: f32| (GRID_PAD + GRID_TILE_W * column, GRID_ROW_H * line);
+        let tile = |column: f32, line: f32| (GRID_PAD + GRID_TILE_W * column, grid_row_h() * line);
         assert_eq!(
             tab.touched(width, tile(1.5, 0.5), tile(2.5, 1.5)),
             vec![1, 2, 5, 6]

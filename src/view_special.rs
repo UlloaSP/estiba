@@ -37,7 +37,7 @@ impl Estiba {
             .id("bin-door")
             .mx(px(4.))
             .px(px(8.))
-            .h(px(ROW_H))
+            .h(px(row_h()))
             .flex()
             .flex_none()
             .items_center()
@@ -59,8 +59,8 @@ impl Estiba {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
                                 .text_color(c(TEXT_2))
                                 .child(format_size(bytes)),
                         )
@@ -83,13 +83,17 @@ impl Estiba {
                     .child(div().flex_1())
                     .child(buttons),
             )
-            .when(width >= DETAIL_TYPE_FROM, |head| {
+            .when(width >= detail_type_from(), |head| {
                 head.child(div().flex_1().min_w_0().pl(px(6.)).child("Deleted from"))
             })
-            .when(width >= DETAIL_DATE_FROM, |head| {
-                head.child(over(DETAIL_DATE_W).child(self.sort_head(SortKey::Date, "Deleted", cx)))
+            .when(width >= detail_date_from(), |head| {
+                head.child(over(detail_date_w()).child(self.sort_head(
+                    SortKey::Date,
+                    "Deleted",
+                    cx,
+                )))
             })
-            .child(over(DETAIL_SIZE_W).justify_end().child(self.sort_head(
+            .child(over(detail_size_w()).justify_end().child(self.sort_head(
                 SortKey::Size,
                 "Size",
                 cx,
@@ -101,7 +105,7 @@ impl Estiba {
     pub fn bin_list(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
         let (tab, _) = self.pane(left);
         let width = self.pane_width(left);
-        let (with_from, with_date) = (width >= DETAIL_TYPE_FROM, width >= DETAIL_DATE_FROM);
+        let (with_from, with_date) = (width >= detail_type_from(), width >= detail_date_from());
         uniform_list(
             if left {
                 "bin-list-left"
@@ -129,8 +133,8 @@ impl Estiba {
                             .unwrap_or_default();
                         let quiet = if on_bone { ON_BONE_2 } else { TEXT_2 };
                         let small = |cell: Div| {
-                            cell.text_size(px(12.))
-                                .line_height(px(16.))
+                            cell.text_size(scaled(12.))
+                                .line_height(scaled(16.))
                                 .text_color(c(quiet))
                         };
                         let fill = if entry.is_dir {
@@ -139,7 +143,7 @@ impl Estiba {
                             entry.category.color()
                         };
                         let row = div()
-                            .h(px(ROW_H))
+                            .h(px(row_h()))
                             .mx(px(4.))
                             .pl(px(4.))
                             .pr(px(10.))
@@ -163,7 +167,7 @@ impl Estiba {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .child(div().w(px(12.)).flex_none())
+                                    .child(div().w(scaled(12.)).flex_none())
                                     .child(icon(
                                         if entry.is_dir {
                                             "icons/folder.svg"
@@ -189,7 +193,7 @@ impl Estiba {
                             .when(with_date, |row| {
                                 row.child(
                                     small(clipped(format_time(entry.modified)))
-                                        .w(px(DETAIL_DATE_W))
+                                        .w(px(detail_date_w()))
                                         .pl(px(12.))
                                         .flex_none(),
                                 )
@@ -202,7 +206,7 @@ impl Estiba {
                             ))
                             .child(
                                 small(div())
-                                    .w(px(64.))
+                                    .w(scaled(64.))
                                     .flex_none()
                                     .flex()
                                     .justify_end()
