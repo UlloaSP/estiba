@@ -111,11 +111,11 @@ impl Places {
         let at_drive_root = path.parent().is_some_and(|drive| drive.parent().is_none());
         if at_drive_root {
             match name.as_str() {
-                en!("pagefile.sys") | en!("swapfile.sys") => {
+                "pagefile.sys" | "swapfile.sys" => {
                     return Some(en!("The page file of Windows"));
                 }
-                en!("hiberfil.sys") => return Some(en!("The hibernation file of Windows")),
-                en!("$recycle.bin") => return Some(en!("The Recycle Bin of this drive")),
+                "hiberfil.sys" => return Some(en!("The hibernation file of Windows")),
+                "$recycle.bin" => return Some(en!("The Recycle Bin of this drive")),
                 "system volume information" => {
                     return Some(en!("Restore points and the search index of this drive"));
                 }
@@ -156,7 +156,7 @@ impl Places {
             match (depth, name.as_str()) {
                 (0, _) => return Some(en!("Holds the files of every user")),
                 (1, _) => return Some(en!("A whole user profile")),
-                (2, en!("appdata")) => return Some(en!("Settings and data of your programs")),
+                (2, "appdata") => return Some(en!("Settings and data of your programs")),
                 (3, "local" | "roaming" | "locallow") if parent == "appdata" => {
                     return Some(en!("Settings and data of your programs"));
                 }

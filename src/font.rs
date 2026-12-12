@@ -107,7 +107,7 @@ fn facts(face: &Face, data: &[u8]) -> Vec<(&'static str, String)> {
         })
         .collect();
     if !axes.is_empty() {
-        facts.push((t("Varies in"), axes.join(t(", "))));
+        facts.push((t("Varies in"), axes.join(", ")));
     }
     if let Some(fonts) = ttf_parser::fonts_in_collection(data).filter(|&fonts| fonts > 1) {
         facts.push((t("Fonts in the file"), fonts.to_string()));

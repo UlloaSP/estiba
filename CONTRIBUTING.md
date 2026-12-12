@@ -139,6 +139,26 @@ Use a hotfix when the stable release has a bug that cannot wait and `develop` is
 
    If `develop` already raised its version, the two version lines conflict. Keep the one from `develop`.
 
+## Languages
+
+Estiba is written in English, and each text is the key its translations are looked up by. A text with no translation is drawn in English.
+
+In the code, a text the user reads goes through `src/lang.rs`:
+
+- `t("Open")` for a text as it is.
+- `tf!("Renamed {}.", name)` for a sentence with values. A translation moves them where it needs them: `{}` takes the next one, and `{0}`, `{1}` take them by their place.
+- `tn!(count, "{} file stayed.", "{} files stayed.")` for a sentence that counts something, written once for one and once for more. `files::plural(count, "file", "files")` does the same for a bare `3 files`.
+- `en!("Later")` for a text kept in a table or a struct and handed to `t` where it is drawn.
+
+Keys, file names, paths, sizes and the digits of dates are not translated.
+
+To add a language:
+
+1. Copy `assets/lang/es.json` to a file named by the language's code, such as `assets/lang/fr.json`, and translate the right-hand side of each line. Keep the `{}` of a sentence: use `{0}`, `{1}` to change their order.
+2. Add a line to `LANGUAGES` in `src/lang.rs` with the code, the name the language gives itself, and the number Windows has for it (the low ten bits of its language ID: `0x0C` for French).
+
+`cargo test` fails while a file has no words for a text of the code, has words for a text the code no longer says, or has a sentence whose values differ from the English. A language with more than two forms for a number of things, as Polish or Arabic have, cannot be written yet.
+
 ## Setup
 
 You need Windows, the MSVC build tools and rustup. The toolchain is pinned in `rust-toolchain.toml` and installs itself on the first build.

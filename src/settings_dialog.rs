@@ -372,7 +372,12 @@ mod tests {
             Row::Theme,
             Row::Language,
         ] {
-            assert_eq!(chosen(&choices, row), 0, "{row:?}");
+            // The language starts as the one Windows is in, which is last.
+            let start = match row {
+                Row::Language => row.values().len() - 1,
+                _ => 0,
+            };
+            assert_eq!(chosen(&choices, row), start, "{row:?}");
             for value in (0..row.values().len()).rev() {
                 choose(&mut choices, row, value, &open);
                 assert_eq!(chosen(&choices, row), value, "{row:?}");
