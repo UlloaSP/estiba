@@ -18,6 +18,7 @@ use gpui::{
 
 use crate::preview::{DocKind, Previews};
 use crate::{
+    archive,
     caution::Caution,
     cleanup::Cleanup,
     clip, commands,
@@ -84,6 +85,9 @@ pub enum Preview {
     /// A Markdown file as a page, the text of an Office document, or the
     /// specimen of a font. What was read of it is in [`Estiba::previews`].
     Document,
+    /// What is at the top of an archive. What was read of it is in
+    /// [`Estiba::previews`].
+    Archive,
     /// The bytes of a file that has no other preview. What was read of them
     /// is in [`Estiba::previews`].
     Hex,
@@ -1784,6 +1788,7 @@ impl Estiba {
                 Category::Video | Category::Audio => Preview::Media,
                 _ if entry.size == 0 => Preview::Other,
                 _ if DocKind::of(&entry.name).is_some() => Preview::Document,
+                _ if archive::kind_of(&entry.name).is_some() => Preview::Archive,
                 Category::Archives | Category::Apps => Preview::Hex,
                 _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Hex),
             },

@@ -2,7 +2,8 @@
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
 //! that has no other preview, what a photo says about itself, a picture
 //! only Windows decodes, the page of a document or the specimen of a font,
-//! and the checksums of a file when they are asked for.
+//! what is at the top of an archive, and the checksums of a file when they
+//! are asked for.
 
 use std::{
     cell::Cell,
@@ -19,15 +20,17 @@ use std::{
 
 use gpui::{
     AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
-    ScrollDelta, SvgRenderer, px,
+    ScrollDelta, SharedString, SvgRenderer, px,
 };
 use image::Frame;
 
 use crate::{
     app::{Estiba, Preview},
-    checksum, details, font, hex,
+    archive, checksum, details,
+    files::{self, Entry, format_size},
+    font, hex,
     markdown::{self, Block, Part, Rich},
-    office, wic,
+    office, special, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -39,6 +42,9 @@ const PIECES_KEPT: usize = 24;
 const PICTURE_SIDE: u32 = 1600;
 /// How much of a Markdown file is read. A longer one shows its start.
 const MARKDOWN_BYTES: u64 = 192 * 1024;
+/// A tar is read from its start to its end to say what is in it. Past this
+/// size, one is not read for its preview.
+const TAR_LISTED: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Previews {
@@ -52,6 +58,51 @@ pub struct Previews {
     pub document: Option<Document>,
     /// A document is being read. One at a time, as with the pictures.
     reading: bool,
+    pub packed: Option<Packed>,
+    /// An archive is being listed. One at a time, as with the pictures.
+    listing: bool,
+}
+
+/// The archive under the cursor, and what is at the top of it.
+pub struct Packed {
+    pub path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    pub state: PackedState,
+    asked: bool,
+}
+
+pub enum PackedState {
+    Reading,
+    Listed(Rc<Top>),
+    Failed(SharedString),
+}
+
+/// What an archive holds, as its preview says it.
+pub struct Top {
+    /// What is at the top of it, folders first, a folder with the size of
+    /// everything in it.
+    pub entries: Vec<Entry>,
+    /// The folders and the files in all of it, however deep.
+    pub folders: u64,
+    pub files: u64,
+    /// The size of its files once unpacked.
+    pub unpacked: u64,
+    /// Files that take a password to read.
+    pub locked: u64,
+}
+
+/// Lists an archive on disk and sums up what is in it.
+fn top_of(path: &Path) -> Result<Top, String> {
+    let items = special::list_archive(path)?;
+    let files = || items.iter().filter(|item| !item.is_dir);
+    Ok(Top {
+        entries: special::packed_entries(path, &items, ""),
+        folders: (items.len() - files().count()) as u64,
+        files: files().count() as u64,
+        unpacked: files().map(|item| item.size).sum(),
+        locked: files().filter(|item| item.locked).count() as u64,
+    })
 }
 
 /// The kinds of file shown as a document.
@@ -367,6 +418,7 @@ impl Estiba {
         self.sync_photo(cx);
         self.sync_picture(cx);
         self.sync_document(cx);
+        self.sync_packed(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -646,6 +698,103 @@ impl Estiba {
         .detach();
     }
 
+    /// Lists the archive under the cursor in the background, and lets go of
+    /// the one the cursor left.
+    fn sync_packed(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Archive, Some(entry)) => Some((&entry.path, entry.size, entry.modified)),
+            _ => None,
+        };
+        let shown = self.previews.packed.as_ref();
+        if shown.map(|shown| (&shown.path, shown.size, shown.modified)) != wanted {
+            self.previews.packed = wanted.map(|(path, size, modified)| Packed {
+                path: path.clone(),
+                size,
+                modified,
+                state: PackedState::Reading,
+                asked: false,
+            });
+        }
+        let Some(packed) = &mut self.previews.packed else {
+            return;
+        };
+        if packed.asked || self.previews.listing {
+            return;
+        }
+        packed.asked = true;
+        let read_through = matches!(
+            archive::kind_of(&packed.path.to_string_lossy()),
+            Some(archive::Kind::Tar | archive::Kind::TarGz)
+        );
+        if read_through && packed.size > TAR_LISTED {
+            packed.state = PackedState::Failed(
+                "A tar this large is not read for its preview. Open it to see what is in it."
+                    .into(),
+            );
+            return;
+        }
+        self.previews.listing = true;
+        let (path, size, modified) = (packed.path.clone(), packed.size, packed.modified);
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let listed = cx.background_spawn(async move { top_of(&target) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.listing = false;
+                cx.notify();
+                // The cursor may be on another file by now.
+                let Some(packed) = &mut this.previews.packed else {
+                    return;
+                };
+                if (&packed.path, packed.size, packed.modified) != (&path, size, modified) {
+                    return;
+                }
+                packed.state = match listed {
+                    Ok(top) => PackedState::Listed(Rc::new(top)),
+                    Err(reason) => PackedState::Failed(reason.into()),
+                };
+            });
+        })
+        .detach();
+    }
+
+    /// What the archive under the cursor holds, when it has been listed.
+    pub fn archive_facts(&self, path: &Path) -> Vec<(&'static str, String)> {
+        let Some(Packed {
+            state: PackedState::Listed(top),
+            ..
+        }) = self
+            .previews
+            .packed
+            .as_ref()
+            .filter(|packed| packed.path == path)
+        else {
+            return Vec::new();
+        };
+        let mut facts = vec![
+            (
+                "Contains",
+                format!(
+                    "{}, {}",
+                    files::plural(top.folders, "folder", "folders"),
+                    files::plural(top.files, "file", "files")
+                ),
+            ),
+            ("Unpacked", format_size(top.unpacked)),
+        ];
+        if top.locked > 0 {
+            facts.push((
+                "Password",
+                if top.locked == top.files {
+                    "Every file needs it".to_string()
+                } else {
+                    format!("{} need it", files::plural(top.locked, "file", "files"))
+                },
+            ));
+        }
+        facts
+    }
+
     /// What the font under the cursor says about itself, when it has been
     /// read.
     pub fn document_facts(&self, path: &Path) -> Vec<(&'static str, String)> {
@@ -833,5 +982,26 @@ impl Estiba {
             hex.turned -= lines;
             hex.scroll(lines as i64);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::tests::{FILES, scratch, write_zip};
+
+    #[test]
+    fn an_archive_is_summed_up_for_its_preview() {
+        let dir = scratch("top");
+        let zip = dir.join("stowed.zip");
+        write_zip(&zip);
+        let top = top_of(&zip).unwrap();
+        assert_eq!((top.folders, top.files, top.locked), (3, 3, 0));
+        let unpacked: usize = FILES.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert_eq!(top.unpacked, unpacked as u64);
+        let names: Vec<&str> = top.entries.iter().map(|entry| &*entry.name).collect();
+        assert_eq!(names, ["deep", "src", "readme.txt"]);
+        assert_eq!(top.entries[0].size, 300);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
