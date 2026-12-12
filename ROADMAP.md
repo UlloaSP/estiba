@@ -36,7 +36,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Folder sizes measured in the background, without a scan
 - [ ] Compare two folders and sync one to the other
 - [x] Git status next to files in a repository
-- [ ] Tags and colour labels
+- [x] Tags
+- [ ] Colour labels
 - [x] Editable key bindings
 
 ## Preview

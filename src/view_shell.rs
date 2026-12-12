@@ -18,6 +18,7 @@ use crate::{
     preview::{Sum, SumState},
     settings::OnSpace,
     special,
+    tags::Showing,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -38,6 +39,7 @@ impl Render for Estiba {
         self.sync_sizes(cx);
         self.sync_far(cx);
         self.sync_git(cx);
+        self.sync_tags(cx);
         self.sync_session(cx);
         self.sync_visits(cx);
         self.sync_find(cx);
@@ -97,6 +99,9 @@ impl Render for Estiba {
             })
             .when(self.places.list.is_some(), |root| {
                 root.child(self.render_places(window, cx))
+            })
+            .when(self.tags.list.is_some(), |root| {
+                root.child(self.render_tags(window, cx))
             })
             .when(self.find.is_some(), |root| {
                 root.child(self.render_find(window, cx))
@@ -744,6 +749,7 @@ impl Estiba {
             })
             .children(bookmarks)
             .child(self.render_bin_door(narrow, cx))
+            .child(self.render_tags_door(narrow, cx))
             .children(own)
             .when(!recent.is_empty(), |rail| {
                 rail.child(heading("Recent")).children(recent)
@@ -807,6 +813,20 @@ impl Estiba {
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
             ],
+            _ if self.tags.list.is_some() => {
+                match self.tags.list.as_ref().map(|list| &list.showing) {
+                    Some(Showing::Give(_)) => {
+                        &[("Enter", "Put it on, or take it off"), ("Esc", "Close")]
+                    }
+                    Some(Showing::Of(_)) => &[
+                        ("Enter", "Show in its folder"),
+                        ("Delete", "Take the tag off"),
+                        ("Backspace", "Every tag"),
+                        ("Esc", "Close"),
+                    ],
+                    _ => &[("Enter", "The files that have it"), ("Esc", "Close")],
+                }
+            }
             _ if self.find.is_some() && self.choosing_scan() => {
                 &[("Enter", "Scan the drive"), ("Esc", "Close")]
             }
@@ -1058,7 +1078,10 @@ impl Estiba {
             .sum();
         // The keys of a list are its own. The others are named as the
         // user's keys leave them, and a command left without one has no hint.
-        let listing = self.places.list.is_some() || self.find.is_some() || self.palette.is_some();
+        let listing = self.places.list.is_some()
+            || self.find.is_some()
+            || self.tags.list.is_some()
+            || self.palette.is_some();
         let hints: Vec<(String, &str)> = hints
             .iter()
             .filter_map(|&hinted| {
