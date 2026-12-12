@@ -69,13 +69,19 @@ impl Estiba {
     /// theme goes on or off, so that is asked again each time the window
     /// comes to the front, which it does after a visit to Windows' settings.
     pub fn follow_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wear = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            if wear(this.choices.theme, cx) {
-                cx.refresh_windows();
-            }
-        };
-        cx.observe_window_appearance(window, wear).detach();
-        cx.observe_window_activation(window, wear).detach();
+        cx.observe_window_appearance(window, |this, _, cx| this.wear_theme(cx))
+            .detach();
+        cx.observe_window_activation(window, |this, _, cx| this.wear_theme(cx))
+            .detach();
+    }
+
+    /// Puts the chosen theme in force, and draws the window again when that
+    /// is another than before.
+    pub fn wear_theme(&mut self, cx: &mut Context<Self>) {
+        if wear(self.choices.theme, cx) {
+            self.previews.draw_specimen_again();
+            cx.refresh_windows();
+        }
     }
 }
 

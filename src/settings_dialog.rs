@@ -7,7 +7,6 @@ use gpui::{AppContext as _, Context};
 
 use crate::{
     app::{Action, Estiba, is_previewable_image},
-    look,
     settings::{Choices, Look, OnEnter, OnSpace, Settings, Start},
     shell,
 };
@@ -279,9 +278,7 @@ impl Estiba {
         if self.choices == before {
             return;
         }
-        if look::wear(self.choices.theme, cx) {
-            cx.refresh_windows();
-        }
+        self.wear_theme(cx);
         let choices = self.choices.clone();
         cx.background_spawn(async move {
             Settings::change(|settings| settings.choices = choices);
