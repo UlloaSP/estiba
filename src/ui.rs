@@ -231,7 +231,7 @@ pub fn picker(
     id: &'static str,
     window_width: f32,
     query: &str,
-    hint: &'static str,
+    hint: impl Into<SharedString>,
     nothing: Option<SharedString>,
     rows: impl IntoElement,
     close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,

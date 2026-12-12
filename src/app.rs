@@ -43,6 +43,7 @@ use crate::{
     special::{self, Special},
     sweep::Sweep,
     syntax,
+    tags::Tags,
     theme::{
         COLUMN_HEAD_H, Category, GRID_PAD, GRID_ROW_H, GRID_TILE_W, LIST_SHARE, PANE_MIN_W,
         PANE_SHARE, PARENT_MIN_W, PARENT_SHARE, PREVIEW_MIN_W, RAIL_W, ROW_H, SPLIT_PREVIEW_SHARE,
@@ -631,6 +632,7 @@ pub enum Action {
     /// Out of the Recycle Bin, back to where it was deleted from.
     Restore,
     Checksums,
+    Tags,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -654,6 +656,7 @@ impl Action {
             Action::Reveal => "Show in Explorer",
             Action::Restore => "Restore",
             Action::Checksums => "Checksums",
+            Action::Tags => "Tags",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -676,6 +679,7 @@ impl Action {
             Action::Reveal => "",
             Action::Restore => "R",
             Action::Checksums => "#",
+            Action::Tags => "T",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -690,10 +694,11 @@ pub struct Menu {
     pub focused: usize,
 }
 
-const MENU: [Option<Action>; 21] = [
+const MENU: [Option<Action>; 22] = [
     Some(Action::Open),
     Some(Action::Reveal),
     Some(Action::Checksums),
+    Some(Action::Tags),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
@@ -916,6 +921,7 @@ pub struct Estiba {
     pub sizes: Sizes,
     pub far: Far,
     pub git: Git,
+    pub tags: Tags,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
@@ -1049,6 +1055,7 @@ impl Estiba {
             far: Far::default(),
             special: Special::default(),
             git: Git::default(),
+            tags: Tags::load(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -2282,7 +2289,7 @@ impl Estiba {
     }
 
     /// The selection, or the item under the cursor when nothing is selected.
-    fn targets(&self) -> Vec<Entry> {
+    pub(crate) fn targets(&self) -> Vec<Entry> {
         let tab = self.tab();
         if tab.selected.is_empty() {
             tab.current().cloned().into_iter().collect()
@@ -2667,6 +2674,7 @@ impl Estiba {
                 .any(|above| gone_paths.contains(above))
         });
         Self::each_pane(&mut self.tabs, |tab| tab.sweep_changed(gone, &[]));
+        self.tags.changed(gone, &[]);
         self.after_files_changed(None);
 
         self.notice = Some(match failures.first() {
@@ -2769,6 +2777,7 @@ impl Estiba {
             tab.selected.clear();
             tab.sweep_changed(&change.gone, &change.renamed);
         });
+        self.tags.changed(&change.gone, &change.renamed);
         self.git.touched_everywhere();
         self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
@@ -3624,6 +3633,7 @@ impl Estiba {
                 }
             }
             Action::Checksums => self.checksums(cx),
+            Action::Tags => self.tag_selection(),
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
@@ -4583,6 +4593,14 @@ impl Estiba {
             }
             return;
         }
+        if self.tags.list.is_some() {
+            if self.closes_list("browse.tags", &chord, typed, plain) {
+                self.tags.list = None;
+            } else {
+                self.tags_key(key, typed, typing_control, plain, cx);
+            }
+            return;
+        }
         if self.compare.is_some() {
             if self.closes_list("compare-panes", &chord, typed, plain) {
                 self.compare = None;
@@ -4856,6 +4874,8 @@ impl Estiba {
                 self.move_cursor(1);
             }
             "m" => self.run_action(Action::Mark, cx),
+            "t" if shift => self.toggle_tag_list(),
+            "t" => self.run_action(Action::Tags, cx),
             "r" => self.run_action(Action::Restore, cx),
             "delete" if shift => self.run_action(Action::DeleteForever, cx),
             "delete" => self.run_action(Action::Recycle, cx),
