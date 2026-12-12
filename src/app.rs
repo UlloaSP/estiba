@@ -814,7 +814,7 @@ pub fn started_with() -> (bool, Option<PathBuf>) {
     // relative path is settled here.
     let asked = argument
         .and_then(|path| std::path::absolute(shell::folder_named(&path)).ok())
-        .filter(|path| path.is_dir());
+        .filter(|path| special::opens(path));
     (restarted, asked)
 }
 
@@ -2347,7 +2347,7 @@ impl Estiba {
             }
             folder => folder,
         };
-        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+        let Some(folder) = folder.filter(|folder| special::opens(folder)) else {
             return;
         };
         self.confirm = None;

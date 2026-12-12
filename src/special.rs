@@ -49,6 +49,19 @@ pub fn parent(path: &Path) -> Option<&Path> {
     path.parent()
 }
 
+/// Whether Estiba can be started on `path`: a folder, or an archive or a
+/// folder of one, which it shows as folders.
+pub fn opens(path: &Path) -> bool {
+    path.is_dir() || archive::locate(path).is_some()
+}
+
+/// Whether Enter goes into an entry as into a folder, in a pane that is in
+/// an archive or not. An archive in the cloud would have to come down to be
+/// listed, and one inside another would have to be unpacked.
+fn goes_in(entry: &Entry, in_archive: bool) -> bool {
+    entry.is_dir || (!entry.cloud && !in_archive && archive::kind_of(&entry.name).is_some())
+}
+
 /// The chain of crumbs that leads to `path`.
 pub fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
     match name(path) {
@@ -307,13 +320,12 @@ impl Estiba {
 
     /// Whether a pane can show `dir`.
     pub fn can_show(&self, dir: &Path) -> bool {
-        is_bin(dir) || dir.is_dir() || archive::locate(dir).is_some()
+        is_bin(dir) || opens(dir)
     }
 
     /// Whether Enter on `entry` goes into it as into a folder.
     pub fn opens_as_folder(&self, entry: &Entry) -> bool {
-        entry.is_dir
-            || (!entry.cloud && !self.in_archive() && archive::kind_of(&entry.name).is_some())
+        goes_in(entry, self.in_archive())
     }
 
     /// What a pane on `dir` lists. The Recycle Bin and the inside of an
@@ -585,6 +597,16 @@ impl Estiba {
             let Some(inner) = archive::inside(root, &tab.dir) else {
                 return;
             };
+            // The column of the folder above, when that is in the archive too.
+            let above = tab
+                .dir
+                .parent()
+                .and_then(|above| archive::inside(root, above));
+            if let Some(above) = above {
+                let entries = archives.listing(root, &above).unwrap_or_default();
+                tab.parent_cursor = entries.iter().position(|entry| entry.path == tab.dir);
+                tab.parent = Rc::new(entries);
+            }
             let keep = tab.cursor_path();
             let before = tab.cursor;
             match archives.listing(root, &inner) {
@@ -830,6 +852,54 @@ mod tests {
         );
         assert_eq!(crumbs(&bin()), [("Recycle Bin".to_string(), bin())]);
         assert_eq!(crumbs(Path::new(r"C:\demo")).len(), 2);
+    }
+
+    #[test]
+    fn enter_goes_into_an_archive_that_is_on_this_disk_and_not_in_another() {
+        let entry = |name: &str, is_dir: bool, cloud: bool| Entry {
+            name: name.to_string().into(),
+            path: PathBuf::from(r"C:\demo").join(name),
+            is_dir,
+            size: 10,
+            modified: None,
+            hidden: false,
+            cloud,
+            category: Category::from_name(name),
+        };
+        assert!(goes_in(&entry("photos", true, false), false));
+        assert!(goes_in(&entry("photos", true, false), true));
+        assert!(goes_in(&entry("hold.zip", false, false), false));
+        assert!(goes_in(&entry("hold.tar.gz", false, false), false));
+        assert!(!goes_in(&entry("hold.zip", false, true), false));
+        assert!(!goes_in(&entry("hold.zip", false, false), true));
+        assert!(!goes_in(&entry("notes.txt", false, false), false));
+    }
+
+    #[test]
+    fn a_folder_of_an_archive_lists_its_own_entries_with_folders_first() {
+        let item = |path: &str, is_dir: bool, size: u64| archive::Item {
+            path: path.to_string(),
+            is_dir,
+            size,
+            modified: None,
+            locked: false,
+        };
+        let items = [
+            item("docs", true, 30),
+            item("docs/b.md", false, 10),
+            item("docs/pictures", true, 20),
+            item("docs/pictures/chart.png", false, 20),
+            item("readme.txt", false, 5),
+        ];
+        let root = Path::new(r"C:\demo\hold.zip");
+        let top = packed_entries(root, &items, "");
+        let names: Vec<&str> = top.iter().map(|entry| &*entry.name).collect();
+        assert_eq!(names, ["docs", "readme.txt"]);
+        assert_eq!((top[0].is_dir, top[0].size), (true, 30));
+        let docs = packed_entries(root, &items, "docs");
+        let names: Vec<&str> = docs.iter().map(|entry| &*entry.name).collect();
+        assert_eq!(names, ["pictures", "b.md"]);
+        assert_eq!(docs[1].path, root.join("docs").join("b.md"));
     }
 
     #[test]
