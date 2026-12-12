@@ -20,6 +20,7 @@ use crate::{
     app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     git, places,
+    preview::PackedState,
     search::What,
     special, sweep, syntax,
     theme::*,
@@ -1359,6 +1360,7 @@ impl Estiba {
                 ),
             ));
         }
+        facts.extend(self.archive_facts(&entry.path));
         if let Some((scan, node)) = &scanned
             && entry.is_dir
         {
@@ -1914,6 +1916,53 @@ impl Estiba {
                             .into_any_element(),
                     })
                     .into_any_element()
+            }
+            Preview::Archive => {
+                let packed = self.previews.packed.as_ref();
+                match packed
+                    .filter(|packed| packed.path == entry.path)
+                    .map(|packed| &packed.state)
+                {
+                    Some(PackedState::Listed(top)) if top.entries.is_empty() => frame
+                        .child(title)
+                        .child(fact_list)
+                        .child(message("This archive is empty."))
+                        .into_any_element(),
+                    Some(PackedState::Listed(top)) => {
+                        let top = top.clone();
+                        let total: u64 = top.entries.iter().map(|inside| inside.size).sum();
+                        frame
+                            .child(title)
+                            .child(fact_list)
+                            .child(
+                                div().flex_1().min_h_0().mx(px(-8.)).child(
+                                    uniform_list(
+                                        "archive-preview",
+                                        top.entries.len(),
+                                        move |range, _, _| {
+                                            range
+                                                .map(|index| {
+                                                    let inside = &top.entries[index];
+                                                    crate::ui::list_item(entry_row(RowData::plain(
+                                                        inside,
+                                                        Some(inside.size),
+                                                        total,
+                                                        RowState::Rest,
+                                                    )))
+                                                })
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .size_full(),
+                                ),
+                            )
+                            .into_any_element()
+                    }
+                    Some(PackedState::Failed(why)) => {
+                        nothing_to_show(frame, entry, title, why.to_string(), fact_list, actions)
+                    }
+                    _ => frame.child(title).child(fact_list).into_any_element(),
+                }
             }
             Preview::Hex => match &self.previews.hex {
                 Some(hex) if hex.path == entry.path => match hex.failed {
