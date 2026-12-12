@@ -17,6 +17,7 @@ use crate::{
     places,
     preview::{Sum, SumState},
     settings::OnSpace,
+    special,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -41,6 +42,7 @@ impl Render for Estiba {
         self.sync_visits(cx);
         self.sync_find(cx);
         self.sync_clipboard();
+        self.sync_special(cx);
         self.sync_viewer(window, cx);
         // A picture that fills the window takes the place of the toolbar,
         // the rail and the view.
@@ -304,7 +306,7 @@ impl Estiba {
             None => {
                 // Long paths keep their tail: the folders nearest to where you
                 // are. Whatever does not fit collapses into one "…" crumb.
-                let mut chain = files::ancestors(&tab.dir);
+                let mut chain = special::crumbs(&tab.dir);
                 let room = width - if narrow { 796. } else { 876. };
                 let crumb_width = |label: &str| label.chars().count() as f32 * 7.6 + 26.;
                 let mut used = 0.;
@@ -420,7 +422,7 @@ impl Estiba {
                 .child(label)
         };
 
-        let can_go_up = tab.dir.parent().is_some();
+        let can_go_up = special::parent(&tab.dir).is_some();
         let bookmarked = self.is_bookmarked(&tab.dir);
         let fixed = self.is_fixed_bookmark(&tab.dir);
         div()
@@ -744,6 +746,7 @@ impl Estiba {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
             .children(bookmarks)
+            .child(self.render_bin_door(narrow, cx))
             .children(own)
             .when(!recent.is_empty(), |rail| {
                 rail.child(heading("Recent")).children(recent)
@@ -848,6 +851,14 @@ impl Estiba {
                     },
                 ),
                 ("M", "Mark for deletion"),
+            ],
+            Mode::Browse if self.in_bin() => &[
+                ("R", "Restore"),
+                ("Del", "Delete for good"),
+                ("Space", "Select"),
+                ("Ctrl+A", "Select all"),
+                ("/", "Filter"),
+                ("Ctrl+B", "Back"),
             ],
             Mode::Browse if self.typing_search() => &[
                 ("Enter", "Search"),

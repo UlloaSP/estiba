@@ -350,7 +350,7 @@ impl Estiba {
         let shown: Vec<PathBuf> = std::iter::once(tab)
             .chain(tab.other.as_deref())
             .map(|pane| pane.dir.clone())
-            .filter(|dir| !files::is_far(dir))
+            .filter(|dir| !files::is_far(dir) && crate::special::name(dir).is_none())
             .collect();
         let open: Vec<&Path> = self
             .tabs

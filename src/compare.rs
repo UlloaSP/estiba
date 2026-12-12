@@ -419,6 +419,10 @@ impl Estiba {
                 Some("Open a second pane with F3: the folders of the two are compared.".into());
             return;
         };
+        if crate::special::is_bin(&left) || crate::special::is_bin(&right) {
+            self.notice = Some("The Recycle Bin is not a folder to compare with.".into());
+            return;
+        }
         if let Some(problem) = problem(&left, &right) {
             self.notice = Some(problem.into());
             return;

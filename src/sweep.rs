@@ -117,6 +117,9 @@ impl Estiba {
     /// looked for last ready to be typed over.
     pub fn edit_search(&mut self) {
         self.mode = Mode::Browse;
+        if self.nothing_below() {
+            return;
+        }
         let (text, contents) = match self.tab().sweep.as_ref().map(|sweep| &sweep.what) {
             Some(What::Names(text)) => (text.clone(), false),
             Some(What::Contents(text)) => (text.clone(), true),
@@ -152,7 +155,7 @@ impl Estiba {
     /// Looks through the open folder and all below it, and shows what it
     /// finds in place of the folder's list.
     pub fn sweep(&mut self, what: What, cx: &mut Context<Self>) {
-        if what.is_empty() {
+        if what.is_empty() || self.nothing_below() {
             return;
         }
         let with_hidden = self.show_hidden;
