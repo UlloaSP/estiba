@@ -20,7 +20,7 @@ use crate::{
     archive, deleted,
     files::{self, Entry},
     listing::NOT_ON_THIS_DISK,
-    recycle,
+    ops, recycle,
     theme::Category,
 };
 
@@ -282,8 +282,10 @@ pub struct Special {
     pub archives: Archives,
 }
 
-const ARCHIVE_MENU: [Option<Action>; 4] = [
+const ARCHIVE_MENU: [Option<Action>; 6] = [
     Some(Action::Open),
+    None,
+    Some(Action::Extract),
     None,
     Some(Action::SelectAll),
     Some(Action::Invert),
@@ -385,6 +387,63 @@ impl Estiba {
             .then_some("In an archive. Extract it to open this file.")
     }
 
+    /// Whether what is selected, or else what is under the cursor, can be
+    /// unpacked: anything in an archive, and archives that are on this disk.
+    pub fn can_extract(&self) -> bool {
+        let targets = self.targets();
+        !targets.is_empty()
+            && (self.in_archive()
+                || (!self.in_bin()
+                    && targets
+                        .iter()
+                        .all(|entry| goes_in(entry, false) && !entry.is_dir)))
+    }
+
+    /// Makes one zip of what is selected, or else of what is under the
+    /// cursor, in the folder of the pane. It runs in the queue of copies.
+    pub fn compress(&mut self, cx: &mut Context<Self>) {
+        let sources: Vec<PathBuf> = self.targets().into_iter().map(|entry| entry.path).collect();
+        if sources.is_empty() {
+            return;
+        }
+        let folder = self.tab().dir.clone();
+        self.end_sweep(None);
+        self.transfer(ops::Kind::Compress, sources, folder, cx);
+    }
+
+    /// Unpacks the archives that are selected, or else the one under the
+    /// cursor, into the folder of the pane. In an archive, it unpacks what
+    /// is selected there into the folder the archive is in.
+    pub fn extract(&mut self, cx: &mut Context<Self>) {
+        let targets = self.targets();
+        if targets.is_empty() || self.in_bin() {
+            return;
+        }
+        let dir = &self.tab().dir;
+        let folder = if self.in_archive() {
+            let root = self.special.archives.root_of(dir);
+            root.and_then(Path::parent).map(Path::to_path_buf)
+        } else if targets.iter().any(|entry| entry.cloud) {
+            self.notice = Some(
+                "An archive in the cloud is not extracted: Estiba does not download it. Open \
+                 it or copy it, and it comes down."
+                    .into(),
+            );
+            return;
+        } else if !self.can_extract() {
+            self.notice = Some("Only a zip, a 7z or a tar can be extracted.".into());
+            return;
+        } else {
+            Some(dir.clone())
+        };
+        let Some(folder) = folder else {
+            return;
+        };
+        let sources = targets.into_iter().map(|entry| entry.path).collect();
+        self.end_sweep(None);
+        self.transfer(ops::Kind::Extract, sources, folder, cx);
+    }
+
     /// Whether the pane with the keys is somewhere with no folders to look
     /// below, which it then says.
     pub fn nothing_below(&mut self) -> bool {
@@ -407,7 +466,9 @@ impl Estiba {
         if self.in_archive() {
             let on_entry = self.tab().current().is_some();
             return match action {
-                Action::Open | Action::SelectAll | Action::Invert => Some(on_entry),
+                Action::Open | Action::Extract | Action::SelectAll | Action::Invert => {
+                    Some(on_entry)
+                }
                 Action::Undo => None,
                 _ => Some(false),
             };

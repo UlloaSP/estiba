@@ -6,7 +6,7 @@
 
 The window is a dark, green-grey hold, and the only colour in it belongs to the files. Chrome stays neutral. Hue is used for two things only: the file category (the same colour on the icon in the browse columns, the size meter and the treemap tile) and destruction (one red). The cursor is an inverted bar in a light "bone" colour, in the ranger tradition, so you can find your place without any accent colour. The treemap gets all the visual weight. Everything around it is quiet.
 
-Primary theme: **dark**. It is fully designed. Light is specified as tokens only (see the end).
+Primary theme: **dark**, and the one this file describes. Light and high contrast are the same window in other colours (see Themes at the end).
 
 ## Colour tokens (dark)
 
@@ -43,7 +43,7 @@ Warnings (in use, system cache, Recycle Bin overflow) are shown with the `triang
 
 ## Treemap category palette
 
-The same colours are used for the treemap fill, the file icon stroke in lists, the meter fill in browse rows and the legend swatches. Labels on tiles are `tile-text` `#121817`. Each colour gives at least 4.4:1 against it.
+The same colours are used for the treemap fill, the file icon stroke in lists, the meter fill in browse rows and the legend swatches. In the light theme the icon and the meter take a deeper shade of the same hue (see Themes). Labels on tiles are `tile-text` `#121817`. Each colour gives at least 4.4:1 against it.
 
 | Category | Hex | Extensions (initial mapping, by extension only) |
 |---|---|---|
@@ -129,7 +129,8 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **The path lives in the toolbar** as a breadcrumb. Each segment is a link. Clicking empty path space, Ctrl+L or Alt+D turns it into a Mono text field with the whole path selected. Enter goes there, Esc cancels.
 - **The mode switch** (Browse, Disk usage, Deletion list) is a segmented control at the right of the toolbar. The deletion-list segment shows the running total in `danger` when anything is marked. It is the only place that number is always visible.
 - **The rail** (216px) holds drives (name, free space, usage meter), bookmarks and recent folders. The bookmarks every rail has come first, each with its own icon. The ones the user added follow, with `star` and the folder's name; on hover a row shows an 18px `x` at its right that takes it out. Under the heading "Recent" come the five folders the user stopped in last that are not bookmarks, with `clock`. A folder counts once the user has stayed in it for a second and a half, so the ones passed through on the way do not. The Recycle Bin bookmark shows its size. Under 1200px window width the rail becomes 52px: drive letters with meters, then bookmark icons only, and no recent folders, which without their names all look the same.
-- **An archive** (zip, 7z, tar, tar.gz) opens as a folder with Enter, → or a double click, and its path goes on from the archive's own: the crumbs, the tab and the parent column treat the archive as one more folder, and the way up leads out of it to the folder it is in, with the cursor on it. The three layouts, the orders, the filter and the selection work as in a folder; a folder has the size of everything in it. While the archive is read the list says "Reading the archive…", and one that cannot be read says why in the same place. It is only read: the head has no new-folder and no search buttons, the menu has Open, Select all and Invert selection, and pasting, deleting, renaming, marking and searching below say that an archive is only read. In the preview a folder lists what is in it, a text file shows its start in colour as any text does, and any other file shows its glyph, its facts and "In an archive. Extract it to open this file.", with no buttons. A picture does not fill the window from an archive. The status bar hints Enter, Backspace, Space, the filter and the layout.
+- **An archive** (zip, 7z, tar, tar.gz) opens as a folder with Enter, → or a double click, and its path goes on from the archive's own: the crumbs, the tab and the parent column treat the archive as one more folder, and the way up leads out of it to the folder it is in, with the cursor on it. The three layouts, the orders, the filter and the selection work as in a folder; a folder has the size of everything in it. While the archive is read the list says "Reading the archive…", and one that cannot be read says why in the same place. It is only read: the head has no new-folder and no search buttons, the menu has Open, Extract here, Select all and Invert selection, and pasting, deleting, renaming, marking and searching below say that an archive is only read. In the preview a folder lists what is in it, a text file shows its start in colour as any text does, and any other file shows its glyph, its facts and "In an archive. Extract it to open this file.", with one plain button, **Extract**. A picture does not fill the window from an archive. The status bar hints Enter, E, Backspace, Space, the filter and the layout.
+- **Compress and extract** are jobs of the queue of copies, and look like one there: "Compressing 3 items to Photos", "Extracting 1 item to Downloads", with the same meter, pause and stop. Z makes one zip of what is selected, or of the cursor entry, in the folder of the pane: named after the one item, or after the folder when there are several. E on an archive unpacks it into the folder of the pane: the one thing at its top, or else a folder with the name of the archive. In an archive, E unpacks what is selected into the folder the archive is in. The menu has both under Rename and New folder, "Compress to zip" and "Extract here"; Extract here is greyed out unless everything it would take is an archive on this disk. The status bar hints "E Extract here" with the cursor on an archive, and "Z Compress to zip" with a selection. When the name is taken, the dialog of a name that is taken asks, with its second sentence for the case: "Keep both gives the new zip a number. Replace sends what is there to the Recycle Bin. Skip makes no zip." or "Keep both gives what comes out a number. Replace sends what is there to the Recycle Bin. Skip leaves it in the archive." The notice at the end names what was made: "Made photos.zip.", "Extracted photos into Downloads.", and what was left out and why.
 - **The Recycle Bin** is a place to browse, opened from its row in the rail, after the bookmarks every rail has, or with Ctrl+B, which also goes back from it. The row has `trash-2`, the name and, at the right in Small `text-2`, how much the bin holds; nothing when it is empty. The pane is always the details list, whatever the layout of the folders around it: Name, "Deleted from" (the folder, in Small `text-2`, cut at the start so that its end shows), "Deleted" (date and time) and Size with its share meter. A folder has the size of everything in it. The columns drop out as in details, and Name, Deleted and Size are orders. The crumb and the tab read "Recycle Bin", there is no parent column and no way up. The preview shows the item, with "Deleted from" and "Deleted" among its facts and two buttons: **Restore** (primary) and **Delete permanently** (danger outline). The menu there has Restore, Select all, Invert selection, Delete permanently and Undo. R restores what is selected or under the cursor; an item whose place is taken stays, and the notice says how many did. Delete and Shift+Delete both open the dialog for deleting for good, with "These files leave the Recycle Bin and cannot be restored." and the paths the items were deleted from. Nothing can be pasted, made, renamed or marked there, and a picture does not fill the window.
 - **The bookmark star** sits at the right of the path: a 28px icon button, `star` in `text-2`. In a folder the user bookmarked it is `raised` with the star in `text`, and a press takes the bookmark out. In a folder the rail always has, it is at 45%. Ctrl+D does the same from the keyboard.
 - **The list of folders to go to** opens with Ctrl+G or the `clock` button after the up arrow: 560px, centred under the toolbar, `deck`, 1px `line-2`, radius 6. At its top is a field as tall as the filter, on `hold` with a 1px `bone` border, the `search` icon and, while it is empty, "Go to a folder: type part of its name" in `text-3`. The caret stays at the end of what is typed. Rows are 26px: the icon, the name, and the folder it is in at the right, in Small `text-3`, cut at the start so that its end shows. With nothing typed the list has the recent folders, the latest first and without the open one, then the bookmarks in the order of the rail. Typing narrows it to every folder the user has been in and every bookmark that answers: the last word has to be in the folder's name, and the ones before it in the path of the folder it is in, in the order typed. The best comes first: how well the name fits (the whole name, its start, the start of a word in it, anywhere) times how much the folder is used (its visits, counted four times within the hour, twice within the day, half within the week and a quarter after, as zoxide does; a bookmark counts as one more). The row with the cursor is a `bone` bar, as in the menu, and it is the first row after every letter. Enter or a click goes there. Delete, or the `x` a row shows on hover and under the cursor, forgets a recent folder or takes out a bookmark the user added. The arrows, Home, End and the page keys move. Backspace takes a letter back and Ctrl+Backspace a word. When nothing answers, one line in `text-3` says so. Esc or a click outside closes it.
@@ -142,7 +143,7 @@ Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24. Panes use 12px horizonta
 - **Changing a key** happens in that list. The keys of a row are a button, 18px tall, `raised` on hover: a press on it, or F2 on the row with the cursor, makes the next key one for that command. The row then reads "Press a key" where its keys were, and the line under the field says what the key will do: a new key is given to the command, a key it has is taken away, Esc leaves its keys as they are. The same line then says what happened: "X now runs it.", "M no longer runs it.", or that the key runs another command in the same place, with its name, in which case nothing changes. Two commands can share a key only where they never apply at once: the folder list and disk usage, two pages of the deletion list. A command whose keys are not the ones it started with shows an 18px `rotate-ccw` button at the right of its row. A press on it, or Delete on the row, gives the command its own keys back. A command can be left with no key: it still runs from the list. Every change is in force and saved at once, with the settings. The status bar, the menu and the texts that name a key show it as the user left it, and a hint whose command has no key is left out. A key that a command started with and no command has now does nothing.
 - **The menu** opens on the right button or Shift+F10, at the pointer or under the cursor row: 248px, `deck`, 1px `line-2`, radius 6, rows 26px with the key in Mono 11px `text-3` at the right, groups split by a 1px `line`. The focused row is a `bone` bar, as in the lists. An action that cannot run is `text-3`. "Delete permanently" is `danger`. "Properties" is the last row, under a line of its own, as in Explorer. In a window too short for the whole menu it scrolls, and the row with the focus is kept in view.
 - **A rename happens in the row**: the name becomes a 22px field on `hold` with a 1px `bone` border, with the name selected up to the extension. Enter keeps it, Esc drops it. A new folder is created first and then renamed the same way.
-- **Settings** is a dialog, opened by Ctrl+, or by the 28px `settings` button in the title bar, left of the window buttons: 520px, titled "Settings", one 40px row for each setting with its name on the left and its values on the right as a segment like Stable / Nightly. The row with the keys is on `hover`, and its value in force has a 1px `bone` border. "Start with" is "Tabs from last time" or "One folder"; the second brings a row with that folder in Mono 12px `text-2`, which keeps its end, and the button "Use the open folder". "Enter on a picture" is "Opens it" or "Fills the window". "Space" is "Selects" or "Looks". The last two rows change Windows, not the settings file, so each is a button and not a segment, and nothing happens until it is pressed: "Explorer's menu" with "Add Open in Estiba" or "Remove Open in Estiba", and "Default file manager" with "Make Estiba the default" or, once it is, "Estiba" in `text-2` and "Give folders back". While Windows is asked how things stand the row reads "Asking Windows…" and has no button. A change Windows refuses is a notice in the status bar. Under the rows, one sentence in `text-2` says what the value in force does, in a space two lines tall so the dialog does not jump, and then the keys: ↑ ↓ go from setting to setting, ← → change it, Enter or Space goes to the next value, Esc or a click outside closes. A change is in force and saved at once. There is no Save button. The status bar and the menu name the keys as the settings leave them.
+- **Settings** is a dialog, opened by Ctrl+, or by the 28px `settings` button in the title bar, left of the window buttons: 520px, titled "Settings", one 40px row for each setting with its name on the left and its values on the right as a segment like Stable / Nightly. The row with the keys is on `hover`, and its value in force has a 1px `bone` border. "Start with" is "Tabs from last time" or "One folder"; the second brings a row with that folder in Mono 12px `text-2`, which keeps its end, and the button "Use the open folder". "Enter on a picture" is "Opens it" or "Fills the window". "Space" is "Selects" or "Looks". "Theme" is "Dark", "Light", "High contrast" or "As Windows", and the window changes as the value does. The last two rows change Windows, not the settings file, so each is a button and not a segment, and nothing happens until it is pressed: "Explorer's menu" with "Add Open in Estiba" or "Remove Open in Estiba", and "Default file manager" with "Make Estiba the default" or, once it is, "Estiba" in `text-2` and "Give folders back". While Windows is asked how things stand the row reads "Asking Windows…" and has no button. A change Windows refuses is a notice in the status bar. Under the rows, one sentence in `text-2` says what the value in force does, in a space two lines tall so the dialog does not jump, and then the keys: ↑ ↓ go from setting to setting, ← → change it, Enter or Space goes to the next value, Esc or a click outside closes. A change is in force and saved at once. There is no Save button. The status bar and the menu name the keys as the settings leave them.
 - **Renaming several** is a dialog, opened by F2 or the menu with more than one entry selected: 560px, "Rename 13 items", then two fields in Mono on `hold`, 30px, the one with the keys bordered `bone`. "Find" is the text to replace; left empty, the second field is the whole new name and its label reads "New name" instead of "Replace with". A file keeps its extension when the whole name is written. `*` stands for the name as it is and a run of `#` for the place in the list. Under a one-line reminder of those two, the names in Mono 12px on `chrome`: old in `text-2`, an arrow, new in `text`, or `text-3` when it does not change. Eight show, then "and 5 more". A name that cannot be given is `danger` and goes to the top, the line beside the buttons says why, and Rename is at 45% until none is left. Tab changes field, Enter renames, Esc or a click outside closes.
 - **Selecting with the mouse**: a click takes the cursor and lets the selection go. Shift+click selects from the last click to this one. Ctrl+click adds one entry or takes it out. A drag over the list draws a box, `select` at 40% with a 1px `select-2` border, and selects every row or thumbnail it touches; with Ctrl held it adds to what was selected. Past the top or the bottom the list scrolls under it. A click on empty space lets the selection go.
 - **A cut item** stays in its row at 45% opacity until it is pasted, whether it was cut here or in another program. Copy, cut and paste go through the Windows clipboard, so they work to and from Explorer.
@@ -285,6 +286,8 @@ All previews: media first (if any), then the name (15/600), then a two-column ke
 | Shift+Delete | Delete permanently (dialog) | Same | Delete permanently (dialog) |
 | Enter | — | Show item in browse | Move to Recycle Bin |
 | # | Checksums of the file under the cursor, then copy SHA-256, then MD5 | — | — |
+| Z | Compress the selection, or the cursor entry, to a zip in the folder | Zoom the map in | — |
+| E | Extract the archive into the folder; in an archive, what is selected | — | — |
 | / | Filter this folder as you type | Filter tree | Filter list |
 | Ctrl+L, Alt+D | Edit path | Edit path | — |
 | Ctrl+D | Bookmark the open folder, or take it out | Same | Same |
@@ -316,30 +319,92 @@ The mockup implements the browse arrows/hjkl, Enter, Backspace, g/G, Space, Shif
 
 **Lucide** (ISC licence), version 0.460.0. 24px grid, drawn at 16px with stroke 1.75 (14px in tables, 12px with stroke 2 in gutters). Every icon is monochrome and takes `currentColor`, so GPUI can tint it. Used: `folder`, `folder-open`, `file`, `file-video`, `file-image`, `file-audio`, `file-text`, `file-archive`, `file-code`, `file-cog`, `app-window`, `hard-drive`, `usb`, `house`, `monitor`, `download`, `image`, `film`, `star`, `clock`, `trash-2`, `lock`, `arrow-left`, `arrow-right`, `arrow-up`, `chevron-right`, `search`, `x`, `minus`, `square`, `plus`, `columns-3`, `list`, `layout-grid`, `square-split-horizontal`, `layout-dashboard`, `list-x`, `refresh-cw`, `shield-alert`, `triangle-alert`, `check`, `play`, `pause`, `skip-back`, `skip-forward`, `volume-2`, `rotate-ccw`, `rotate-cw`, `settings`, `hash`, `copy`. The app mark is custom: three filled rectangles (8 × 14, 5 × 8, 5 × 5 on a 16px grid, 1px radius), a three-block treemap.
 
-## Light theme (tokens only)
+## Themes
 
-| Token | Hex |
-|---|---|
-| chrome | `#DCE1DE` |
-| hold | `#F4F6F5` |
-| deck | `#E8ECEA` |
-| hover | `#E2E7E4` |
-| raised | `#FFFFFF` |
-| line | `#D3DAD6` |
-| line-2 | `#B9C3BE` |
-| meter-track | `#D9DFDC` |
-| text | `#18201E` |
-| text-2 | `#55625E` |
-| text-3 | `#7D8985` |
-| bone (cursor) | `#1F2A28` |
-| on-bone | `#F1F4F2` |
-| trail | `#D3DCD8` |
-| select | `#CFE0EA` |
-| danger | `#C42F38` |
-| danger-fill | `#C42F38` |
-| tile-text | `#121817` |
+There are three: dark, light and high contrast. The settings choose one, or "As Windows": light or dark as Windows is, and high contrast while Windows is in one of its contrast themes. Dark is what a first start wears.
 
-In light mode the cursor is a dark bar with light text. The category palette stays the same. Tiles keep dark labels.
+A theme changes colours and nothing else. Sizes, type, layout and icons are the same in all three. Every token has a value in each theme, and the names in `src/theme.rs` are the dark ones: a view asks for `text` and gets the `text` of the theme in force.
+
+| Token | Dark | Light | High contrast |
+|---|---|---|---|
+| `chrome` | `#151A19` | `#DCE1DE` | `#000000` |
+| `hold` | `#1A201F` | `#F4F6F5` | `#000000` |
+| `deck` | `#222927` | `#E8ECEA` | `#121615` |
+| `hover` | `#262E2C` | `#E2E7E4` | `#232B29` |
+| `raised` | `#2B3331` | `#FFFFFF` | `#232B29` |
+| `raised-hover` | `#34403D` | `#EDF1EF` | `#37423F` |
+| `line` | `#313A38` | `#D3DAD6` | `#75827E` |
+| `line-2` | `#44504D` | `#B9C3BE` | `#C9D1CE` |
+| `meter-track`, `group-1` | `#2E3735` | `#D9DFDC` | `#2A3230` |
+| `meter-track-on-bone` | `#C3CCC8` | `#0C1211` | `#586360` |
+| `group-2` | `#29312F` | `#E3E8E5` | `#1C2220` |
+| `tab-hover` | `#1D2322` | `#E2E7E4` | `#1A201F` |
+| `wave-rest` | `#414C49` | `#B4BEBA` | `#75827E` |
+| `text` | `#DDE3E0` | `#18201E` | `#FFFFFF` |
+| `text-2` | `#9AA6A2` | `#55625E` | `#D5DCD9` |
+| `text-3` | `#6B7774` | `#7D8985` | `#A9B3AF` |
+| `gutter-text` | `#4D5855` | `#97A29E` | `#A9B3AF` |
+| `bone` | `#E3E8E5` | `#1F2A28` | `#FFFFFF` |
+| `bone-hover` | `#F1F4F2` | `#2F3D3A` | `#E3E8E5` |
+| `on-bone` | `#162020` | `#F1F4F2` | `#000000` |
+| `on-bone-2` | `#4A5753` | `#B4BFBA` | `#333D3A` |
+| `trail` | `#33403D` | `#D3DCD8` | `#2E3836` |
+| `select` | `#2A4250` | `#CFE0EA` | `#153B52` |
+| `select-2` | `#3D6075` | `#7FB0CC` | `#1D6FA3` |
+| `danger` | `#F0525A` | `#C42F38` | `#FF6B72` |
+| `danger-on-bone` | `#C42F38` | `#FF7A81` | `#B3202A` |
+| `danger-fill` | `#D7353E` | `#C42F38` | `#FF6B72` |
+| `danger-fill-hover` | `#E4434C` | `#AD242D` | `#FF8A90` |
+| `on-danger` | `#FFFFFF` | `#FFFFFF` | `#000000` |
+| `danger-wash` | `#362224` | `#F8E1E2` | `#4A1518` |
+| `danger-line` | `#7A3236` | `#DFA0A4` | `#FF6B72` |
+| `close-hover` | `#C42B1C` | `#F4A9A2` | `#A8200F` |
+| `tile-text` | `#121817` | `#121817` | `#000000` |
+| folder meter | `#7E8B87` | `#6B7774` | `#C9D1CE` |
+| code: keyword | `#C6A4F2` | `#6F3FB5` | `#D4B8FF` |
+| code: type | `#7ACBB7` | `#0F6B5A` | `#8FE3CF` |
+| code: string | `#DDB77C` | `#7A4E08` | `#F0CC8F` |
+| code: comment | `#68746F` | `#66726D` | `#A9B3AF` |
+| code: number | `#E9A86B` | `#9A4A0C` | `#FFB87A` |
+| code: function | `#8DB6F2` | `#2452AD` | `#A8CBFF` |
+| code: macro | `#E796BC` | `#A62E69` | `#FFAFD2` |
+| scrim | `rgba(10,13,12,0.62)` | `rgba(24,32,30,0.40)` | `rgba(0,0,0,0.78)` |
+
+A treemap tile wears the category palette in every theme, with a dark label, and so does its swatch in the legend. What is drawn on a tile is also the same in all three: the stripes of a marked tile `rgba(18,22,21,0.62)`, the outline under the pointer `rgba(255,255,255,0.85)`, and the outline of the tile with the keys, `#F4F7F5` (white in high contrast) with `tile-text` inside it. The picture of a treemap that is saved to a file wears the theme the window is in.
+
+### Light
+
+The cursor is a dark bar with light text, and a primary button is the same dark with light text. A surface is lighter the more it holds: `chrome` behind the tabs, `deck` for the bars and the rail, `hold` for the lists, white for a button.
+
+The palette of the tiles is made for a dark window: on `hold` in light its colours have between 1.8:1 and 3.2:1, which a 16px icon drawn in lines and a meter 4px tall do not survive. So off the tiles, a category is a deeper shade of its own hue, and every one of them has at least 3:1 on every light surface (4:1 on `hold`):
+
+| Category | Tile and swatch | Icon and meter in light |
+|---|---|---|
+| Video | `#B48CE6` | `#8059AE` |
+| Images | `#4FBFA5` | `#03806B` |
+| Audio | `#E9A23B` | `#9F6804` |
+| Documents | `#6FA0F2` | `#3D6AB8` |
+| Archives and disk images | `#CDB07E` | `#8C7040` |
+| Code | `#93C963` | `#538517` |
+| Apps | `#EB8DB8` | `#AB537D` |
+| System and libraries | `#7D8C99` | `#566571` |
+| Other | `#A8978A` | `#76675A` |
+
+The close button of the window turns a pale red under the pointer and not the red of Windows, because its glyph stays `text-2`.
+
+### High contrast
+
+For people who need more difference than the dark theme has, and for Windows in a contrast theme. It keeps the rules of the other two: colour belongs to the file types, there is one red, and no accent hue is added.
+
+- **Surfaces are black.** `chrome` and `hold` are `#000000`. `deck` is a step off it so that the bars and the rail can still be told from the lists, and what a list puts under a row (`hover`, `trail`, `select`) stays dark enough for white text.
+- **Text is white, and all of it can be read.** `text`, `text-2` and `text-3` each have at least 7:1 on `chrome`, `hold` and `deck`. `text-3` still means less important, but no longer hard to see.
+- **Lines carry the layout.** With the surfaces this close, the dividers do the work the tints do in dark: `line` has at least 3:1 on every surface, and `line-2`, the border of a control, at least 7:1.
+- **The cursor is a white bar with black text**, 21:1. A primary button and the focus ring are the same white.
+- **The categories keep their palette.** Every colour of it has at least 3:1 on every surface here, so nothing is swapped. Labels on tiles are black.
+- **The one red is lighter**, `#FF6B72`, 7.6:1 on black. The button that deletes for good is filled with it and its text is black, not white.
+- **The scrim is darker**, so that a dialog stands apart from the window behind it.
+
+It is Estiba's own palette. It does not take the colours of the contrast theme Windows is in.
 
 ## Directions considered and rejected
 

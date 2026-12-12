@@ -28,7 +28,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
 - [x] Archives opened as folders (zip, 7z, tar)
-- [ ] Compress to zip and extract here
+- [x] Compress to zip and extract here
 - [x] Recycle Bin as a folder, with restore
 - [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
@@ -102,12 +102,13 @@ And what it does not:
 ## The app itself
 
 - [x] Settings: start folder, what `Space` and `Enter` do
-- [ ] Settings: theme and text size
+- [x] Settings: theme
+- [ ] Settings: text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
 - [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [x] Ask for administrator rights only for the action that needs them
-- [ ] Light theme and high contrast
+- [x] Light theme and high contrast
 - [ ] Spanish, and a way to add other languages
 
 ## Distribution

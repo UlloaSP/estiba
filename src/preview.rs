@@ -221,6 +221,14 @@ impl Previews {
             .is_some_and(|document| matches!(document.state, DocState::Page { .. }))
     }
 
+    /// Has the specimen of a font drawn again. It is a picture in the colour
+    /// of the text, so a change of theme asks for it.
+    pub fn draw_specimen_again(&mut self) {
+        if let Some(document) = &mut self.document {
+            document.drawn_for = (0., 0.);
+        }
+    }
+
     /// Whether that page is longer than its room.
     pub fn page_scrolls(&self) -> bool {
         self.has_page()

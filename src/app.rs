@@ -32,7 +32,7 @@ use crate::{
     instance,
     jump::Places,
     keys::Keys,
-    media, mft, ops, outside,
+    media, mft, ops, outside, pack,
     palette::Palette,
     pdf,
     scan::{self, Progress, Scan},
@@ -630,6 +630,10 @@ pub enum Action {
     MoveAcross,
     Rename,
     NewFolder,
+    /// Into a zip in the folder.
+    Compress,
+    /// Out of an archive, into the folder.
+    Extract,
     Mark,
     Recycle,
     DeleteForever,
@@ -662,6 +666,8 @@ impl Action {
             Action::MoveAcross => "Move to other pane",
             Action::Rename => "Rename",
             Action::NewFolder => "New folder",
+            Action::Compress => "Compress to zip",
+            Action::Extract => "Extract here",
             Action::Mark => "Mark for deletion",
             Action::Recycle => "Move to Recycle Bin",
             Action::DeleteForever => "Delete permanently",
@@ -689,6 +695,8 @@ impl Action {
             Action::MoveAcross => "Ctrl+Shift+X",
             Action::Rename => "F2",
             Action::NewFolder => "Ctrl+Shift+N",
+            Action::Compress => "Z",
+            Action::Extract => "E",
             Action::Mark => "M",
             Action::Recycle => "Del",
             Action::DeleteForever => "Shift+Del",
@@ -716,7 +724,7 @@ pub struct Menu {
     pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 27] = [
+const MENU: [Option<Action>; 30] = [
     Some(Action::Open),
     Some(Action::OpenWith),
     Some(Action::Reveal),
@@ -733,6 +741,9 @@ const MENU: [Option<Action>; 27] = [
     None,
     Some(Action::Rename),
     Some(Action::NewFolder),
+    None,
+    Some(Action::Compress),
+    Some(Action::Extract),
     None,
     Some(Action::SelectAll),
     Some(Action::Invert),
@@ -982,6 +993,7 @@ impl Estiba {
             session.marks.clear();
         }
         let settings = Settings::load();
+        crate::look::wear(settings.choices.theme, cx);
         let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active, far) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
@@ -2971,7 +2983,7 @@ impl Estiba {
 
     /// Copies or moves `sources` into `folder`, in the background and in its
     /// turn. When names are taken there, it asks what to do first.
-    fn transfer(
+    pub(crate) fn transfer(
         &mut self,
         kind: ops::Kind,
         sources: Vec<PathBuf>,
@@ -2982,7 +2994,7 @@ impl Estiba {
         cx.spawn(async move |this, cx| {
             let (sources, folder, taken) = cx
                 .background_spawn(async move {
-                    let taken = ops::clashes(&sources, &folder);
+                    let taken = pack::clashes(kind, &sources, &folder);
                     (sources, folder, taken)
                 })
                 .await;
@@ -3014,14 +3026,8 @@ impl Estiba {
         match CLASH_ANSWERS.get(answer).copied().flatten() {
             Some(clash) => self.queue_job(ask.kind, ask.sources, ask.folder, clash, cx),
             None => {
-                self.notice = Some(
-                    if ask.kind == ops::Kind::Move {
-                        "Nothing was moved."
-                    } else {
-                        "Nothing was copied."
-                    }
-                    .into(),
-                );
+                self.notice =
+                    Some(format!("Nothing was {}.", ask.kind.done().to_lowercase()).into());
             }
         }
     }
@@ -3152,14 +3158,14 @@ impl Estiba {
                         .map(|source| (source, into.next().unwrap_or_else(|| folder.clone())))
                         .collect();
                     let mut before: Vec<deleted::Item> = if clash == ops::Clash::Replace {
-                        ops::clashes_each(&each)
+                        pack::clashes_each(kind, &each)
                             .iter()
                             .map(|path| deleted::measure(path))
                             .collect()
                     } else {
                         Vec::new()
                     };
-                    let outcome = ops::transfer_each(kind, &each, clash, &progress);
+                    let outcome = pack::run(kind, &each, clash, &progress);
                     before.retain(|item| outcome.replaced.contains(&item.path));
                     (outcome, before)
                 })
@@ -3236,11 +3242,7 @@ impl Estiba {
         self.jobs.retain(|job| job.id != id);
         let count = outcome.done.len() as u64;
         let mut parts = Vec::new();
-        let verb = if kind == ops::Kind::Move {
-            "Moved"
-        } else {
-            "Copied"
-        };
+        let verb = kind.done();
         if count > 0 {
             parts.push(format!("{verb} {}.", files::plural(count, "item", "items")));
         } else if outcome.failures.is_empty() && !outcome.cancelled {
@@ -3299,7 +3301,8 @@ impl Estiba {
                 outcome.failures.len()
             )),
         }
-        self.notice = Some(parts.join(" ").into());
+        let told = pack::notice(kind, &outcome).unwrap_or_else(|| parts.join(" "));
+        self.notice = Some(told.into());
 
         let moved = kind == ops::Kind::Move;
         let mut gone = outcome.replaced.clone();
@@ -3646,12 +3649,15 @@ impl Estiba {
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
             Action::Checksums => self.can_checksum(),
+            Action::Extract => self.can_extract(),
             _ => on_entry,
         }
     }
 
     pub fn run_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if !self.action_enabled(action) && !matches!(action, Action::Paste | Action::Undo) {
+        // These say why when there is nothing for them to do.
+        let explains = matches!(action, Action::Paste | Action::Undo | Action::Extract);
+        if !self.action_enabled(action) && !explains {
             return;
         }
         match action {
@@ -3721,6 +3727,8 @@ impl Estiba {
                     .collect();
             }
             Action::Restore => self.restore_from_bin(cx),
+            Action::Compress => self.compress(cx),
+            Action::Extract => self.extract(cx),
             Action::Rename => self.start_rename(),
             Action::NewFolder => self.new_folder(cx),
             Action::Undo => self.undo(cx),
@@ -4950,6 +4958,8 @@ impl Estiba {
             "t" if shift => self.toggle_tag_list(),
             "t" => self.run_action(Action::Tags, cx),
             "r" => self.run_action(Action::Restore, cx),
+            "z" => self.run_action(Action::Compress, cx),
+            "e" => self.run_action(Action::Extract, cx),
             "delete" if shift => self.run_action(Action::DeleteForever, cx),
             "delete" => self.run_action(Action::Recycle, cx),
             "f5" if self.tab().sweep.is_some() => self.sweep_again(cx),
@@ -5394,7 +5404,7 @@ fn undo_step(step: Undo) -> (Change, String) {
             ),
         },
         Undo::Transfer {
-            kind: ops::Kind::Copy,
+            kind: kind @ (ops::Kind::Copy | ops::Kind::Compress | ops::Kind::Extract),
             pairs,
         } => {
             let copies: Vec<PathBuf> = pairs
@@ -5406,10 +5416,12 @@ fn undo_step(step: Undo) -> (Change, String) {
             let gone: Vec<PathBuf> = copies.into_iter().filter(|copy| !copy.exists()).collect();
             let notice = match failures.first() {
                 Some((_, reason)) => format!("Could not take every copy back: {reason}"),
-                None => format!(
-                    "Undid the copy: moved {} to the Recycle Bin.",
-                    files::plural(gone.len() as u64, "copy", "copies")
-                ),
+                None => pack::undone(kind, gone.len() as u64).unwrap_or_else(|| {
+                    format!(
+                        "Undid the copy: moved {} to the Recycle Bin.",
+                        files::plural(gone.len() as u64, "copy", "copies")
+                    )
+                }),
             };
             (
                 Change {
