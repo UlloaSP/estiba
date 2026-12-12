@@ -9,10 +9,11 @@ use std::{fmt::Write as _, path::Path};
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder, name_id};
 
+use crate::lang::{en, t};
 use crate::theme::{self, TEXT};
 
-pub const UNREADABLE: &str = "This font could not be read.";
-pub const UNDRAWABLE: &str = "Estiba cannot draw this font.";
+pub const UNREADABLE: &str = en!("This font could not be read.");
+pub const UNDRAWABLE: &str = en!("Estiba cannot draw this font.");
 
 /// A font file larger than this is not read. The largest that come with
 /// Windows are well under it.
@@ -23,7 +24,7 @@ const ALPHABET: [&str; 3] = [
     "abcdefghijklmnopqrstuvwxyz",
     "0123456789 .,:;!?&@#%()",
 ];
-const SENTENCE: &str = "The quick brown fox jumps over the lazy dog";
+const SENTENCE: &str = en!("The quick brown fox jumps over the lazy dog");
 const SENTENCE_SIZES: [f32; 5] = [32., 24., 18., 14., 12.];
 /// How many of its own signs a font without the alphabet shows.
 const SIGNS: usize = 120;
@@ -78,38 +79,38 @@ fn facts(face: &Face, data: &[u8]) -> Vec<(&'static str, String)> {
     };
     let mut facts = Vec::new();
     if let Some(family) = name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]) {
-        facts.push(("Family", family));
+        facts.push((t("Family"), family));
     }
     if let Some(style) = name([name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]) {
-        facts.push(("Style", style));
+        facts.push((t("Style"), style));
     }
     if let Some(version) = name([name_id::VERSION, name_id::VERSION]) {
         // What made the file often follows the number.
         let version = version.strip_prefix("Version ").unwrap_or(&version);
         let version = version.split(';').next().unwrap_or(version).trim();
-        facts.push(("Version", version.to_string()));
+        facts.push((t("Version"), version.to_string()));
     }
     facts.push((
-        "Glyphs",
+        t("Glyphs"),
         crate::files::format_count(u64::from(face.number_of_glyphs())),
     ));
     let axes: Vec<String> = face
         .variation_axes()
         .into_iter()
         .map(|axis| match &axis.tag.to_bytes() {
-            b"wght" => "weight".to_string(),
-            b"wdth" => "width".to_string(),
-            b"ital" => "italic".to_string(),
-            b"slnt" => "slant".to_string(),
-            b"opsz" => "optical size".to_string(),
+            b"wght" => t("weight").to_string(),
+            b"wdth" => t("width").to_string(),
+            b"ital" => t("italic").to_string(),
+            b"slnt" => t("slant").to_string(),
+            b"opsz" => t("optical size").to_string(),
             _ => axis.tag.to_string(),
         })
         .collect();
     if !axes.is_empty() {
-        facts.push(("Varies in", axes.join(", ")));
+        facts.push((t("Varies in"), axes.join(t(", "))));
     }
     if let Some(fonts) = ttf_parser::fonts_in_collection(data).filter(|&fonts| fonts > 1) {
-        facts.push(("Fonts in the file", fonts.to_string()));
+        facts.push((t("Fonts in the file"), fonts.to_string()));
     }
     facts
 }
@@ -252,7 +253,7 @@ fn specimen(face: &Face, width: f32, height: f32) -> String {
         page.top += 12.;
         if fits {
             for size in SENTENCE_SIZES {
-                if !page.write(SENTENCE, size) {
+                if !page.write(t(SENTENCE), size) {
                     break;
                 }
                 page.top += 8.;

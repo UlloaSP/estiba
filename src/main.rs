@@ -25,6 +25,7 @@ mod hex;
 mod instance;
 mod jump;
 mod keys;
+mod lang;
 mod listing;
 mod look;
 mod markdown;

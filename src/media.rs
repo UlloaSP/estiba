@@ -60,6 +60,8 @@ use windows::{
     core::{BSTR, GUID, HSTRING, Interface, implement, w},
 };
 
+use crate::lang::{en, t};
+
 /// The widest and tallest a video frame is handed over. Larger video is
 /// scaled down by the engine, which is cheaper than moving every pixel.
 const FRAME_BOX: (u32, u32) = (1280, 720);
@@ -256,8 +258,8 @@ fn available() -> bool {
 /// loaded (11), a seek has ended (17), the first frame is ready (1009).
 const STILL_PICTURE_CHANGED: [u32; 3] = [11, 17, 1009];
 
-const NO_MEDIA_FOUNDATION: &str = "This edition of Windows has no media support installed.";
-const CANNOT_PLAY: &str = "Windows cannot play this file.";
+const NO_MEDIA_FOUNDATION: &str = en!("This edition of Windows has no media support installed.");
+const CANNOT_PLAY: &str = en!("Windows cannot play this file.");
 
 #[implement(IMFMediaEngineNotify)]
 struct Notify(Sender<Message>);
@@ -287,23 +289,23 @@ impl Thread {
             _ => return,
         }
         if !available() {
-            lock(&self.shared).state.failed = Some(NO_MEDIA_FOUNDATION);
+            lock(&self.shared).state.failed = Some(t(NO_MEDIA_FOUNDATION));
             return;
         }
         unsafe {
             if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-                lock(&self.shared).state.failed = Some(CANNOT_PLAY);
+                lock(&self.shared).state.failed = Some(t(CANNOT_PLAY));
                 return;
             }
             if MFStartup(MF_VERSION, MFSTARTUP_FULL).is_ok() {
                 if self.play_until_closed().is_err() {
                     let mut shared = lock(&self.shared);
-                    shared.state.failed = Some(CANNOT_PLAY);
+                    shared.state.failed = Some(t(CANNOT_PLAY));
                     shared.state.playing = false;
                 }
                 let _ = MFShutdown();
             } else {
-                lock(&self.shared).state.failed = Some(NO_MEDIA_FOUNDATION);
+                lock(&self.shared).state.failed = Some(t(NO_MEDIA_FOUNDATION));
             }
             CoUninitialize();
         }
@@ -834,7 +836,7 @@ mod tests {
         assert!(!state.busy());
         state.playing = true;
         assert!(state.busy());
-        state.failed = Some(CANNOT_PLAY);
+        state.failed = Some(t(CANNOT_PLAY));
         assert!(!state.busy());
     }
 }

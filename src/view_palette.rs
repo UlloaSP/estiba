@@ -54,7 +54,7 @@ impl Estiba {
                                     this.run_from_palette(index, window, cx);
                                     cx.notify();
                                 }))
-                                .child(clipped(command.name).flex_1())
+                                .child(clipped(crate::lang::t(command.name)).flex_1())
                                 // The keys are a button: a press asks for one.
                                 .child(
                                     div()

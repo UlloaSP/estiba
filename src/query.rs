@@ -72,7 +72,7 @@ fn parse_category(text: &str) -> Option<Category> {
     }
     Category::ALL.into_iter().find(|category| {
         category
-            .short_label()
+            .short_name()
             .to_ascii_lowercase()
             .starts_with(&text)
     })
@@ -129,7 +129,7 @@ impl Query {
 
     /// The text for "only this category".
     pub fn for_category(category: Category) -> String {
-        format!("type:{}", category.short_label().to_ascii_lowercase())
+        format!("type:{}", category.short_name().to_ascii_lowercase())
     }
 
     pub fn is_empty(&self) -> bool {

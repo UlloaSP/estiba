@@ -7,6 +7,7 @@ use gpui::{AppContext as _, Context};
 
 use crate::{
     app::{Action, Estiba, is_previewable_image},
+    lang::{self, en, t, tf},
     settings::{Choices, Look, OnEnter, OnSpace, Settings, Start},
     shell,
 };
@@ -21,6 +22,7 @@ pub enum Row {
     Enter,
     Space,
     Theme,
+    Language,
     /// "Open in Estiba" in the menu of a folder in Explorer.
     Menu,
     /// Whether folders and Win+E open Estiba.
@@ -30,13 +32,14 @@ pub enum Row {
 impl Row {
     pub fn label(self) -> &'static str {
         match self {
-            Row::Start => "Start with",
-            Row::StartFolder => "Start folder",
-            Row::Enter => "Enter on a picture",
-            Row::Space => "Space",
-            Row::Theme => "Theme",
-            Row::Menu => "Explorer's menu",
-            Row::Default => "Default file manager",
+            Row::Start => t("Start with"),
+            Row::StartFolder => t("Start folder"),
+            Row::Enter => t("Enter on a picture"),
+            Row::Space => t("Space"),
+            Row::Theme => t("Theme"),
+            Row::Language => t("Language"),
+            Row::Menu => t("Explorer's menu"),
+            Row::Default => t("Default file manager"),
         }
     }
 
@@ -46,61 +49,76 @@ impl Row {
     }
 
     /// What there is to choose from, in the order it is drawn.
-    pub fn values(self) -> &'static [&'static str] {
-        match self {
-            Row::Start => &["Tabs from last time", "One folder"],
-            Row::Enter => &["Opens it", "Fills the window"],
-            Row::Space => &["Selects", "Looks"],
-            Row::Theme => &["Dark", "Light", "High contrast", "As Windows"],
+    pub fn values(self) -> Vec<&'static str> {
+        let values: &[&str] = match self {
+            Row::Start => &[en!("Tabs from last time"), en!("One folder")],
+            Row::Enter => &[en!("Opens it"), en!("Fills the window")],
+            Row::Space => &[en!("Selects"), en!("Looks")],
+            Row::Theme => &[
+                en!("Dark"),
+                en!("Light"),
+                en!("High contrast"),
+                en!("As Windows"),
+            ],
+            // A language keeps the name it gives itself.
+            Row::Language => lang::choices(),
             Row::StartFolder | Row::Menu | Row::Default => &[],
-        }
+        };
+        values.iter().map(|&value| t(value)).collect()
     }
 
     /// What the value in force does, in a sentence.
     pub fn explanation(self, chosen: usize) -> &'static str {
-        match (self, chosen) {
-            (Row::Start, 0) => "Estiba opens the tabs it had when it was closed.",
+        t(match (self, chosen) {
+            (Row::Start, 0) => en!("Estiba opens the tabs it had when it was closed."),
             (Row::Start, _) => {
-                "Estiba opens one folder. A folder it is started with gets a tab next to it."
+                en!("Estiba opens one folder. A folder it is started with gets a tab next to it.")
             }
-            (Row::StartFolder, _) => "The folder a start opens, until you choose another.",
-            (Row::Enter, 0) => {
+            (Row::StartFolder, _) => en!("The folder a start opens, until you choose another."),
+            (Row::Enter, 0) => en!(
                 "Enter hands a picture to the program Windows opens it with. F fills the window."
-            }
+            ),
             (Row::Enter, _) => {
-                "Enter fills the window with a picture. Enter there hands it to its program."
+                en!("Enter fills the window with a picture. Enter there hands it to its program.")
             }
-            (Row::Space, 0) => "Space selects the file under the cursor and moves down.",
-            (Row::Space, _) => {
+            (Row::Space, 0) => en!("Space selects the file under the cursor and moves down."),
+            (Row::Space, _) => en!(
                 "Space fills the window with a picture and plays or pauses music and video. \
                  Insert selects."
-            }
-            (Row::Theme, 0) => "The window is dark. Estiba was drawn this way first.",
-            (Row::Theme, 1) => "The window is light, and the cursor is a dark bar.",
-            (Row::Theme, 2) => {
+            ),
+            (Row::Theme, 0) => en!("The window is dark. Estiba was drawn this way first."),
+            (Row::Theme, 1) => en!("The window is light, and the cursor is a dark bar."),
+            (Row::Theme, 2) => en!(
                 "Black with white text and lines you can see. The file types keep their colours."
-            }
-            (Row::Theme, _) => {
+            ),
+            (Row::Theme, _) => en!(
                 "Light or dark as Windows is, and high contrast while Windows is in one of \
                  its contrast themes."
+            ),
+            (Row::Language, 0) => en!("Estiba speaks English, which it was written in."),
+            (Row::Language, chosen) if chosen <= lang::LANGUAGES.len() => {
+                en!("Estiba speaks this language. What it has no words for yet stays in English.")
             }
-            (Row::Menu, 0) => {
+            (Row::Language, _) => {
+                en!("The language Windows is in, when Estiba speaks it. English when it does not.")
+            }
+            (Row::Menu, 0) => en!(
                 "Puts Open in Estiba in the menu of a folder in Explorer. Windows 11 keeps it \
                  under Show more options."
-            }
-            (Row::Menu, _) => {
+            ),
+            (Row::Menu, _) => en!(
                 "A folder in Explorer has Open in Estiba in its menu. Windows 11 keeps it \
                  under Show more options."
-            }
-            (Row::Default, 0) => {
+            ),
+            (Row::Default, 0) => en!(
                 "Win+E and a folder opened from another program go to Estiba. What was set \
                  before is kept and can be put back here."
-            }
-            (Row::Default, _) => {
+            ),
+            (Row::Default, _) => en!(
                 "Win+E and folders come here. Give them back before you move or delete \
                  estiba.exe, or folders stop opening."
-            }
-        }
+            ),
+        })
     }
 }
 
@@ -114,7 +132,14 @@ pub fn rows(choices: &Choices) -> Vec<Row> {
     if choices.start == Start::Folder {
         rows.push(Row::StartFolder);
     }
-    rows.extend([Row::Enter, Row::Space, Row::Theme, Row::Menu, Row::Default]);
+    rows.extend([
+        Row::Enter,
+        Row::Space,
+        Row::Theme,
+        Row::Language,
+        Row::Menu,
+        Row::Default,
+    ]);
     rows
 }
 
@@ -129,6 +154,7 @@ pub fn chosen(choices: &Choices, row: Row) -> usize {
             .iter()
             .position(|&look| look == choices.theme)
             .unwrap_or(0),
+        Row::Language => lang::choice_of(choices.language.as_deref()),
     }
 }
 
@@ -153,6 +179,7 @@ pub fn choose(choices: &mut Choices, row: Row, value: usize, open: &Path) {
         Row::Space if value == 0 => choices.space = OnSpace::Select,
         Row::Space => choices.space = OnSpace::Look,
         Row::Theme => choices.theme = THEMES[value.min(THEMES.len() - 1)],
+        Row::Language => choices.language = lang::code_of(value),
         // These two are kept by Windows, not in the settings.
         Row::Menu | Row::Default => {}
     }
@@ -214,13 +241,13 @@ impl Estiba {
                     .as_ref()
                     .map(|folder| folder.display().to_string())
                     .unwrap_or_default(),
-                Some("Use the open folder"),
+                Some(t("Use the open folder")),
             ),
-            Row::Menu | Row::Default if !ready => ("Asking Windows\u{2026}".to_string(), None),
-            Row::Menu if on => (String::new(), Some("Remove Open in Estiba")),
-            Row::Menu => (String::new(), Some("Add Open in Estiba")),
-            Row::Default if on => ("Estiba".to_string(), Some("Give folders back")),
-            Row::Default => (String::new(), Some("Make Estiba the default")),
+            Row::Menu | Row::Default if !ready => (t("Asking Windows\u{2026}").to_string(), None),
+            Row::Menu if on => (String::new(), Some(t("Remove Open in Estiba"))),
+            Row::Menu => (String::new(), Some(t("Add Open in Estiba"))),
+            Row::Default if on => ("Estiba".to_string(), Some(t("Give folders back"))),
+            Row::Default => (String::new(), Some(t("Make Estiba the default"))),
             _ => (String::new(), None),
         }
     }
@@ -260,7 +287,7 @@ impl Estiba {
                 this.shell_busy = false;
                 this.shell = Some(state);
                 if let Err(error) = done {
-                    this.notice = Some(format!("Windows did not take the change: {error}").into());
+                    this.notice = Some(tf!("Windows did not take the change: {}", error).into());
                 }
                 cx.notify();
             })
@@ -279,6 +306,9 @@ impl Estiba {
             return;
         }
         self.wear_theme(cx);
+        if lang::speak(self.choices.language.as_deref()) {
+            cx.refresh_windows();
+        }
         let choices = self.choices.clone();
         cx.background_spawn(async move {
             Settings::change(|settings| settings.choices = choices);
@@ -335,7 +365,13 @@ mod tests {
     fn every_row_can_be_chosen_and_read_back() {
         let open = std::env::temp_dir();
         let mut choices = Choices::default();
-        for row in [Row::Start, Row::Enter, Row::Space, Row::Theme] {
+        for row in [
+            Row::Start,
+            Row::Enter,
+            Row::Space,
+            Row::Theme,
+            Row::Language,
+        ] {
             assert_eq!(chosen(&choices, row), 0, "{row:?}");
             for value in (0..row.values().len()).rev() {
                 choose(&mut choices, row, value, &open);
@@ -355,6 +391,7 @@ mod tests {
                 Row::Enter,
                 Row::Space,
                 Row::Theme,
+                Row::Language,
                 Row::Menu,
                 Row::Default
             ]

@@ -32,10 +32,11 @@ use windows::{
     core::{HSTRING, w},
 };
 
+use crate::lang::en;
 use crate::photo::{UNDECODABLE, UNREADABLE};
 
 /// What a read that was told to stop comes back with. Nobody shows it.
-pub const STOPPED: &str = "Stopped.";
+pub const STOPPED: &str = en!("Stopped.");
 
 /// The kinds of picture read here, by what Windows needs to read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,16 +62,22 @@ impl Kind {
     pub fn needs(self) -> &'static str {
         match self {
             Kind::Heic => {
-                "Windows shows this photo once it has the HEIF Image Extensions and the HEVC \
+                en!(
+                    "Windows shows this photo once it has the HEIF Image Extensions and the HEVC \
                  Video Extensions from the Microsoft Store."
+                )
             }
             Kind::Avif => {
-                "Windows shows this picture once it has the HEIF Image Extensions and the AV1 \
+                en!(
+                    "Windows shows this picture once it has the HEIF Image Extensions and the AV1 \
                  Video Extension from the Microsoft Store."
+                )
             }
             Kind::Raw => {
-                "Windows shows this photo once it has the Raw Image Extension from the \
+                en!(
+                    "Windows shows this photo once it has the Raw Image Extension from the \
                  Microsoft Store."
+                )
             }
         }
     }

@@ -31,6 +31,7 @@ use windows::{
 };
 
 use crate::files;
+use crate::lang::t;
 
 /// What is known of a photo. Any part may be missing: a screenshot has a
 /// size and nothing else.
@@ -58,24 +59,24 @@ impl Photo {
     pub fn facts(&self) -> Vec<(&'static str, String)> {
         let mut facts = Vec::new();
         if let Some((width, height)) = self.size {
-            facts.push(("Dimensions", format!("{width} \u{d7} {height}")));
+            facts.push((t("Dimensions"), format!("{width} \u{d7} {height}")));
         }
         let camera = camera(&self.maker, &self.model);
         if !camera.is_empty() {
-            facts.push(("Camera", camera));
+            facts.push((t("Camera"), camera));
         }
         if !self.lens.is_empty() {
-            facts.push(("Lens", self.lens.clone()));
+            facts.push((t("Lens"), self.lens.clone()));
         }
         if self.taken.is_some() {
-            facts.push(("Taken", files::format_time(self.taken)));
+            facts.push((t("Taken"), files::format_time(self.taken)));
         }
         let exposure = exposure(self.exposure, self.f_number, self.iso, self.focal_length);
         if !exposure.is_empty() {
-            facts.push(("Exposure", exposure));
+            facts.push((t("Exposure"), exposure));
         }
         if let Some((latitude, longitude)) = self.place {
-            facts.push(("Place", place(latitude, longitude)));
+            facts.push((t("Place"), place(latitude, longitude)));
         }
         facts
     }
@@ -260,15 +261,15 @@ pub fn codec(written: &str) -> String {
     if number < 0x1_0000 {
         return match number {
             0x0001 => "PCM",
-            0x0003 => "PCM, floating point",
+            0x0003 => t("PCM, floating point"),
             0x0002 | 0x0011 => "ADPCM",
             0x0006 => "A-law",
             0x0007 => "\u{b5}-law",
-            0x0050 => "MPEG audio",
+            0x0050 => t("MPEG audio"),
             0x0055 => "MP3",
             0x00FF | 0x1600 | 0x1602 | 0x1610 => "AAC",
             0x0160..=0x0162 => "Windows Media Audio",
-            0x0163 => "Windows Media Audio, lossless",
+            0x0163 => t("Windows Media Audio, lossless"),
             0x2000 => "Dolby Digital",
             0x2001 => "DTS",
             0x6C61 => "Apple Lossless",

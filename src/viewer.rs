@@ -16,6 +16,7 @@ use image::{Frame, RgbaImage};
 
 use crate::{
     app::{Estiba, Mode, is_previewable_image},
+    lang::t,
     photo::{self, UNDECODABLE, UNREADABLE},
     settings::OnSpace,
     theme::{STATUS_H, TITLE_BAR_H, VIEWER_BAR_H},
@@ -337,7 +338,7 @@ impl Estiba {
                         viewer.since = Instant::now();
                         this.old_pictures.extend(old.map(|shown| shown.picture));
                     }
-                    Err(reason) => viewer.failed = Some(reason),
+                    Err(reason) => viewer.failed = Some(t(reason)),
                 }
             });
         })

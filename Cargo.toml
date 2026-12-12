@@ -31,6 +31,7 @@ windows = { version = "0.62", features = [
     "Data_Pdf",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Media_MediaFoundation",

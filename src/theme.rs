@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 
+use crate::lang::{en, t};
+
 pub const UI_FONT: &str = "Atkinson Hyperlegible Next";
 pub const MONO_FONT: &str = "Atkinson Hyperlegible Mono";
 
@@ -272,25 +274,35 @@ impl Category {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Category::Video => "Video",
-            Category::Images => "Images",
-            Category::Audio => "Audio",
-            Category::Documents => "Documents",
-            Category::Archives => "Archives and disk images",
-            Category::Code => "Code",
-            Category::Apps => "Apps",
-            Category::System => "System and libraries",
-            Category::Other => "Other",
-        }
+        t(self.name())
     }
 
     /// For places where the full label does not fit.
     pub fn short_label(self) -> &'static str {
+        t(self.short_name())
+    }
+
+    /// What it is called in English, which is also what a filter is written
+    /// with.
+    pub fn name(self) -> &'static str {
         match self {
-            Category::Archives => "Archives",
-            Category::System => "System",
-            other => other.label(),
+            Category::Video => en!("Video"),
+            Category::Images => en!("Images"),
+            Category::Audio => en!("Audio"),
+            Category::Documents => en!("Documents"),
+            Category::Archives => en!("Archives and disk images"),
+            Category::Code => en!("Code"),
+            Category::Apps => en!("Apps"),
+            Category::System => en!("System and libraries"),
+            Category::Other => en!("Other"),
+        }
+    }
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Category::Archives => en!("Archives"),
+            Category::System => en!("System"),
+            other => other.name(),
         }
     }
 

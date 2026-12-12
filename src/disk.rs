@@ -17,6 +17,7 @@ use crate::{
     app::{Estiba, Mode},
     export,
     files::{self, format_size},
+    lang::{en, t, tf},
     picture,
     query::Query,
     scan::{self, Scan},
@@ -44,12 +45,12 @@ pub struct AgeBand {
 
 /// Label, filter, and the age in days at which the band ends.
 const AGE_BANDS: [(&str, &str, u64); 6] = [
-    ("Last 30 days", "newer:30d", 30),
-    ("1 to 6 months", "older:30d newer:6m", 180),
-    ("6 to 12 months", "older:6m newer:1y", 365),
-    ("1 to 2 years", "older:1y newer:2y", 730),
-    ("2 to 5 years", "older:2y newer:5y", 1825),
-    ("Over 5 years", "older:5y", u64::MAX),
+    (en!("Last 30 days"), "newer:30d", 30),
+    (en!("1 to 6 months"), "older:30d newer:6m", 180),
+    (en!("6 to 12 months"), "older:6m newer:1y", 365),
+    (en!("1 to 2 years"), "older:1y newer:2y", 730),
+    (en!("2 to 5 years"), "older:2y newer:5y", 1825),
+    (en!("Over 5 years"), "older:5y", u64::MAX),
 ];
 
 /// How much of `scan` falls in each band, newest first. Files without a date
@@ -408,7 +409,7 @@ impl Estiba {
     /// earlier scan, or when asked to `choose`, it asks for a saved one.
     pub fn toggle_compare(&mut self, choose: bool, cx: &mut Context<Self>) {
         if self.scan_is_live() {
-            self.notice = Some("The scan is still running. Compare it when it is done.".into());
+            self.notice = Some(t("The scan is still running. Compare it when it is done.").into());
         } else if choose || self.disk.earlier.is_none() {
             self.choose_earlier_scan(cx);
         } else {
@@ -427,7 +428,7 @@ impl Estiba {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Compare with".into()),
+            prompt: Some(t("Compare with").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -438,7 +439,7 @@ impl Estiba {
             };
             let name = file_name(&path);
             let _ = this.update(cx, |this, cx| {
-                this.notice = Some(format!("Opening {name}.").into());
+                this.notice = Some(tf!("Opening {}.", name).into());
                 cx.notify();
             });
             let read = cx.background_spawn(async move { read_saved(&path) }).await;
@@ -460,8 +461,9 @@ impl Estiba {
             return Ok(());
         };
         if !same_place(&scan.root, &earlier.root) {
-            return Err(format!(
-                "{name} is a scan of {}, and this one is of {}.",
+            return Err(tf!(
+                "{} is a scan of {}, and this one is of {}.",
+                name,
                 files::place_name(&earlier.root),
                 files::place_name(&scan.root)
             ));
@@ -768,7 +770,7 @@ impl Estiba {
     fn wait_for_scan(&mut self) -> bool {
         let live = self.scan_is_live();
         if live {
-            self.notice = Some("The scan is still running. Save it when it is done.".into());
+            self.notice = Some(t("The scan is still running. Save it when it is done.").into());
         }
         live
     }
@@ -854,7 +856,7 @@ impl Estiba {
                         &place,
                         &facts,
                     )
-                    .ok_or_else(|| io::Error::other("Windows gave no surface to draw on"))?;
+                    .ok_or_else(|| io::Error::other(t("Windows gave no surface to draw on")))?;
                     picture::write_png(&picture, &target)
                 })
                 .await;
@@ -873,7 +875,7 @@ impl Estiba {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open scan".into()),
+            prompt: Some(t("Open scan").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -884,7 +886,7 @@ impl Estiba {
             };
             let name = file_name(&path);
             let _ = this.update(cx, |this, cx| {
-                this.notice = Some(format!("Opening {name}.").into());
+                this.notice = Some(tf!("Opening {}.", name).into());
                 cx.notify();
             });
             let source = path.clone();
@@ -911,7 +913,7 @@ impl Estiba {
 /// Reads a table written by `export_scan` or by WizTree.
 fn read_saved(path: &Path) -> Result<Scan, String> {
     let file = File::open(path)
-        .map_err(|error| format!("{} could not be opened: {error}.", file_name(path)))?;
+        .map_err(|error| tf!("{} could not be opened: {}.", file_name(path), error))?;
     let written = file
         .metadata()
         .and_then(|meta| meta.modified())
@@ -960,8 +962,8 @@ fn with_extension(mut path: PathBuf, extension: &str) -> PathBuf {
 
 fn saved_notice(path: &Path, written: io::Result<()>) -> String {
     match written {
-        Ok(()) => format!("Saved {}.", file_name(path)),
-        Err(error) => format!("{} could not be saved: {error}.", file_name(path)),
+        Ok(()) => tf!("Saved {}.", file_name(path)),
+        Err(error) => tf!("{} could not be saved: {}.", file_name(path), error),
     }
 }
 

@@ -9,6 +9,7 @@ use crate::{
     commands::{self, Command, SHOW_COMMANDS},
     jump::type_in,
     keys::Change,
+    lang::{t, tf},
     settings::Settings,
 };
 
@@ -44,7 +45,7 @@ pub fn answering(
     let mut found: Vec<(u8, &'static Command)> = commands
         .iter()
         .filter_map(|&command| {
-            let name = command.name.to_lowercase();
+            let name = t(command.name).to_lowercase();
             let keys = keys(command).to_lowercase();
             let all = words.iter().all(|word| {
                 name.contains(word) || keys.split("  ").any(|key| key.starts_with(word))
@@ -134,11 +135,13 @@ impl Estiba {
         };
         let key = commands::label(chord);
         palette.note = Some(match self.keys.toggle(command, chord) {
-            Change::Given => format!("{key} now runs it."),
-            Change::TakenAway => format!("{key} no longer runs it."),
-            Change::Refused(other) => {
-                format!("{key} runs another command here: {other}. Take it away there first.")
-            }
+            Change::Given => tf!("{} now runs it.", key),
+            Change::TakenAway => tf!("{} no longer runs it.", key),
+            Change::Refused(other) => tf!(
+                "{} runs another command here: {}. Take it away there first.",
+                key,
+                t(other)
+            ),
         });
         self.keep_keys(cx);
     }
@@ -154,11 +157,12 @@ impl Estiba {
         palette.cursor = row;
         palette.asking = false;
         palette.note = match self.keys.reset(command) {
-            Ok(true) => Some("It has the keys it started with again.".into()),
+            Ok(true) => Some(t("It has the keys it started with again.").into()),
             Ok(false) => None,
-            Err(other) => Some(format!(
-                "A key it started with now runs another command: {other}. Take it away there \
-                 first."
+            Err(other) => Some(tf!(
+                "A key it started with now runs another command: {}. Take it away there \
+                 first.",
+                t(other)
             )),
         };
         self.keep_keys(cx);

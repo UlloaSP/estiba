@@ -14,8 +14,10 @@ use windows::{
     core::{GUID, HRESULT, HSTRING},
 };
 
-pub const LOCKED: &str = "This PDF asks for a password.";
-pub const UNREADABLE: &str = "Windows cannot show this PDF.";
+use crate::lang::en;
+
+pub const LOCKED: &str = en!("This PDF asks for a password.");
+pub const UNREADABLE: &str = en!("Windows cannot show this PDF.");
 
 /// What Windows answers when a document wants a password.
 const WRONG_PASSWORD: HRESULT = HRESULT(0x8007052B_u32 as i32);

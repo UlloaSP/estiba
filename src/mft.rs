@@ -58,6 +58,7 @@ use windows::{
 };
 
 use crate::{
+    lang::{t, tf},
     listing,
     scan::{self, Folder, Progress, RawFile, Scan},
 };
@@ -981,7 +982,7 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Option<Scan>, Failed> {
     let started = Instant::now();
     let letter = drive_letter(&root.as_os_str().to_string_lossy())
         .ok_or(bad("the file table is read for a whole drive"))?;
-    let reading = format!("The file table of {letter}:");
+    let reading = tf!("The file table of {}:", letter);
     now_reading(progress, reading.clone());
     let files = match File::open(format!(r"\\.\{letter}:")) {
         Ok(mut drive) => gather(&mut drive, progress)?,
@@ -992,7 +993,7 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Option<Scan>, Failed> {
                 SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos())
             );
             let pipe = Pipe::create(&name)?;
-            now_reading(progress, "Waiting for administrator rights".into());
+            now_reading(progress, t("Waiting for administrator rights").into());
             let reader = elevated(&format!("{READER} {letter}: {name}"))?;
             if !pipe.accept(&reader, &progress.cancel)? {
                 return Ok(None);
