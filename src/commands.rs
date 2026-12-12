@@ -250,6 +250,12 @@ pub const COMMANDS: &[Command] = &[
         Scope::BrowseMode,
     ),
     command(
+        "terminal",
+        "Open a terminal in the open folder",
+        &["ctrl+shift+t"],
+        Scope::BrowseMode,
+    ),
+    command(
         "search-below",
         "Search below the open folder, by name or in the files",
         &["ctrl+f"],
@@ -424,6 +430,30 @@ pub const COMMANDS: &[Command] = &[
         "browse.select-to-last",
         "Select down to the last",
         &["shift+end"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.open-with",
+        "Open with a program you choose",
+        &["shift+enter"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.properties",
+        "Properties, as Windows shows them",
+        &["alt+enter"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.copy-path",
+        "Copy the path of what is selected",
+        &["y"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.pin",
+        "Pin to the rail, or take out of it",
+        &["b"],
         Scope::Browse,
     ),
     command("browse.tag", "Tag what is selected", &["t"], Scope::Browse),

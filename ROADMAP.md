@@ -21,18 +21,19 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [x] Bulk rename
 - [x] User bookmarks and recent folders
+- [x] Pin a file, or the folder under the cursor, to the rail
 - [x] Jump to any folder by typing part of its name
 - [x] Command palette: every action by name
 - [x] Search inside a folder and its subfolders, by name and by content
 - [x] Flat view: every file under a folder in one list
 - [x] Instant search by name across a whole drive (from the file table index)
-- [ ] Windows shell context menu and drag and drop
+- [x] Windows shell context menu and drag and drop
 - [x] Archives opened as folders (zip, 7z, tar)
 - [x] Compress to zip and extract here
 - [x] Recycle Bin as a folder, with restore
 - [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
-- [ ] Properties, open with, copy path, open a terminal here
+- [x] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
 - [x] Compare two folders and sync one to the other
 - [x] Git status next to files in a repository

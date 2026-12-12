@@ -1,6 +1,6 @@
-//! The user's own bookmarks, the count of where they stop, and the list of
-//! folders to go to: the recent ones and the bookmarks, or the ones that
-//! answer what is typed.
+//! The user's own bookmarks, the files they keep in the rail, the count of
+//! where they stop, and the list of folders to go to: the recent ones and
+//! the bookmarks, or the ones that answer what is typed.
 
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +15,7 @@ use crate::{
     places::{self, Visited},
     settings::Settings,
     special,
+    theme::Category,
 };
 
 /// A folder counts as visited once the user has stayed this long. The ones
@@ -29,6 +30,8 @@ const RECENT_IN_LIST: usize = 50;
 pub struct Places {
     /// The user's bookmarks, in the order they were added.
     pub own: Vec<PathBuf>,
+    /// The files the user keeps in the rail, in the order they were added.
+    pub files: Vec<PathBuf>,
     pub visited: Visited,
     /// The folder that was in front at the last draw.
     seen: Option<PathBuf>,
@@ -44,6 +47,8 @@ pub enum PlaceKind {
     Fixed,
     /// A bookmark the user added.
     Own,
+    /// A file the user keeps in the rail.
+    File,
 }
 
 /// A folder to go to.
@@ -102,11 +107,30 @@ impl Places {
     pub fn load(settings: &Settings) -> Places {
         Places {
             own: settings.bookmarks.clone(),
+            files: settings.pinned_files.clone(),
             visited: Visited::load(),
             seen: None,
             arrivals: 0,
             list: None,
         }
+    }
+
+    /// Whether the user keeps this file in the rail.
+    pub fn has_file(&self, file: &Path) -> bool {
+        self.files.iter().any(|own| places::same(own, file))
+    }
+
+    /// Has what is kept in the rail follow what was renamed or moved.
+    /// `moved` gives the new path of one that was. Says whether any did.
+    pub fn follow(&mut self, moved: impl Fn(&Path) -> Option<PathBuf>) -> bool {
+        let mut any = false;
+        for kept in self.own.iter_mut().chain(&mut self.files) {
+            if let Some(path) = moved(kept) {
+                *kept = path;
+                any = true;
+            }
+        }
+        any
     }
 }
 
@@ -145,11 +169,13 @@ impl Estiba {
         cx.background_spawn(async move { visited.save() }).detach();
     }
 
-    fn keep_bookmarks(&self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_bookmarks(&self, cx: &mut Context<Self>) {
         let bookmarks = self.places.own.clone();
+        let files = self.places.files.clone();
         cx.background_spawn(async move {
             let mut settings = Settings::load();
             settings.bookmarks = bookmarks;
+            settings.pinned_files = files;
             settings.save();
         })
         .detach();
@@ -202,6 +228,92 @@ impl Estiba {
         self.keep_bookmarks(cx);
     }
 
+    /// Whether what is under the cursor is in the rail because the user put
+    /// it there.
+    pub fn current_is_pinned(&self) -> bool {
+        self.tab().current().is_some_and(|entry| {
+            if entry.is_dir {
+                self.is_bookmarked(&entry.path)
+            } else {
+                self.places.has_file(&entry.path)
+            }
+        })
+    }
+
+    /// Keeps what is under the cursor in the rail, a folder or a file, or
+    /// takes it out again.
+    pub fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.tab().current() else {
+            return;
+        };
+        let (path, is_dir) = (entry.path.clone(), entry.is_dir);
+        if is_dir
+            && let Some(fixed) = self
+                .bookmarks
+                .iter()
+                .find(|bookmark| places::same(&bookmark.path, &path))
+        {
+            self.notice = Some(tf!("{} is always in the rail.", t(fixed.label)).into());
+            return;
+        }
+        let name = places::name_of(&path);
+        let kept = if is_dir {
+            &mut self.places.own
+        } else {
+            &mut self.places.files
+        };
+        let at = kept.iter().position(|own| places::same(own, &path));
+        self.notice = Some(match at {
+            Some(index) => {
+                kept.remove(index);
+                tf!("{} is no longer in the rail.", name).into()
+            }
+            None => {
+                kept.push(path);
+                tf!("{} is now in the rail.", name).into()
+            }
+        });
+        self.keep_bookmarks(cx);
+    }
+
+    pub fn remove_pinned_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.places.files.len() {
+            self.places.files.remove(index);
+            self.keep_bookmarks(cx);
+        }
+    }
+
+    /// Shows a file kept in the rail in its folder, with the cursor on it,
+    /// turning hidden files on when it is one. One on another machine is only
+    /// taken to its folder: asking for it here could hold the window.
+    pub fn show_pinned_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        self.places.list = None;
+        self.close_viewer();
+        self.mode = Mode::Browse;
+        let Some(folder) = file.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        if crate::files::is_far(&file) {
+            self.open_place(folder, cx);
+            return;
+        }
+        self.navigate(folder.clone(), Some(file.clone()));
+        let on_it = |this: &Estiba| this.tab().current().is_some_and(|entry| entry.path == file);
+        if self.tab().dir != folder || on_it(self) {
+            return;
+        }
+        if !self.show_hidden {
+            self.show_hidden = true;
+            self.reload_tab(Some(file.clone()));
+            if on_it(self) {
+                return;
+            }
+            self.show_hidden = false;
+            self.reload_tab(None);
+        }
+        self.notice = Some(tf!("{} is no longer there.", places::name_of(&file)).into());
+    }
+
     pub fn remove_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.places.own.len() {
             self.places.own.remove(index);
@@ -238,6 +350,18 @@ impl Estiba {
         })
     }
 
+    fn own_files(&self) -> impl Iterator<Item = Place> {
+        self.places.files.iter().map(|path| {
+            let label = places::name_of(path);
+            Place {
+                path: path.clone(),
+                icon: Category::from_name(&label).icon(),
+                label,
+                kind: PlaceKind::File,
+            }
+        })
+    }
+
     /// With nothing typed, the recent folders, then the bookmarks in the
     /// order of the rail. With something typed, every folder the user has
     /// been in and every bookmark that answers it, the best first. The open
@@ -259,6 +383,7 @@ impl Estiba {
                 .map(recent)
                 .chain(self.fixed_places())
                 .chain(self.own_places())
+                .chain(self.own_files())
                 .collect();
         }
 
@@ -266,7 +391,8 @@ impl Estiba {
         // it is used. A bookmark counts as used even when it never was.
         let now = places::now();
         let visited = &self.places.visited.folders;
-        let bookmarks = self.fixed_places().chain(self.own_places()).map(|place| {
+        let kept = self.fixed_places().chain(self.own_places());
+        let bookmarks = kept.chain(self.own_files()).map(|place| {
             let weight = visited
                 .iter()
                 .find(|visit| places::same(&visit.path, &place.path))
@@ -353,6 +479,10 @@ impl Estiba {
                 self.places.own.retain(|own| !places::same(own, &path));
                 self.keep_bookmarks(cx);
             }
+            PlaceKind::File => {
+                self.places.files.retain(|own| !places::same(own, &path));
+                self.keep_bookmarks(cx);
+            }
             PlaceKind::Fixed => {
                 self.notice = Some(tf!("{} is always in the rail.", place.label).into());
                 return;
@@ -391,8 +521,12 @@ impl Estiba {
             "end" => list.cursor = last,
             "enter" => {
                 if let Some(place) = list.places.get(cursor) {
-                    let folder = place.path.clone();
-                    self.go_to_place(folder, cx);
+                    let path = place.path.clone();
+                    if place.kind == PlaceKind::File {
+                        self.show_pinned_file(path, cx);
+                    } else {
+                        self.go_to_place(path, cx);
+                    }
                 }
             }
             "delete" => self.forget_place(cursor, cx),
