@@ -122,13 +122,13 @@ impl Kind {
         }
     }
 
-    /// What it is doing.
-    pub fn doing(self) -> &'static str {
+    /// What it is doing, and to how many: "Copying 3 items".
+    pub fn doing(self, count: u64) -> String {
         match self {
-            Kind::Copy => "Copying",
-            Kind::Move => "Moving",
-            Kind::Compress => "Compressing",
-            Kind::Extract => "Extracting",
+            Kind::Copy => tn!(count, "Copying {} item", "Copying {} items"),
+            Kind::Move => tn!(count, "Moving {} item", "Moving {} items"),
+            Kind::Compress => tn!(count, "Compressing {} item", "Compressing {} items"),
+            Kind::Extract => tn!(count, "Extracting {} item", "Extracting {} items"),
         }
     }
 }

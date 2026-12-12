@@ -56,7 +56,16 @@ macro_rules! tn {
     };
 }
 
-pub(crate) use {en, tf, tn};
+/// A text that says something else in another place, with a note that tells
+/// the two apart: `tc!("Marked", "one picture")`. A language file has it as
+/// `"Marked|one picture"`, and English draws the text alone.
+macro_rules! tc {
+    ($text:literal, $note:literal) => {
+        $crate::lang::noted($text, concat!($text, "|", $note))
+    };
+}
+
+pub(crate) use {en, tc, tf, tn};
 
 pub struct Language {
     /// What the settings keep, and the name of its file: `es` is
@@ -171,6 +180,15 @@ pub fn t(text: &'static str) -> &'static str {
     }
 }
 
+/// A text in the language in force that is looked up with its note, which
+/// is what `noted` has after the text. Use `tc!`.
+pub fn noted(text: &'static str, noted: &'static str) -> &'static str {
+    match t(noted) {
+        said if said == noted => text,
+        said => said,
+    }
+}
+
 /// A sentence in the language in force with its values in it. Use `tf!`.
 pub fn filled(template: &'static str, values: &[&dyn Display]) -> String {
     fill(t(template), values)
@@ -272,6 +290,7 @@ mod tests {
         assert_eq!(tn!(1u64, "{} file", "{} files"), "1 file");
         assert_eq!(tn!(2100usize, "{} file", "{} files"), "2,100 files");
         assert_eq!(tn!(2u32, "{} of {}", "{} of {}", "five"), "2 of five");
+        assert_eq!(tc!("Marked", "one picture"), "Marked");
     }
 
     #[test]
@@ -386,8 +405,8 @@ mod tests {
         code
     }
 
-    /// Every text the code hands to `t`, `tf!`, `tn!`, `en!` or `plural`,
-    /// with the file it is in.
+    /// Every text the code hands to `t`, `tf!`, `tn!`, `en!`, `tc!` or
+    /// `plural`, as a language file has it.
     fn texts_of(source: &str) -> Vec<String> {
         let source = code(source);
         let mut found = Vec::new();
@@ -399,6 +418,7 @@ mod tests {
             ("en!(", 0, 1),
             ("tn!(", 1, 2),
             ("plural(", 1, 2),
+            ("tc!(", 0, 2),
         ] {
             let mut from = 0;
             while let Some(at) = source[from..].find(call) {
@@ -428,17 +448,24 @@ mod tests {
                         }
                     }
                 }
+                let mut taken_here = Vec::new();
                 for _ in 0..taken {
                     at += source[at..].len() - source[at..].trim_start().len();
                     let Some((text, after)) = literal(&source, at) else {
                         break;
                     };
-                    found.push(text);
+                    taken_here.push(text);
                     at = after;
                     at += source[at..].len() - source[at..].trim_start().len();
                     if source[at..].starts_with(',') {
                         at += 1;
                     }
+                }
+                // A text and its note are one line of a language file.
+                if call == "tc!(" {
+                    found.push(taken_here.join("|"));
+                } else {
+                    found.extend(taken_here);
                 }
             }
         }
@@ -488,7 +515,8 @@ mod tests {
         let source = "fn a() { let x = t(\"One\"); let y = tf!(\n    \"Two {} \\\n     lines\\u{2026}\", x);\n\
                       format(\"no\"); plural(count(a, b), \"file\", \"files\");\n\
                       tn!(n, \"{} left.\", \"{} \\\"left\\\".\"); // t(\"in a comment\")\n\
-                      const A: &str = en!(\"Later\"); }\n#[cfg(test)]\nmod tests { t(\"Test\") }";
+                      const A: &str = en!(\"Later\"); tc!(\"Marked\", \"one picture\"); }\n\
+                      #[cfg(test)]\nmod tests { t(\"Test\") }";
         assert_eq!(
             texts_of(source),
             [
@@ -498,7 +526,8 @@ mod tests {
                 "{} left.",
                 "{} \"left\".",
                 "file",
-                "files"
+                "files",
+                "Marked|one picture"
             ]
         );
     }

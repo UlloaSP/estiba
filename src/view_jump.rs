@@ -8,6 +8,7 @@ use gpui::{
 use crate::{
     app::Estiba,
     jump::PlaceKind,
+    lang::t,
     places,
     theme::*,
     ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker, rows_shown},
@@ -131,8 +132,8 @@ impl Estiba {
             "places",
             window_width,
             &list.query,
-            "Go to a folder: type part of its name",
-            (count == 0).then(|| "No folder you have been in has that in its name.".into()),
+            t("Go to a folder: type part of its name"),
+            (count == 0).then(|| t("No folder you have been in has that in its name.").into()),
             rows,
             cx.listener(|this, _, _, cx| {
                 this.places.list = None;

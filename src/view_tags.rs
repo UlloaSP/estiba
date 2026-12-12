@@ -7,7 +7,9 @@ use gpui::{
 
 use crate::{
     app::{Estiba, Mode},
-    files, places,
+    files,
+    lang::{t, tf},
+    places,
     tags::{Row, Showing},
     theme::*,
     ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker, rows_shown},
@@ -69,7 +71,7 @@ impl Estiba {
                         list_item(match &list.rows[index] {
                             Row::New(name) => row
                                 .child(icon("icons/plus.svg", 16., strong))
-                                .child(clipped(format!("New tag \u{201c}{name}\u{201d}"))),
+                                .child(clipped(tf!("New tag \u{201c}{}\u{201d}", name))),
                             Row::Tag { name, count } if in_hand > 0 => {
                                 // Which of the files in hand have it: all,
                                 // some, or none.
@@ -80,7 +82,7 @@ impl Estiba {
                                     }
                                     held => (
                                         Some("icons/minus.svg"),
-                                        format!("{held} of {in_hand} have it"),
+                                        tf!("{} of {} have it", held, in_hand),
                                     ),
                                 };
                                 row.child(
@@ -125,7 +127,7 @@ impl Estiba {
         let typed = !list.query.trim().is_empty();
         let (hint, nothing): (SharedString, Option<SharedString>) = match &list.showing {
             Showing::Give(paths) => (
-                format!(
+                tf!(
                     "Tag {}: type a name",
                     match paths.as_slice() {
                         [one] => places::name_of(one),
@@ -133,26 +135,27 @@ impl Estiba {
                     }
                 )
                 .into(),
-                (count == 0)
-                    .then(|| "No tags yet. Type a name and press Enter to make the first.".into()),
+                (count == 0).then(|| {
+                    t("No tags yet. Type a name and press Enter to make the first.").into()
+                }),
             ),
             Showing::All => (
-                "Tags: type part of a name".into(),
+                t("Tags: type part of a name").into(),
                 (count == 0).then(|| {
                     if typed {
-                        "No tag has that in its name.".into()
+                        t("No tag has that in its name.").into()
                     } else {
-                        "Nothing is tagged yet. T on a file or a folder gives it a tag.".into()
+                        t("Nothing is tagged yet. T on a file or a folder gives it a tag.").into()
                     }
                 }),
             ),
             Showing::Of(tag) => (
-                format!("Tagged \u{201c}{tag}\u{201d}: type part of a name").into(),
+                tf!("Tagged \u{201c}{}\u{201d}: type part of a name", tag).into(),
                 (count == 0).then(|| {
                     if typed {
-                        "No file with this tag has that in its name.".into()
+                        t("No file with this tag has that in its name.").into()
                     } else {
-                        "No file has this tag any more.".into()
+                        t("No file has this tag any more.").into()
                     }
                 }),
             ),
@@ -196,16 +199,17 @@ impl Estiba {
             }))
             .child(icon("icons/tag.svg", 16., TEXT_2))
             .when(!narrow, |row| {
-                row.child(clipped("Tags").flex_1()).when(count > 0, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_size(scaled(12.))
-                            .line_height(scaled(16.))
-                            .text_color(c(TEXT_2))
-                            .child(count.to_string()),
-                    )
-                })
+                row.child(clipped(t("Tags")).flex_1())
+                    .when(count > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
+                                .text_color(c(TEXT_2))
+                                .child(count.to_string()),
+                        )
+                    })
             })
     }
 }

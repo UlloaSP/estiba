@@ -9,6 +9,7 @@ use crate::{
     app::Estiba,
     files::{format_count, format_size},
     find::{self, SHOWN_MAX},
+    lang::{t, tf},
     places,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon, list_item, rows_shown},
@@ -119,20 +120,20 @@ impl Estiba {
         .h(px(count.min(fit) as f32 * row_h()));
 
         let prompt = match &place {
-            Some(place) => format!("Find in {place}: type part of a name"),
-            None => "Find a file: type part of its name".to_string(),
+            Some(place) => tf!("Find in {}: type part of a name", place),
+            None => t("Find a file: type part of its name").to_string(),
         };
         let tally = match (total, scanning) {
             (0, _) => String::new(),
             (total, _) if total > SHOWN_MAX => {
-                format!(
+                tf!(
                     "{} of {}",
                     format_count(count as u64),
                     format_count(total as u64)
                 )
             }
-            (total, true) => format!("{} so far", format_count(total as u64)),
-            (total, false) => format!("{} found", format_count(total as u64)),
+            (total, true) => tf!("{} so far", format_count(total as u64)),
+            (total, false) => tf!("{} found", format_count(total as u64)),
         };
         let found_all = list.is_answered() && typed && count == 0;
 
@@ -206,7 +207,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .pb(px(4.))
                                 .text_color(c(TEXT_3))
-                                .child("Scanning. What it finds shows here as it goes."),
+                                .child(t("Scanning. What it finds shows here as it goes.")),
                         ),
                         None => {
                             let drive = self.place_to_find_in();
@@ -215,7 +216,7 @@ impl Estiba {
                                 .iter()
                                 .any(|known| known.root == drive && known.has_file_table)
                                 .then(|| drive.clone());
-                            let label = format!("Scan {}", drive.display());
+                            let label = tf!("Scan {}", drive.display());
                             panel.child(
                                 div()
                                     .px(px(8.))
@@ -225,7 +226,7 @@ impl Estiba {
                                     .gap(px(8.))
                                     .child(
                                         clipped(
-                                            "Nothing is scanned yet, so there is nothing to look in.",
+                                            t("Nothing is scanned yet, so there is nothing to look in."),
                                         )
                                         .flex_1()
                                         .text_color(c(TEXT_2)),
@@ -234,7 +235,7 @@ impl Estiba {
                                         row.child(
                                             button(
                                                 "find-fast-scan",
-                                                "Fast scan",
+                                                t("Fast scan"),
                                                 ButtonKind::Plain,
                                                 false,
                                             )
@@ -262,7 +263,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .pb(px(4.))
                                 .text_color(c(TEXT_3))
-                                .child(format!("Nothing in {place} has that in its name.")),
+                                .child(tf!("Nothing in {} has that in its name.", place)),
                         ),
                         Some(_) => panel,
                     })

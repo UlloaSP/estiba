@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::{
     app::Estiba,
+    lang::{t, tc, tf},
     theme::*,
     ui::{clipped, icon, icon_button},
 };
@@ -102,7 +103,7 @@ impl Estiba {
                     .flex_none()
                     .text_size(scaled(12.))
                     .text_color(c(TEXT_2))
-                    .child(format!("{at} of {count}")),
+                    .child(tf!("{} of {}", at, count)),
             )
             .when(self.is_marked(&viewer.path), |bar| {
                 bar.child(
@@ -115,7 +116,7 @@ impl Estiba {
                         .text_size(scaled(12.))
                         .text_color(c(DANGER))
                         .child(icon("icons/trash-2.svg", 12., DANGER))
-                        .child("Marked"),
+                        .child(tc!("Marked", "one picture")),
                 )
             })
             .child(div().flex_1().min_w(px(8.)))
@@ -155,7 +156,7 @@ impl Estiba {
             ))
             .child(word(
                 "viewer-fit",
-                "Fit",
+                t("Fit"),
                 viewer.zoom.is_none(),
                 |this, _| this.fit_viewer(false),
             ))

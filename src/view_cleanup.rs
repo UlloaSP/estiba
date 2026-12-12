@@ -13,6 +13,7 @@ use crate::{
     duplicates,
     files::{self, format_clock, format_count, format_date, format_size, format_time},
     held::Size,
+    lang::{t, tf, tn},
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
 };
@@ -59,12 +60,12 @@ impl Estiba {
 
         let context = match (self.cleanup.page, &self.scan) {
             (Page::Suggestions, Some(scan)) if self.cleanup.finding => {
-                format!(
+                tf!(
                     "Looking through the scan of {}\u{2026}",
                     scan.root.display()
                 )
             }
-            (Page::Suggestions, Some(scan)) => format!(
+            (Page::Suggestions, Some(scan)) => tf!(
                 "From the scan of {} at {}",
                 scan.root.display(),
                 format_clock(scan.finished)
@@ -74,26 +75,27 @@ impl Estiba {
                 match dupes.search {
                     Search::Running => self.dupes_progress(),
                     Search::Stopped => match dupes.candidates {
-                        Some((all, _)) => format!(
+                        Some((all, _)) => tf!(
                             "Stopped after {} of {}",
                             format_count(dupes.compared),
                             files::plural(all, "file", "files")
                         ),
-                        None => "Stopped".to_string(),
+                        None => t("Stopped").to_string(),
                     },
-                    _ => format!(
-                        "{} compared, from the scan of {} at {}",
-                        files::plural(dupes.compared, "file", "files"),
+                    _ => tn!(
+                        dupes.compared,
+                        "{} file compared, from the scan of {} at {}",
+                        "{} files compared, from the scan of {} at {}",
                         files::place_name(&scan.root),
                         format_clock(scan.finished)
                     ),
                 }
             }
             (Page::Windows, _) => {
-                "Estiba does not delete these. Each one says how Windows gives the space back."
+                t("Estiba does not delete these. Each one says how Windows gives the space back.")
                     .to_string()
             }
-            (Page::Log, _) => "What Estiba deleted on this computer, newest first.".to_string(),
+            (Page::Log, _) => t("What Estiba deleted on this computer, newest first.").to_string(),
             _ => String::new(),
         };
 
@@ -220,7 +222,7 @@ impl Estiba {
                             .flex_none()
                             .text_size(scaled(12.))
                             .text_color(c(if on_bone { DANGER_ON_BONE } else { DANGER }))
-                            .child(format!("{marked} on the list")),
+                            .child(tf!("{} on the list", marked)),
                     )
                 })
                 .child(
@@ -254,7 +256,11 @@ impl Estiba {
                             this.toggle_group_marks(group, cx);
                             cx.notify();
                         }))
-                        .child(if all_marked { "Remove all" } else { "Add all" }),
+                        .child(if all_marked {
+                            t("Remove all")
+                        } else {
+                            t("Add all")
+                        }),
                 ),
         )
         .into_any_element()
@@ -399,23 +405,20 @@ impl Estiba {
     fn render_no_suggestions(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, detail): (&str, String) = match &self.scan {
             _ if self.scanning.is_some() => (
-                "Scanning",
-                "Suggestions show here when the scan ends.".to_string(),
+                t("Scanning"),
+                t("Suggestions show here when the scan ends.").to_string(),
             ),
             None => (
-                "Suggestions come from a scan",
-                "Scan a drive or a folder, and what is usually safe to clear is listed here: temp files, caches, old downloads, empty folders, installers of what is installed, and what developer tools leave behind.".to_string(),
+                t("Suggestions come from a scan"),
+                t("Scan a drive or a folder, and what is usually safe to clear is listed here: temp files, caches, old downloads, empty folders, installers of what is installed, and what developer tools leave behind.").to_string(),
             ),
             Some(_) if self.cleanup.finding => (
-                "Looking through the scan",
-                "This takes a moment on a large drive.".to_string(),
+                t("Looking through the scan"),
+                t("This takes a moment on a large drive.").to_string(),
             ),
             Some(scan) => (
-                "Nothing to suggest",
-                format!(
-                    "The scan of {} holds no temp files, caches, old downloads, empty folders, installers of what is installed or developer leftovers.",
-                    files::place_name(&scan.root)
-                ),
+                t("Nothing to suggest"),
+                tf!("The scan of {} holds no temp files, caches, old downloads, empty folders, installers of what is installed or developer leftovers.", files::place_name(&scan.root)),
             ),
         };
         let needs_scan = self.scan.is_none() && self.scanning.is_none();
@@ -452,7 +455,7 @@ impl Estiba {
                         .child(
                             button(
                                 "suggestions-scan",
-                                "Go to disk usage",
+                                t("Go to disk usage"),
                                 ButtonKind::Primary,
                                 false,
                             )
@@ -473,11 +476,13 @@ impl Estiba {
         let list = &self.cleanup.held;
         if list.items.is_empty() {
             let (title, detail) = if list.looking {
-                ("Looking at what Windows holds", "")
+                (t("Looking at what Windows holds"), "")
             } else {
                 (
-                    "Windows holds nothing to show here",
-                    "No hibernation file, page file, update downloads or earlier Windows on the drives.",
+                    t("Windows holds nothing to show here"),
+                    t(
+                        "No hibernation file, page file, update downloads or earlier Windows on the drives.",
+                    ),
                 )
             };
             return div()
@@ -509,20 +514,20 @@ impl Estiba {
             let cursor = index == list.cursor;
             let action = item.kind.action();
             let path = match item.with {
-                Some(other) => format!("{} and {other}", item.path.display()),
+                Some(other) => tf!("{} and {}", item.path.display(), other),
                 None => item.path.display().to_string(),
             };
             let (size, size_color) = match item.size {
                 Size::Known(size) => (format_size(size), TEXT),
-                Size::Partly(size) => (format!("at least {}", format_size(size)), TEXT),
-                Size::Measuring => ("Measuring\u{2026}".to_string(), TEXT_3),
-                Size::Hidden => ("Size not shown".to_string(), TEXT_3),
+                Size::Partly(size) => (tf!("at least {}", format_size(size)), TEXT),
+                Size::Measuring => (t("Measuring\u{2026}").to_string(), TEXT_3),
+                Size::Hidden => (t("Size not shown").to_string(), TEXT_3),
             };
             let reserve = match item.size {
-                Size::Partly(_) => {
-                    Some("Windows kept part of it from being read, so it holds more than this.")
-                }
-                Size::Hidden => Some("Windows shows its size only to an administrator."),
+                Size::Partly(_) => Some(t(
+                    "Windows kept part of it from being read, so it holds more than this.",
+                )),
+                Size::Hidden => Some(t("Windows shows its size only to an administrator.")),
                 Size::Known(_) | Size::Measuring => None,
             };
 
@@ -671,7 +676,7 @@ impl Estiba {
                         .text_size(scaled(18.))
                         .line_height(scaled(24.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Nothing deleted yet"),
+                        .child(t("Nothing deleted yet")),
                 )
                 .child(
                     div()
@@ -680,7 +685,7 @@ impl Estiba {
                         .text_color(c(TEXT_2))
                         .text_center()
                         .child(
-                            "What you delete with Estiba is written down here, with how much it took.",
+                            t("What you delete with Estiba is written down here, with how much it took."),
                         ),
                 )
                 .into_any_element();
@@ -727,7 +732,7 @@ impl Estiba {
         let secondary = if on_bone { ON_BONE_2 } else { TEXT_2 };
         let what = match info.items.first() {
             Some(first) if info.count() == 1 => name_of(&first.path),
-            Some(first) => format!(
+            Some(first) => tf!(
                 "{} and {} more",
                 name_of(&first.path),
                 format_count(info.count() - 1)
@@ -781,9 +786,9 @@ impl Estiba {
                             (false, _) => secondary,
                         }))
                         .child(if info.permanently {
-                            "Deleted for good"
+                            t("Deleted for good")
                         } else {
-                            "To the Recycle Bin"
+                            t("To the Recycle Bin")
                         }),
                 )
                 .child(
@@ -915,10 +920,10 @@ impl Estiba {
                     this.cleanup.log.cursor = index;
                     cx.notify();
                 }))
-                .child(format!(
-                    "and {} smaller {}, not listed by name",
-                    format_count(more),
-                    if more == 1 { "item" } else { "items" }
+                .child(tn!(
+                    more,
+                    "and {} smaller item, not listed by name",
+                    "and {} smaller items, not listed by name"
                 )),
         )
         .into_any_element()
@@ -957,9 +962,10 @@ impl Estiba {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format_size(totals.for_good + totals.to_bin)),
                     )
-                    .child(div().text_color(c(TEXT_2)).child(format!(
-                        "deleted in {} since {}",
-                        files::plural(totals.deletions as u64, "deletion", "deletions"),
+                    .child(div().text_color(c(TEXT_2)).child(tn!(
+                        totals.deletions as u64,
+                        "deleted in {} deletion since {}",
+                        "deleted in {} deletions since {}",
                         format_date(totals.first)
                     ))),
             )
@@ -968,8 +974,8 @@ impl Estiba {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(fact("Deleted for good", format_size(totals.for_good)))
-                    .child(fact("Moved to the Recycle Bin", format_size(totals.to_bin))),
+                    .child(fact(t("Deleted for good"), format_size(totals.for_good)))
+                    .child(fact(t("Moved to the Recycle Bin"), format_size(totals.to_bin))),
             )
             .child(
                 div()
@@ -977,7 +983,7 @@ impl Estiba {
                     .line_height(scaled(17.))
                     .text_color(c(TEXT_3))
                     .child(
-                        "What went to the Recycle Bin frees its space when the bin is emptied. The log keeps the newest 500 deletions.",
+                        t("What went to the Recycle Bin frees its space when the bin is emptied. The log keeps the newest 500 deletions."),
                     ),
             )
     }
@@ -1013,27 +1019,27 @@ impl Estiba {
         let done = progress.files.load(std::sync::atomic::Ordering::Relaxed);
         let read = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
         match dupes.candidates {
-            Some((all, _)) => format!(
+            Some((all, _)) => tf!(
                 "{} of {} compared, {} read",
                 format_count(done),
                 files::plural(all, "file", "files"),
                 format_size(read)
             ),
-            None => format!("{} read", format_size(read)),
+            None => tf!("{} read", format_size(read)),
         }
     }
 
     /// Stops a running search, or starts one again.
     fn render_dupes_button(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.cleanup.dupes.search == Search::Running {
-            small_button("dupes-stop", "Stop")
+            small_button("dupes-stop", t("Stop"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.stop_dupes();
                     cx.notify();
                 }))
                 .into_any_element()
         } else {
-            small_button("dupes-again", "Look again")
+            small_button("dupes-again", t("Look again"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.start_dupes(cx);
                     cx.notify();
@@ -1125,7 +1131,7 @@ impl Estiba {
                         .flex_none()
                         .text_size(scaled(12.))
                         .text_color(c(secondary))
-                        .child(format!(
+                        .child(tf!(
                             "{} copies, {} each",
                             info.copies.len(),
                             format_size(info.size)
@@ -1139,9 +1145,9 @@ impl Estiba {
                             .text_size(scaled(12.))
                             .text_color(c(danger))
                             .child(if staying == 0 {
-                                "No copy stays".to_string()
+                                t("No copy stays").to_string()
                             } else {
-                                format!("{marked} on the list")
+                                tf!("{} on the list", marked)
                             }),
                     )
                 })
@@ -1152,7 +1158,7 @@ impl Estiba {
                         .flex_none()
                         .justify_end()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} extra", format_size(info.extra()))),
+                        .child(tf!("{} extra", format_size(info.extra()))),
                 )
                 .child(
                     div()
@@ -1177,9 +1183,9 @@ impl Estiba {
                             cx.notify();
                         }))
                         .child(if staying > 1 {
-                            "All but one"
+                            t("All but one")
                         } else {
-                            "Off the list"
+                            t("Off the list")
                         }),
                 ),
         )
@@ -1312,55 +1318,39 @@ impl Estiba {
         let scan = self.scan.as_ref().filter(|_| !self.scan_is_live());
         let (title, detail, next): (&str, String, Next) = match (scan, dupes.search) {
             (None, _) if self.scanning.is_some() => (
-                "Scanning",
-                "Duplicates can be looked for when the scan ends.".to_string(),
+                t("Scanning"),
+                t("Duplicates can be looked for when the scan ends.").to_string(),
                 Next::Nothing,
             ),
             (None, _) => (
-                "Duplicates are found in a scan",
-                "Scan a drive or a folder. Estiba then reads the files that have the size of another one, and lists the ones with the same content.".to_string(),
+                t("Duplicates are found in a scan"),
+                t("Scan a drive or a folder. Estiba then reads the files that have the size of another one, and lists the ones with the same content.").to_string(),
                 Next::Scan,
             ),
             (Some(_), Search::Running) => (
-                "Reading files",
-                format!(
-                    "{}. Groups show here as they are found.",
-                    self.dupes_progress()
-                ),
+                t("Reading files"),
+                tf!("{}. Groups show here as they are found.", self.dupes_progress()),
                 Next::Stop,
             ),
             (Some(_), Search::Done) => (
-                "No duplicates",
-                format!(
-                    "None of the {} that have the size of another one has the same content.",
-                    files::plural(dupes.compared, "file", "files")
-                ),
+                t("No duplicates"),
+                tf!("None of the {} that have the size of another one has the same content.", files::plural(dupes.compared, "file", "files")),
                 Next::Again,
             ),
             (Some(_), Search::Stopped) => (
-                "Stopped",
-                format!(
-                    "Nothing was found in the {} dealt with so far.",
-                    files::plural(dupes.compared, "file", "files")
-                ),
+                t("Stopped"),
+                tf!("Nothing was found in the {} dealt with so far.", files::plural(dupes.compared, "file", "files")),
                 Next::Again,
             ),
             (Some(scan), Search::NotRun) => match dupes.candidates {
                 Some((0, _)) => (
-                    "No two files have the same size",
-                    format!(
-                        "The scan of {} holds no two files of {SAME_SIZE_FLOOR} or more with the same size, so none is a copy of another.",
-                        files::place_name(&scan.root)
-                    ),
+                    t("No two files have the same size"),
+                    tf!("The scan of {} holds no two files of {} or more with the same size, so none is a copy of another.", files::place_name(&scan.root), SAME_SIZE_FLOOR),
                     Next::Nothing,
                 ),
                 Some((count, bytes)) => (
-                    "Look for files with the same content",
-                    format!(
-                        "{} of {SAME_SIZE_FLOOR} or more have the size of another one, {} in all. Estiba reads them to tell which are the same. Nothing is marked until you say so.",
-                        files::plural(count, "file", "files"),
-                        format_size(bytes)
-                    ),
+                    t("Look for files with the same content"),
+                    tf!("{} of {} or more have the size of another one, {} in all. Estiba reads them to tell which are the same. Nothing is marked until you say so.", files::plural(count, "file", "files"), SAME_SIZE_FLOOR, format_size(bytes)),
                     Next::Look,
                 ),
                 None => ("", String::new(), Next::Nothing),
@@ -1370,18 +1360,22 @@ impl Estiba {
         let action = match next {
             Next::Nothing => None,
             Next::Scan => Some((
-                button("dupes-scan", "Go to disk usage", ButtonKind::Primary, false).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.set_mode(Mode::Disk);
-                        cx.notify();
-                    }),
-                ),
+                button(
+                    "dupes-scan",
+                    t("Go to disk usage"),
+                    ButtonKind::Primary,
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.set_mode(Mode::Disk);
+                    cx.notify();
+                })),
                 "Enter",
             )),
             Next::Look => Some((
                 button(
                     "dupes-look",
-                    "Look for duplicates",
+                    t("Look for duplicates"),
                     ButtonKind::Primary,
                     false,
                 )
@@ -1392,16 +1386,16 @@ impl Estiba {
                 "Enter",
             )),
             Next::Stop => Some((
-                button("dupes-stop-big", "Stop", ButtonKind::Plain, false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+                button("dupes-stop-big", t("Stop"), ButtonKind::Plain, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.stop_dupes();
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
                 "Esc",
             )),
             Next::Again => Some((
-                button("dupes-again-big", "Look again", ButtonKind::Plain, false).on_click(
+                button("dupes-again-big", t("Look again"), ButtonKind::Plain, false).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.start_dupes(cx);
                         cx.notify();

@@ -15,6 +15,7 @@ use crate::{
     app::Estiba,
     files::{self, Entry, format_size, format_time},
     hex,
+    lang::{t, tf},
     markdown::{self, Block, Marker, Part, Rich},
     preview::{DocKind, DocState, Hex, PictureState, Room, Sum, SumState, hex_line_h},
     theme::*,
@@ -217,7 +218,7 @@ impl Estiba {
                     0.
                 };
                 lines.child(
-                    line("Checksums").child(
+                    line(t("Checksums")).child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -225,7 +226,7 @@ impl Estiba {
                             .items_center()
                             .gap(px(8.))
                             .child(meter(fraction, 48., 4., BONE, METER_TRACK))
-                            .child(clipped(format!(
+                            .child(clipped(tf!(
                                 "Reading, {} of {}",
                                 format_size(read),
                                 format_size(sums.size)
@@ -234,7 +235,7 @@ impl Estiba {
                 )
             }
             SumState::Failed(reason) => {
-                lines.child(line("Checksums").child(div().flex_1().min_w_0().child(*reason)))
+                lines.child(line(t("Checksums")).child(div().flex_1().min_w_0().child(*reason)))
             }
             SumState::Done(found) => lines.children(Sum::BOTH.into_iter().map(|which| {
                 line(which.label())
@@ -272,7 +273,7 @@ impl Estiba {
                 _ => div().into_any_element(),
             },
             _ => whole(img(entry.path.clone()))
-                .with_fallback(|| message("This image could not be decoded.").into_any_element())
+                .with_fallback(|| message(t("This image could not be decoded.")).into_any_element())
                 .into_any_element(),
         }
     }
@@ -355,13 +356,14 @@ impl Estiba {
                     .text_size(scaled(12.))
                     .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
-                    .child(clipped(format!(
-                        "{kind}, {}, modified {}",
+                    .child(clipped(tf!(
+                        "{}, {}, modified {}",
+                        kind,
                         format_size(entry.size),
                         format_time(entry.modified)
                     )))
                     .when(cut, |line| {
-                        line.child(div().flex_none().child("The start of it"))
+                        line.child(div().flex_none().child(t("The start of it")))
                     }),
             )
             .child(
@@ -434,7 +436,7 @@ impl Estiba {
                     .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
                     .child(
-                        clipped(format!(
+                        clipped(tf!(
                             "{}, {}, modified {}",
                             files::kind(entry),
                             format_size(hex.size),
