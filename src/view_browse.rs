@@ -49,6 +49,8 @@ enum Beside {
 
 /// How wide a name may be when something is said beside it.
 const BESIDE_NAME_W: f32 = 240.;
+/// The most of a row its tags take.
+const TAGS_W: f32 = 150.;
 
 struct RowData<'a> {
     entry: &'a Entry,
@@ -70,6 +72,8 @@ struct RowData<'a> {
     beside: Option<Beside>,
     /// What git says of it, in a repository.
     git: Option<git::State>,
+    /// Its tags, in one line.
+    tags: Option<String>,
 }
 
 impl<'a> RowData<'a> {
@@ -87,6 +91,7 @@ impl<'a> RowData<'a> {
             rename: None,
             beside: None,
             git: None,
+            tags: None,
         }
     }
 }
@@ -113,6 +118,7 @@ fn entry_row(data: RowData) -> gpui::Div {
         rename,
         beside,
         git,
+        tags,
     } = data;
     let on_bone = state == RowState::Cursor;
     let beside = beside.filter(|_| rename.is_none());
@@ -217,6 +223,24 @@ fn entry_row(data: RowData) -> gpui::Div {
                 }
             })
         })
+        .when_some(tags.filter(|_| rename.is_none()), |row, tags| {
+            let quiet = if on_bone { ON_BONE_2 } else { TEXT_3 };
+            row.child(
+                div()
+                    .max_w(px(TAGS_W))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(icon("icons/tag.svg", 12., quiet))
+                    .child(
+                        clipped(tags)
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(c(quiet)),
+                    ),
+            )
+        })
         .when_some(git.filter(|_| rename.is_none()), |row, git| {
             row.child(
                 div()
@@ -290,6 +314,7 @@ struct TileData<'a> {
     cut: bool,
     rename: Option<&'a Input>,
     git: Option<git::State>,
+    tagged: bool,
 }
 
 /// An entry of the thumbnail layout: its picture, or its icon when Windows
@@ -304,6 +329,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         cut,
         rename,
         git,
+        tagged,
     } = data;
     let on_bone = state == RowState::Cursor;
     let name_color = match (on_bone, entry.hidden) {
@@ -402,6 +428,21 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .rounded(px(3.))
                     .bg(c(HOLD))
                     .child(icon("icons/cloud.svg", 12., TEXT_2)),
+            )
+        })
+        .when(tagged, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(px(if marked { 26. } else { 4. }))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .child(icon("icons/tag.svg", 12., TEXT_2)),
             )
         })
         .when_some(git, |tile, git| {
@@ -1169,6 +1210,7 @@ impl Estiba {
                             RowData {
                                 beside,
                                 git: this.git.state_of(&entry.path),
+                                tags: this.tags.line(&entry.path),
                                 entry,
                                 size: tab.sizes[index],
                                 total: tab.folder_total,
@@ -1249,6 +1291,7 @@ impl Estiba {
                                     selected: tab.selected.contains(&entry.path),
                                     marked: this.is_marked(&entry.path),
                                     git: this.git.state_of(&entry.path),
+                                    tagged: !this.tags.store.of(&entry.path).is_empty(),
                                     cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
                                     rename: renaming.filter(|_| position == tab.cursor),
                                 }))
@@ -1378,6 +1421,9 @@ impl Estiba {
         }
         if let Some(state) = self.git.state_of(&entry.path) {
             facts.push(("Git", state.words().to_string()));
+        }
+        if let Some(tags) = self.tags.line(&entry.path) {
+            facts.push(("Tags", tags));
         }
         let fact_list = div()
             .flex()
@@ -1761,7 +1807,8 @@ impl Estiba {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(c(TEXT_3))
-                            .child(format!(
+                            .gap(px(8.))
+                            .child(div().min_w_0().truncate().child(format!(
                                 "{}{}, {} {}{}",
                                 language.map(|name| format!("{name}, ")).unwrap_or_default(),
                                 size.map(format_size).unwrap_or_default(),
@@ -1770,13 +1817,19 @@ impl Estiba {
                                 self.git
                                     .state_of(&entry.path)
                                     .map(|state| format!(", git: {}", state.words().to_lowercase()))
-                                    .unwrap_or_default()
-                            ))
-                            .child(if *truncated {
+                                    .into_iter()
+                                    .chain(
+                                        self.tags
+                                            .line(&entry.path)
+                                            .map(|tags| format!(", tags: {tags}"))
+                                    )
+                                    .collect::<String>()
+                            )))
+                            .child(div().flex_none().child(if *truncated {
                                 format!("First {count} lines")
                             } else {
                                 files::plural(count as u64, "line", "lines")
-                            }),
+                            })),
                     )
                     .child(
                         div()
