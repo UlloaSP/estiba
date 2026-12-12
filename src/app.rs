@@ -12,13 +12,14 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, point, px,
+    AppContext as _, ClipboardItem, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage,
+    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, point, px,
 };
 
 use crate::preview::{DocKind, Previews};
 use crate::{
     archive,
+    carry::{self, Carry},
     caution::Caution,
     cleanup::Cleanup,
     clip, commands,
@@ -32,7 +33,7 @@ use crate::{
     instance,
     jump::Places,
     keys::Keys,
-    media, mft, ops, pack,
+    media, mft, ops, outside, pack,
     palette::Palette,
     pdf,
     scan::{self, Progress, Scan},
@@ -171,6 +172,9 @@ pub struct Band {
     /// The pointer has gone far enough to mean a box, not a click.
     pub drawn: bool,
     on_entry: bool,
+    /// The entry the press took hold of, which a drag carries out of the
+    /// window in place of drawing a box.
+    grabbed: Option<PathBuf>,
 }
 
 struct Thumb {
@@ -620,6 +624,8 @@ struct Change {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Open,
+    /// With a program the user picks from the ones Windows knows.
+    OpenWith,
     Copy,
     Cut,
     Paste,
@@ -637,10 +643,20 @@ pub enum Action {
     DeleteForever,
     Undo,
     Reveal,
+    /// The menu Explorer has for it, drawn by Windows.
+    ShellMenu,
     /// Out of the Recycle Bin, back to where it was deleted from.
     Restore,
     Checksums,
     Tags,
+    /// The paths of the files, as text on the clipboard.
+    CopyPath,
+    /// A terminal in the open folder.
+    Terminal,
+    /// The sheet Windows has for the files.
+    Properties,
+    /// Keeps what is under the cursor in the rail, or takes it out.
+    Pin,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -650,6 +666,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::Open => "Open",
+            Action::OpenWith => "Open with\u{2026}",
             Action::Copy => "Copy",
             Action::Cut => "Cut",
             Action::Paste => "Paste",
@@ -664,9 +681,14 @@ impl Action {
             Action::DeleteForever => "Delete permanently",
             Action::Undo => "Undo",
             Action::Reveal => "Show in Explorer",
+            Action::ShellMenu => "Windows menu",
             Action::Restore => "Restore",
             Action::Checksums => "Checksums",
             Action::Tags => "Tags",
+            Action::CopyPath => "Copy path",
+            Action::Terminal => "Open a terminal here",
+            Action::Properties => "Properties",
+            Action::Pin => "Pin to the rail",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -675,6 +697,7 @@ impl Action {
     pub fn key(self) -> &'static str {
         match self {
             Action::Open => "Enter",
+            Action::OpenWith => "Shift+Enter",
             Action::Copy => "Ctrl+C",
             Action::Cut => "Ctrl+X",
             Action::Paste => "Ctrl+V",
@@ -689,9 +712,14 @@ impl Action {
             Action::DeleteForever => "Shift+Del",
             Action::Undo => "Ctrl+Z",
             Action::Reveal => "",
+            Action::ShellMenu => "Shift+F10",
             Action::Restore => "R",
             Action::Checksums => "#",
             Action::Tags => "T",
+            Action::CopyPath => "Y",
+            Action::Terminal => "Ctrl+Shift+T",
+            Action::Properties => "Alt+Enter",
+            Action::Pin => "B",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -704,17 +732,24 @@ pub struct Menu {
     pub y: f32,
     pub items: Vec<Option<Action>>,
     pub focused: usize,
+    /// A window too short for the whole menu scrolls it.
+    pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 25] = [
+const MENU: [Option<Action>; 32] = [
     Some(Action::Open),
+    Some(Action::OpenWith),
     Some(Action::Reveal),
+    Some(Action::ShellMenu),
+    Some(Action::Terminal),
     Some(Action::Checksums),
     Some(Action::Tags),
+    Some(Action::Pin),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
     Some(Action::Paste),
+    Some(Action::CopyPath),
     Some(Action::CopyAcross),
     Some(Action::MoveAcross),
     None,
@@ -732,6 +767,8 @@ const MENU: [Option<Action>; 25] = [
     Some(Action::DeleteForever),
     None,
     Some(Action::Undo),
+    None,
+    Some(Action::Properties),
 ];
 
 /// The dialog that asks before deleting for good, and before anything that
@@ -957,6 +994,7 @@ pub struct Estiba {
     /// While a change to that is being written.
     pub shell_busy: bool,
     pub special: Special,
+    pub carry: Carry,
 }
 
 pub const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -1071,6 +1109,7 @@ impl Estiba {
             sizes: Sizes::default(),
             far: Far::default(),
             special: Special::default(),
+            carry: Carry::default(),
             git: Git::default(),
             tags: Tags::load(),
         };
@@ -2243,6 +2282,11 @@ impl Estiba {
         let tab = self.tab();
         let (list_left, list_top, _, scrolled) = tab.list_frame();
         let from = (x - list_left, y - list_top - scrolled);
+        let on = tab.touched(width, from, from);
+        let grabbed = on
+            .first()
+            .filter(|_| !keep)
+            .and_then(|&place| carry::grabbed(tab, place, from.0));
         self.band = Some(Band {
             left,
             from,
@@ -2253,7 +2297,8 @@ impl Estiba {
                 HashSet::new()
             },
             drawn: false,
-            on_entry: !tab.touched(width, from, from).is_empty(),
+            on_entry: !on.is_empty(),
+            grabbed,
         });
     }
 
@@ -2273,6 +2318,11 @@ impl Estiba {
         let (list_left, list_top, list_bottom, mut scrolled) = tab.list_frame();
         let far = |to: (f32, f32)| (to.0 - band.from.0).abs().max((to.1 - band.from.1).abs());
         if !band.drawn && far((x - list_left, y - list_top - scrolled)) < BAND_SLACK {
+            return;
+        }
+        if let Some(path) = band.grabbed.take() {
+            self.band = None;
+            self.drag_out(path);
             return;
         }
         band.drawn = true;
@@ -2796,6 +2846,9 @@ impl Estiba {
             tab.sweep_changed(&change.gone, &change.renamed);
         });
         self.tags.changed(&change.gone, &change.renamed);
+        if self.places.follow(moved) {
+            self.keep_bookmarks(cx);
+        }
         self.git.touched_everywhere();
         self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
@@ -3622,7 +3675,8 @@ impl Estiba {
         match action {
             Action::Paste => self.clipboard.is_some(),
             Action::CopyAcross | Action::MoveAcross => on_entry && self.other_dir().is_some(),
-            Action::NewFolder => self.tab().error.is_none(),
+            Action::NewFolder | Action::Terminal => self.tab().error.is_none(),
+            Action::OpenWith => self.tab().current().is_some_and(|entry| !entry.is_dir),
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
             Action::Checksums => self.can_checksum(),
@@ -3644,8 +3698,43 @@ impl Estiba {
                     cx.reveal_path(&entry.path);
                 }
             }
+            Action::ShellMenu => self.shell_menu(),
             Action::Checksums => self.checksums(cx),
             Action::Tags => self.tag_selection(),
+            Action::OpenWith => {
+                if let Some(entry) = self.tab().current() {
+                    outside::open_with(entry.path.clone());
+                }
+            }
+            Action::CopyPath => {
+                let paths: Vec<PathBuf> =
+                    self.targets().into_iter().map(|entry| entry.path).collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(outside::as_text(&paths)));
+                self.notice = Some(match paths.len() {
+                    1 => "Path copied.".into(),
+                    count => format!("{count} paths copied.").into(),
+                });
+            }
+            Action::Terminal => {
+                let dir = self.tab().dir.clone();
+                cx.spawn(async move |this, cx| {
+                    let started = cx
+                        .background_spawn(async move { outside::terminal(&dir) })
+                        .await;
+                    if started.is_err() {
+                        let _ = this.update(cx, |this, cx| {
+                            this.notice = Some("Windows could not start a terminal.".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            Action::Properties => {
+                let paths = self.targets().into_iter().map(|entry| entry.path).collect();
+                outside::properties(paths);
+            }
+            Action::Pin => self.toggle_pin(cx),
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
@@ -3702,6 +3791,7 @@ impl Estiba {
     /// cursor.
     pub fn open_menu(&mut self, x: f32, y: f32) {
         self.input = None;
+        self.carry.menu_at = (x, y);
         // What goes to the other pane is only offered when there is one.
         let across =
             |item: &Option<Action>| matches!(item, Some(Action::CopyAcross | Action::MoveAcross));
@@ -3720,6 +3810,7 @@ impl Estiba {
             y,
             items,
             focused,
+            scroll: ScrollHandle::new(),
         });
     }
 
@@ -3742,11 +3833,13 @@ impl Estiba {
         match key {
             "down" | "j" | "tab" => {
                 if let Some(next) = walk(true) {
+                    menu.scroll.scroll_to_item(next);
                     self.menu.as_mut().unwrap().focused = next;
                 }
             }
             "up" | "k" => {
                 if let Some(previous) = walk(false) {
+                    menu.scroll.scroll_to_item(previous);
                     self.menu.as_mut().unwrap().focused = previous;
                 }
             }
@@ -3756,6 +3849,11 @@ impl Estiba {
                 if let Some(action) = action {
                     self.run_action(action, cx);
                 }
+            }
+            // The key that opened this menu, again: the menu of Windows.
+            "f10" | "apps" | "menu" => {
+                self.menu = None;
+                self.run_action(Action::ShellMenu, cx);
             }
             _ => self.menu = None,
         }
@@ -4700,6 +4798,9 @@ impl Estiba {
                 "1" => self.set_mode(Mode::Browse),
                 "2" => self.set_mode(Mode::Disk),
                 "3" => self.set_mode(Mode::Deletion),
+                "t" if shift && self.mode == Mode::Browse => {
+                    self.run_action(Action::Terminal, cx);
+                }
                 "t" => {
                     self.mode = Mode::Browse;
                     self.new_tab();
@@ -4776,6 +4877,9 @@ impl Estiba {
                 "1" => self.set_mode(Mode::Browse),
                 "2" => self.set_mode(Mode::Disk),
                 "3" => self.set_mode(Mode::Deletion),
+                "enter" if self.mode == Mode::Browse && self.viewer.is_none() => {
+                    self.run_action(Action::Properties, cx);
+                }
                 _ => {}
             }
             return;
@@ -4878,6 +4982,7 @@ impl Estiba {
             "g" if shift => self.set_cursor(usize::MAX),
             "end" => self.set_cursor(usize::MAX),
             "home" | "g" => self.set_cursor(0),
+            "enter" if shift => self.run_action(Action::OpenWith, cx),
             "enter" => self.enter_current(cx),
             "right" | "l" => self.open_current(cx),
             "left" | "h" | "backspace" => self.go_parent(),
@@ -4888,6 +4993,8 @@ impl Estiba {
                 self.move_cursor(1);
             }
             "m" => self.run_action(Action::Mark, cx),
+            "y" => self.run_action(Action::CopyPath, cx),
+            "b" => self.run_action(Action::Pin, cx),
             "t" if shift => self.toggle_tag_list(),
             "t" => self.run_action(Action::Tags, cx),
             "r" => self.run_action(Action::Restore, cx),
