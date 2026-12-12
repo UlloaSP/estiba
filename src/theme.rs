@@ -140,6 +140,16 @@ pub fn tight(width: f32) -> bool {
     unscaled(width) < 900.
 }
 
+/// The panel beside the deletion list and beside the log. It grows with the
+/// text, except in the smallest window, where the list needs the room more.
+pub fn summary_w(width: f32) -> f32 {
+    if tight(width) {
+        340.
+    } else {
+        340. * text_scale()
+    }
+}
+
 pub fn rail_width(width: f32) -> f32 {
     if narrow(width) {
         RAIL_NARROW_W

@@ -935,7 +935,7 @@ impl Estiba {
         };
 
         div()
-            .w(scaled(340.))
+            .w(px(summary_w(self.width)))
             .h_full()
             .p(px(20.))
             .flex()

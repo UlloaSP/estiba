@@ -73,6 +73,9 @@ impl Estiba {
                 .into_any_element();
         }
 
+        // The smallest window with larger text has no room for the date
+        // beside the name.
+        let dated = !tight(self.width);
         let header = div()
             .h(scaled(28.))
             .px(px(16.))
@@ -87,7 +90,9 @@ impl Estiba {
             .text_color(c(TEXT_3))
             .child(div().w(scaled(16.)).flex_none())
             .child(div().flex_1().child("Name"))
-            .child(div().w(scaled(140.)).flex_none().child("Modified"))
+            .when(dated, |header| {
+                header.child(div().w(scaled(140.)).flex_none().child("Modified"))
+            })
             .child(
                 div()
                     .w(scaled(72.))
@@ -101,7 +106,7 @@ impl Estiba {
         let list = uniform_list(
             "deletion-list",
             self.marks.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|index| {
                         let mark = &this.marks[index];
@@ -241,14 +246,16 @@ impl Estiba {
                                                         ),
                                                 ),
                                         )
-                                        .child(
-                                            div()
-                                                .w(scaled(140.))
-                                                .flex_none()
-                                                .text_size(scaled(12.))
-                                                .text_color(c(TEXT_2))
-                                                .child(format_time(mark.modified)),
-                                        )
+                                        .when(dated, |cell| {
+                                            cell.child(
+                                                div()
+                                                    .w(scaled(140.))
+                                                    .flex_none()
+                                                    .text_size(scaled(12.))
+                                                    .text_color(c(TEXT_2))
+                                                    .child(format_time(mark.modified)),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .w(scaled(72.))
@@ -350,7 +357,7 @@ impl Estiba {
         };
 
         div()
-            .w(scaled(340.))
+            .w(px(summary_w(self.width)))
             .h_full()
             .p(px(20.))
             .flex()

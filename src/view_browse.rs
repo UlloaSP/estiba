@@ -599,6 +599,10 @@ impl Estiba {
         let in_bin = self.in_bin();
         let flat = matches!(&tab.sweep, Some(sweep) if sweep.what == What::Everything);
         let own_width = if own_side { left_width } else { right_width };
+        let roomy = unscaled(own_width) >= 330.;
+        // Only with larger text is a pane too narrow for the four orders:
+        // the one in force stays, and the others keep their keys.
+        let cramped = unscaled(own_width) < 240.;
         let buttons = div()
             .flex()
             .flex_none()
@@ -606,7 +610,7 @@ impl Estiba {
             .gap(px(2.))
             // The narrowest pane has no room for these two beside the
             // orders. Their keys work in it all the same.
-            .when(own_width >= 330. && !in_bin && !tab.packed, |buttons| {
+            .when(roomy && !in_bin && !tab.packed, |buttons| {
                 buttons
                     .child(
                         head_button("search-below", "icons/folder-search.svg")
@@ -649,7 +653,7 @@ impl Estiba {
                     })),
                 )
             })
-            .when(split && own_width >= 330. && !in_bin, |buttons| {
+            .when(split && roomy && !in_bin, |buttons| {
                 buttons.child(
                     head_button("compare", "icons/arrow-left-right.svg").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
@@ -672,7 +676,7 @@ impl Estiba {
         // The branch a pane's folder is on, in a repository.
         let branch = |dir: &Path, room: f32| {
             let repo = self.git.repo_of(dir).filter(|repo| !repo.branch.is_empty());
-            repo.filter(|_| room >= 400.).map(|repo| {
+            repo.filter(|_| unscaled(room) >= 400.).map(|repo| {
                 div()
                     .min_w_0()
                     .px(px(6.))
@@ -708,7 +712,12 @@ impl Estiba {
                 )
         } else {
             head()
-                .children(SortKey::ALL.map(|key| sort_label(key, cx)))
+                .children(
+                    SortKey::ALL
+                        .into_iter()
+                        .filter(|key| !cramped || *key == self.sort)
+                        .map(|key| sort_label(key, cx)),
+                )
                 .child(beside_orders)
                 .child(buttons)
         };
@@ -1486,6 +1495,7 @@ impl Estiba {
             };
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(8.))
                 .child(
                     button("preview-restore", "Restore", ButtonKind::Primary, false)
@@ -1511,8 +1521,10 @@ impl Estiba {
                 ),
             )
         } else {
+            // In a narrow pane the buttons take a second line.
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(8.))
                 .child(open_button)
                 .child(reveal_button)
@@ -1630,7 +1642,10 @@ impl Estiba {
                         .text_color(c(TEXT_2))
                         .child(text)
                 };
+                // Pushed to the right, and onto a line of its own where the
+                // pane is too narrow for it beside the rest.
                 let volume = div()
+                    .ml_auto()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1684,6 +1699,7 @@ impl Estiba {
                             div()
                                 .flex()
                                 .flex_none()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(10.))
                                 .child(play)
@@ -1717,6 +1733,7 @@ impl Estiba {
                             div()
                                 .flex()
                                 .flex_none()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(6.))
                                 .child(round("media-back", "icons/skip-back.svg").on_click(
@@ -1738,7 +1755,6 @@ impl Estiba {
                                     format_duration(state.position),
                                     format_duration(state.duration)
                                 )))
-                                .child(div().flex_1())
                                 .child(volume),
                         )
                         // In a short window the facts scroll, so that the

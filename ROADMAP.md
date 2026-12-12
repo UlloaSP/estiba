@@ -104,7 +104,7 @@ And what it does not:
 
 - [x] Settings: start folder, what `Space` and `Enter` do
 - [x] Settings: theme
-- [ ] Settings: text size
+- [x] Settings: text size
 - [x] Reopen the tabs from last time
 - [x] One running copy: opening a folder from elsewhere adds a tab
 - [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
