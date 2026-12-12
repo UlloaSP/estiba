@@ -32,6 +32,7 @@ mod media;
 mod mft;
 mod office;
 mod ops;
+mod outside;
 mod pack;
 mod palette;
 mod pdf;
