@@ -189,7 +189,11 @@ impl Estiba {
     /// The dialog's own button: does what it asked about.
     pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
         if let Some(confirm) = self.confirm.take() {
-            self.delete_now(confirm.paths, confirm.permanently, cx);
+            if self.special.bin.holds(&confirm.paths) {
+                self.purge_bin(confirm.paths, cx);
+            } else {
+                self.delete_now(confirm.paths, confirm.permanently, cx);
+            }
         }
     }
 }

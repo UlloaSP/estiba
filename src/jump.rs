@@ -13,6 +13,7 @@ use crate::{
     app::{Estiba, Mode},
     places::{self, Visited},
     settings::Settings,
+    special,
 };
 
 /// A folder counts as visited once the user has stayed this long. The ones
@@ -119,6 +120,10 @@ impl Estiba {
         let folder = folder.clone();
         self.places.seen = Some(folder.clone());
         self.places.arrivals += 1;
+        // Only a folder on disk is somewhere to go back to by name.
+        if special::name(&folder).is_some() {
+            return;
+        }
         let arrival = self.places.arrivals;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STAY).await;
@@ -155,14 +160,20 @@ impl Estiba {
 
     /// Whether the rail has this folder whatever the user does.
     pub fn is_fixed_bookmark(&self, folder: &Path) -> bool {
-        self.bookmarks
-            .iter()
-            .any(|bookmark| places::same(&bookmark.path, folder))
+        special::name(folder).is_some()
+            || self
+                .bookmarks
+                .iter()
+                .any(|bookmark| places::same(&bookmark.path, folder))
     }
 
     /// Keeps the open folder in the rail, or takes it out again.
     pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
         let folder = self.tab().dir.clone();
+        if let Some(place) = special::name(&folder) {
+            self.notice = Some(format!("The {place} is always in the rail.").into());
+            return;
+        }
         if let Some(fixed) = self
             .bookmarks
             .iter()
