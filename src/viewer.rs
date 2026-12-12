@@ -199,6 +199,9 @@ impl Estiba {
             && !entry.is_dir
             && !entry.cloud
             && is_previewable_image(&entry.name)
+            // What is in the Recycle Bin is looked at in the preview: the
+            // keys of a picture that fills the window mark and delete.
+            && !self.in_bin()
         {
             let viewer = Viewer::new(tab.dir.clone(), entry.path.clone());
             self.menu = None;

@@ -17,14 +17,15 @@ use gpui::{
 };
 
 use crate::{
-    app::{Estiba, Input, InputKind, Media, Preview, Slider},
+    app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     git, places,
     search::What,
-    sweep, syntax,
+    special, sweep, syntax,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, icon, icon_button},
     view_shell::share_meter,
+    view_special::tail,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -510,37 +511,8 @@ impl Estiba {
                 .child(div().flex_1().min_h_0().py(px(4.)).child(list))
         };
 
-        let sort_label = |key: SortKey, cx: &mut Context<Self>| {
-            let on = key == self.sort;
-            div()
-                .id(("sort", key as usize))
-                .h(px(20.))
-                .px(px(6.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(3.))
-                .rounded(px(3.))
-                .cursor_pointer()
-                .when(on, |label| label.text_color(c(TEXT)))
-                .hover(|style| style.bg(c(HOVER)).text_color(c(TEXT)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_sort(key, cx);
-                    cx.notify();
-                }))
-                .child(key.label())
-                .when(on, |label| {
-                    label.child(icon(
-                        if self.sort_descending {
-                            "icons/arrow-down.svg"
-                        } else {
-                            "icons/arrow-up.svg"
-                        },
-                        12.,
-                        TEXT_2,
-                    ))
-                })
-        };
+        let sort_label =
+            |key: SortKey, cx: &mut Context<Self>| self.sort_head(key, key.label(), cx);
         let head_button = |id: &'static str, glyph: &'static str| {
             div()
                 .id(id)
@@ -574,7 +546,9 @@ impl Estiba {
         let own_side = !(split && tab.other_on_left);
         let (parent_width, left_width, right_width) = self.browse_widths();
         // What the pane with the keys can do: a new folder, the next layout,
-        // and the second pane, to open or to close.
+        // and the second pane, to open or to close. The Recycle Bin takes
+        // no new folder and has one layout.
+        let in_bin = self.in_bin();
         let flat = matches!(&tab.sweep, Some(sweep) if sweep.what == What::Everything);
         let own_width = if own_side { left_width } else { right_width };
         let buttons = div()
@@ -584,7 +558,7 @@ impl Estiba {
             .gap(px(2.))
             // The narrowest pane has no room for these two beside the
             // orders. Their keys work in it all the same.
-            .when(own_width >= 330., |buttons| {
+            .when(own_width >= 330. && !in_bin, |buttons| {
                 buttons
                     .child(
                         head_button("search-below", "icons/folder-search.svg")
@@ -603,28 +577,31 @@ impl Estiba {
                             })),
                     )
             })
-            .child(
-                head_button("new-folder", "icons/folder-plus.svg").on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.new_folder(cx);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                head_button(
-                    "layout",
-                    match tab.layout {
-                        Layout::Columns => "icons/columns-3.svg",
-                        Layout::Details => "icons/list.svg",
-                        Layout::Grid => "icons/layout-grid.svg",
-                    },
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.set_layout(this.tab().layout.next(), cx);
-                    cx.notify();
-                })),
-            )
+            .when(!in_bin, |buttons| {
+                buttons
+                    .child(head_button("new-folder", "icons/folder-plus.svg").on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.new_folder(cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        head_button(
+                            "layout",
+                            match tab.layout {
+                                Layout::Columns => "icons/columns-3.svg",
+                                Layout::Details => "icons/list.svg",
+                                Layout::Grid => "icons/layout-grid.svg",
+                            },
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.set_layout(this.tab().layout.next(), cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+            })
             .child(if split {
                 close(own_side, cx)
             } else {
@@ -656,7 +633,9 @@ impl Estiba {
             .justify_end()
             .children(branch(&tab.dir, own_width));
         // With room for every column, each order stands over its own.
-        let own_head = if tab.layout == Layout::Details && own_width >= DETAIL_TYPE_FROM {
+        let own_head = if in_bin {
+            self.bin_head(head(), buttons, own_width, cx)
+        } else if tab.layout == Layout::Details && own_width >= DETAIL_TYPE_FROM {
             let over = |width: f32| div().w(px(width)).flex().flex_none();
             head()
                 .gap(px(8.))
@@ -786,6 +765,45 @@ impl Estiba {
             .child(pane(true, left_head, cx))
             .child(pane(false, right_head, cx))
             .child(preview)
+    }
+
+    /// The name of an order in the head of a list, which a click orders the
+    /// list by. The order in use says which way it runs.
+    pub fn sort_head(
+        &self,
+        key: SortKey,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let on = key == self.sort;
+        div()
+            .id(("sort", key as usize))
+            .h(px(20.))
+            .px(px(6.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(3.))
+            .rounded(px(3.))
+            .cursor_pointer()
+            .when(on, |label| label.text_color(c(TEXT)))
+            .hover(|style| style.bg(c(HOVER)).text_color(c(TEXT)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_sort(key, cx);
+                cx.notify();
+            }))
+            .child(label)
+            .when(on, |label| {
+                label.child(icon(
+                    if self.sort_descending {
+                        "icons/arrow-down.svg"
+                    } else {
+                        "icons/arrow-up.svg"
+                    },
+                    12.,
+                    TEXT_2,
+                ))
+            })
     }
 
     /// The strip over the list of a pane while what was found below its
@@ -1025,7 +1043,7 @@ impl Estiba {
     /// What an entry of a pane answers to, as a row or as a thumbnail: a
     /// click puts the cursor on it, a second one opens it, and the right
     /// button opens its menu.
-    fn entry_target(
+    pub fn entry_target(
         left: bool,
         position: usize,
         path: PathBuf,
@@ -1073,9 +1091,12 @@ impl Estiba {
                         format!("No file below this folder has \u{201c}{text}\u{201d} in it.")
                     }
                 },
-                None => "This folder is empty.".to_string(),
+                None => self.empty_message(tab),
             })
             .into_any_element();
+        }
+        if special::is_bin(&tab.dir) {
+            return self.bin_list(left, cx);
         }
         if tab.layout == Layout::Grid {
             return self.pane_grid(left, cx);
@@ -1252,6 +1273,8 @@ impl Estiba {
 
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         facts.push(("Type", files::kind(entry)));
+        let in_bin = self.in_bin();
+        facts.extend(self.bin_facts(&entry.path));
         facts.extend(self.photo_facts(&entry.path));
         facts.extend(self.document_facts(&entry.path));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
@@ -1334,7 +1357,7 @@ impl Estiba {
                 files::plural(scan.node(*node).files, "file", "files"),
             ));
         }
-        if entry.modified.is_some() {
+        if entry.modified.is_some() && !in_bin {
             facts.push(("Modified", format_time(entry.modified)));
         }
         let inside = sweep::found_in(&self.tab().dir, entry);
@@ -1359,7 +1382,11 @@ impl Estiba {
                             .text_color(c(TEXT_3))
                             .child(label),
                     )
-                    .child(clipped(value).flex_1())
+                    .child(if label == "Deleted from" {
+                        tail(value).flex_1()
+                    } else {
+                        clipped(value).flex_1()
+                    })
             }))
             .children(self.render_checksums(entry, cx));
 
@@ -1379,11 +1406,37 @@ impl Estiba {
         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
             cx.reveal_path(&folder_path);
         }));
-        let actions = div()
-            .flex()
-            .gap(px(8.))
-            .child(open_button)
-            .child(reveal_button);
+        // What is in the Recycle Bin goes back or goes for good.
+        let actions = if in_bin {
+            let act = |action: Action| {
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.run_action(action, cx);
+                    cx.notify();
+                })
+            };
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    button("preview-restore", "Restore", ButtonKind::Primary, false)
+                        .on_click(act(Action::Restore)),
+                )
+                .child(
+                    button(
+                        "preview-purge",
+                        "Delete permanently",
+                        ButtonKind::DangerOutline,
+                        false,
+                    )
+                    .on_click(act(Action::DeleteForever)),
+                )
+        } else {
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(open_button)
+                .child(reveal_button)
+        };
 
         let frame = div()
             .size_full()
@@ -1419,15 +1472,15 @@ impl Estiba {
                     )
                     .child(title)
                     .child(fact_list)
-                    .child(
+                    .child(actions.when(!in_bin, |actions| {
                         actions.child(
                             button("preview-fill", "Fill the window", ButtonKind::Plain, false)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.open_viewer();
                                     cx.notify();
                                 })),
-                        ),
-                    )
+                        )
+                    }))
                     .into_any_element()
             }
             Preview::Media => {
@@ -1694,9 +1747,10 @@ impl Estiba {
                             .line_height(px(16.))
                             .text_color(c(TEXT_3))
                             .child(format!(
-                                "{}{}, modified {}{}",
+                                "{}{}, {} {}{}",
                                 language.map(|name| format!("{name}, ")).unwrap_or_default(),
                                 size.map(format_size).unwrap_or_default(),
+                                if in_bin { "deleted" } else { "modified" },
                                 format_time(entry.modified),
                                 self.git
                                     .state_of(&entry.path)
