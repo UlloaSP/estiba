@@ -1,7 +1,8 @@
 //! What the preview works out in the background for the file under the
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
-//! that has no other preview, what a photo says about itself, and the
-//! checksums of a file when they are asked for.
+//! that has no other preview, what a photo says about itself, a picture
+//! only Windows decodes, the page of a document or the specimen of a font,
+//! and the checksums of a file when they are asked for.
 
 use std::{
     cell::Cell,
@@ -17,8 +18,8 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Pixels, RenderImage, ScrollDelta, ScrollHandle,
-    SvgRenderer, point, px,
+    AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
+    ScrollDelta, SvgRenderer, px,
 };
 use image::Frame;
 
@@ -88,7 +89,8 @@ pub struct Document {
     facts: Vec<(&'static str, String)>,
     asked: bool,
     stop: Arc<AtomicBool>,
-    pub scroll: ScrollHandle,
+    /// Where the page is scrolled to. Only the blocks on show are drawn.
+    pub scroll: ListState,
     /// The width and height the specimen of a font had at the last draw, and
     /// the ones it was drawn for.
     pub room: Rc<Cell<(f32, f32)>>,
@@ -174,7 +176,7 @@ impl Previews {
             && self
                 .document
                 .as_ref()
-                .is_some_and(|document| document.scroll.max_offset().y > px(0.))
+                .is_some_and(|document| document.scroll.max_offset_for_scrollbar().y > px(0.))
     }
 }
 
@@ -568,7 +570,7 @@ impl Estiba {
                 facts: Vec::new(),
                 asked: false,
                 stop: Arc::new(AtomicBool::new(false)),
-                scroll: ScrollHandle::new(),
+                scroll: ListState::new(0, ListAlignment::Top, px(400.)),
                 room: Rc::new(Cell::new((0., 0.))),
                 drawn_for: (0., 0.),
             });
@@ -619,10 +621,17 @@ impl Estiba {
                     return;
                 }
                 let state = match made {
-                    Ok(Made::Page(blocks, cut)) => DocState::Page {
-                        blocks: Rc::new(blocks),
-                        cut,
-                    },
+                    Ok(Made::Page(blocks, cut)) => {
+                        // Every block is measured once, so that a screen
+                        // forward is a screen and not a guess.
+                        document.scroll =
+                            ListState::new(blocks.len(), ListAlignment::Top, px(400.))
+                                .measure_all();
+                        DocState::Page {
+                            blocks: Rc::new(blocks),
+                            cut,
+                        }
+                    }
                     Ok(Made::Specimen(picture, facts)) => {
                         document.facts = facts;
                         DocState::Specimen(picture)
@@ -650,9 +659,12 @@ impl Estiba {
     pub fn document_page(&mut self, by: f32) {
         if let Some(document) = &self.previews.document {
             let scroll = &document.scroll;
-            let screen = (scroll.bounds().size.height - px(40.)).max(px(40.));
-            let top = (scroll.offset().y - screen * by).clamp(-scroll.max_offset().y, px(0.));
-            scroll.set_offset(point(scroll.offset().x, top));
+            let screen = (scroll.viewport_bounds().size.height - px(40.)).max(px(40.));
+            // No further than the last screen: the end of the page stays at
+            // the bottom of its room.
+            let left =
+                scroll.max_offset_for_scrollbar().y + scroll.scroll_px_offset_for_scrollbar().y;
+            scroll.scroll_by((screen * by).min(left.max(px(0.))));
         }
     }
 

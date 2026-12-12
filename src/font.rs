@@ -84,7 +84,9 @@ fn facts(face: &Face, data: &[u8]) -> Vec<(&'static str, String)> {
         facts.push(("Style", style));
     }
     if let Some(version) = name([name_id::VERSION, name_id::VERSION]) {
+        // What made the file often follows the number.
         let version = version.strip_prefix("Version ").unwrap_or(&version);
+        let version = version.split(';').next().unwrap_or(version).trim();
         facts.push(("Version", version.to_string()));
     }
     facts.push((

@@ -24,10 +24,7 @@ use windows::{
             IFILTER_INIT_CANON_PARAGRAPHS, IFILTER_INIT_CANON_SPACES,
             IFILTER_INIT_HARD_LINE_BREAKS, IFilter, LoadIFilter, STAT_CHUNK,
         },
-        System::Com::{
-            CoIncrementMTAUsage, CoTaskMemFree,
-            StructuredStorage::{PRSPEC_LPWSTR, PRSPEC_PROPID},
-        },
+        System::Com::{CoIncrementMTAUsage, StructuredStorage::PRSPEC_PROPID},
     },
     core::{GUID, HSTRING, IUnknown, Interface, PWSTR},
 };
@@ -112,7 +109,9 @@ impl Gathered {
                 // The marks a filter leaves around the cells of a table.
                 '\u{fff9}'..='\u{fffc}' => self.space(),
                 ' ' => self.space(),
-                letter if letter.is_control() => {}
+                // Signs from a font of symbols, which no other font can draw.
+                '\u{e000}'..='\u{f8ff}' => {}
+                letter if letter.is_control() => self.space(),
                 letter => self.open.push(letter),
             }
         }
@@ -184,14 +183,11 @@ pub fn text(path: &Path, stop: &AtomicBool) -> Result<Text, &'static str> {
                 break;
             }
             let property = chunk.attribute.psProperty;
-            let body = if property.ulKind == PRSPEC_PROPID {
-                chunk.attribute.guidPropSet == STORAGE && property.Anonymous.propid == CONTENTS
-            } else {
-                if property.ulKind == PRSPEC_LPWSTR {
-                    CoTaskMemFree(Some(property.Anonymous.lpwstr.0 as *const c_void));
-                }
-                false
-            };
+            // A property with a name instead of a number comes with a string
+            // that is the filter's own: freeing it corrupts the heap.
+            let body = property.ulKind == PRSPEC_PROPID
+                && chunk.attribute.guidPropSet == STORAGE
+                && property.Anonymous.propid == CONTENTS;
             if !body || chunk.flags.0 & CHUNK_TEXT.0 == 0 {
                 continue;
             }
@@ -202,7 +198,9 @@ pub fn text(path: &Path, stop: &AtomicBool) -> Result<Text, &'static str> {
             }
             let mut words = Vec::new();
             loop {
-                let mut count = buffer.len() as u32;
+                // Some filters end the text with a zero past the count they were
+                // given.
+                let mut count = buffer.len() as u32 - 1;
                 let read =
                     windows::core::HRESULT(filter.GetText(&mut count, PWSTR(buffer.as_mut_ptr())));
                 if read.is_err() {
@@ -232,12 +230,17 @@ mod tests {
         let mut gathered = Gathered::default();
         gathered.add("A title\r\nFirst  words,\tthen");
         gathered.space();
-        gathered.add("more.\u{b}");
+        gathered.add("more.\u{b}cell\u{7}cell\u{f0e0}");
         gathered.add("\u{fff9}one\u{fffa}two\u{fffb}\r\r");
         gathered.add("  last ");
         assert_eq!(
             gathered.done().paragraphs,
-            vec!["A title", "First words, then more.", "one two", "last"]
+            vec![
+                "A title",
+                "First words, then more.",
+                "cell cell one two",
+                "last"
+            ]
         );
     }
 

@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, ScrollEvent, SharedString, Stateful,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
-    UnderlineStyle, canvas, div, img, prelude::FluentBuilder, px,
+    UnderlineStyle, canvas, div, img, list, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -29,10 +29,10 @@ fn rich_text(rich: &Rich) -> StyledText {
         let style = HighlightStyle {
             font_weight: has(markdown::STRONG).then_some(FontWeight::SEMIBOLD),
             font_style: has(markdown::EMPHASIS).then_some(FontStyle::Italic),
-            background_color: has(markdown::CODE).then(|| c(DECK).into()),
+            background_color: has(markdown::CODE).then(|| c(DECK)),
             underline: has(markdown::LINK).then(|| UnderlineStyle {
                 thickness: px(1.),
-                color: Some(c(TEXT_3).into()),
+                color: Some(c(TEXT_3)),
                 wavy: false,
             }),
             strikethrough: has(markdown::STRUCK).then(|| StrikethroughStyle {
@@ -48,7 +48,7 @@ fn rich_text(rich: &Rich) -> StyledText {
 
 /// One block of a page: its room above, its place in a list or a quote, and
 /// the heading, paragraph, code, rule or table itself.
-fn page_block(block: &Block, first: bool) -> Div {
+fn page_block(block: &Block, first: bool, last: bool) -> Div {
     let body = match &block.part {
         Part::Heading(level, rich) => {
             let (size, line) = match level {
@@ -119,11 +119,16 @@ fn page_block(block: &Block, first: bool) -> Div {
         }),
         None => div(),
     };
+    // Without a width of its own, a block in the list is as wide as its
+    // longest line and nothing wraps.
     div()
+        .w_full()
         .flex()
-        .flex_none()
-        .mt(px(above))
-        .pl(px(inset))
+        .line_height(px(20.))
+        .pt(px(above + if first { 12. } else { 0. }))
+        .pb(px(if last { 12. } else { 0. }))
+        .pl(px(16. + inset))
+        .pr(px(16.))
         .when(block.quoted, |row| row.text_color(c(TEXT_2)))
         .when(block.depth > 0, |row| {
             row.child(marker.w(px(24.)).flex_none().text_color(c(TEXT_3)))
@@ -367,22 +372,11 @@ impl Estiba {
                     .bg(c(CHROME))
                     .overflow_hidden()
                     .child(
-                        div()
-                            .id("document-page")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&document.scroll)
-                            .px(px(16.))
-                            .py(px(12.))
-                            .flex()
-                            .flex_col()
-                            .line_height(px(20.))
-                            .children(
-                                blocks
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, block)| page_block(block, index == 0)),
-                            ),
+                        list(document.scroll.clone(), move |index, _, _| {
+                            page_block(&blocks[index], index == 0, index + 1 == blocks.len())
+                                .into_any_element()
+                        })
+                        .size_full(),
                     ),
             )
             .children(self.render_checksums(entry, cx))
