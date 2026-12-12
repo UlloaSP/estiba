@@ -1,13 +1,14 @@
 //! Archives read as folders: zip, 7z, and tar, plain or gzipped. What is in
-//! one is listed without unpacking it, and one entry of it is read into
-//! memory. Nothing here knows about GPUI, and all of it is meant to run on a
+//! one is listed without unpacking it, one entry of it is read into memory,
+//! and all of it is handed over a file at a time to whoever unpacks it.
+//! Nothing here knows about GPUI, and all of it is meant to run on a
 //! background thread: a tar has to be read through to be listed, and so does
 //! a 7z up to the entry that is asked for.
 
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufReader, Read},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -89,6 +90,22 @@ pub fn read(archive: &Path, inner: &str, limit: usize) -> Result<Vec<u8>, String
         Kind::Zip => read_zip(archive, inner, limit),
         Kind::SevenZ => read_7z(archive, inner, limit),
         kind => read_tar(archive, kind, inner, limit),
+    }
+}
+
+/// Reads an archive through and hands over each folder and each file of it
+/// as it comes by, a file with its bytes. `take` answers whether to go on.
+/// What [`list`] leaves out is left out here too, but nothing is put in
+/// order, a folder the archive only implies is not handed over, and a file
+/// that is there twice comes twice.
+pub fn each(
+    archive: &Path,
+    take: &mut dyn FnMut(&Item, &mut dyn Read) -> io::Result<bool>,
+) -> Result<(), String> {
+    match kind_of_file(archive)? {
+        Kind::Zip => each_zip(archive, take),
+        Kind::SevenZ => each_7z(archive, take),
+        kind => each_tar(archive, kind, take),
     }
 }
 
@@ -204,6 +221,10 @@ fn list_zip(archive: &Path) -> Result<Vec<Item>, String> {
         let Some(path) = entry.name().ok().and_then(|name| tidy(&name)) else {
             continue;
         };
+        // A link is left out, as in a tar: there is nothing of its own in it.
+        if entry.is_symlink() {
+            continue;
+        }
         items.push(Item {
             path,
             is_dir: entry.is_dir(),
@@ -246,24 +267,80 @@ fn read_zip(archive: &Path, inner: &str, limit: usize) -> Result<Vec<u8>, String
     start_of(entry, limit)
 }
 
+fn each_zip(
+    archive: &Path,
+    take: &mut dyn FnMut(&Item, &mut dyn Read) -> io::Result<bool>,
+) -> Result<(), String> {
+    let file = File::open(archive).map_err(said)?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(said)?;
+    for index in 0..zip.len() {
+        let item = {
+            let Ok(entry) = zip.by_index_data(index) else {
+                continue;
+            };
+            let Some(path) = entry.name().ok().and_then(|name| tidy(&name)) else {
+                continue;
+            };
+            if entry.is_symlink() {
+                continue;
+            }
+            Item {
+                path,
+                is_dir: entry.is_dir(),
+                size: entry.size(),
+                modified: entry.last_modified().and_then(zip_time),
+                locked: entry.encrypted(),
+            }
+        };
+        if item.locked {
+            return Err(LOCKED.to_string());
+        }
+        let mut entry = zip.by_index(index).map_err(said)?;
+        if !take(&item, &mut entry).map_err(said)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn item_of_7z(entry: &sevenz_rust2::ArchiveEntry) -> Option<Item> {
+    if entry.is_anti_item {
+        return None;
+    }
+    Some(Item {
+        path: tidy(&entry.name)?,
+        is_dir: entry.is_directory,
+        size: entry.size,
+        modified: entry
+            .has_last_modified_date
+            .then(|| SystemTime::from(entry.last_modified_date)),
+        locked: false,
+    })
+}
+
 fn list_7z(archive: &Path) -> Result<Vec<Item>, String> {
     let read = sevenz_rust2::Archive::open(archive).map_err(said)?;
-    Ok(read
-        .files
-        .iter()
-        .filter(|entry| !entry.is_anti_item)
-        .filter_map(|entry| {
-            Some(Item {
-                path: tidy(&entry.name)?,
-                is_dir: entry.is_directory,
-                size: entry.size,
-                modified: entry
-                    .has_last_modified_date
-                    .then(|| SystemTime::from(entry.last_modified_date)),
-                locked: false,
+    Ok(read.files.iter().filter_map(item_of_7z).collect())
+}
+
+fn each_7z(
+    archive: &Path,
+    take: &mut dyn FnMut(&Item, &mut dyn Read) -> io::Result<bool>,
+) -> Result<(), String> {
+    let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty())
+        .map_err(said)?;
+    reader
+        .for_each_entries_with_decision(|entry, data| {
+            let Some(item) = item_of_7z(entry) else {
+                return Ok(sevenz_rust2::EntryDecision::Continue);
+            };
+            Ok(if take(&item, data)? {
+                sevenz_rust2::EntryDecision::Continue
+            } else {
+                sevenz_rust2::EntryDecision::Stop
             })
         })
-        .collect())
+        .map_err(said)
 }
 
 fn read_7z(archive: &Path, inner: &str, limit: usize) -> Result<Vec<u8>, String> {
@@ -303,24 +380,43 @@ fn tar_path<R: Read>(entry: &tar::Entry<'_, R>) -> Option<(String, bool)> {
     Some((path, kind.is_dir()))
 }
 
+fn item_of_tar<R: Read>(entry: &tar::Entry<'_, R>) -> Option<Item> {
+    let (path, is_dir) = tar_path(entry)?;
+    let modified = entry.header().mtime().ok();
+    Some(Item {
+        path,
+        is_dir,
+        size: entry.size(),
+        modified: modified.map(|seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
+        locked: false,
+    })
+}
+
 fn list_tar(archive: &Path, kind: Kind) -> Result<Vec<Item>, String> {
-    let mut tar = tar_of(archive, kind)?;
     let mut items = Vec::new();
+    each_tar(archive, kind, &mut |item, _| {
+        items.push(item.clone());
+        Ok(true)
+    })?;
+    Ok(items)
+}
+
+fn each_tar(
+    archive: &Path,
+    kind: Kind,
+    take: &mut dyn FnMut(&Item, &mut dyn Read) -> io::Result<bool>,
+) -> Result<(), String> {
+    let mut tar = tar_of(archive, kind)?;
     for entry in tar.entries().map_err(said)? {
-        let entry = entry.map_err(said)?;
-        let Some((path, is_dir)) = tar_path(&entry) else {
+        let mut entry = entry.map_err(said)?;
+        let Some(item) = item_of_tar(&entry) else {
             continue;
         };
-        let modified = entry.header().mtime().ok();
-        items.push(Item {
-            path,
-            is_dir,
-            size: entry.size(),
-            modified: modified.map(|seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
-            locked: false,
-        });
+        if !take(&item, &mut entry).map_err(said)? {
+            break;
+        }
     }
-    Ok(items)
+    Ok(())
 }
 
 fn read_tar(archive: &Path, kind: Kind, inner: &str, limit: usize) -> Result<Vec<u8>, String> {
@@ -341,6 +437,8 @@ fn start_of(data: impl Read, limit: usize) -> Result<Vec<u8>, String> {
         .map_err(said)?;
     Ok(bytes)
 }
+
+const LOCKED: &str = "It is locked with a password, and Estiba does not ask for one.";
 
 fn not_there() -> String {
     "The archive has no such file.".to_string()
@@ -380,7 +478,7 @@ pub mod tests {
         zip.finish().unwrap();
     }
 
-    fn write_tar(to: impl Write) {
+    pub fn write_tar(to: impl Write) {
         let mut tar = tar::Builder::new(to);
         let mut folder = tar::Header::new_gnu();
         folder.set_entry_type(tar::EntryType::Directory);
@@ -399,7 +497,7 @@ pub mod tests {
         tar.into_inner().unwrap().flush().unwrap();
     }
 
-    fn write_7z(path: &Path) {
+    pub fn write_7z(path: &Path) {
         let mut writer = sevenz_rust2::ArchiveWriter::create(path).unwrap();
         writer
             .push_archive_entry::<&[u8]>(sevenz_rust2::ArchiveEntry::new_directory("src"), None)

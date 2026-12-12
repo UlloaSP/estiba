@@ -179,9 +179,9 @@ mod tests {
             keys.toggle(mark, "ctrl+g"),
             Change::Refused("Go to a folder by name")
         );
-        // Zoom is a key of disk usage, where the folder list is not.
-        assert_eq!(keys.toggle(mark, "z"), Change::Given);
-        assert!(keys.has(find("disk.zoom-in"), "z"));
+        // The ages are a key of disk usage, where the folder list is not.
+        assert_eq!(keys.toggle(mark, "a"), Change::Given);
+        assert!(keys.has(find("disk.ages"), "a"));
 
         // Once Down lets go of it, the key is free.
         let down = find("browse.down");

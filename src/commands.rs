@@ -457,6 +457,18 @@ pub const COMMANDS: &[Command] = &[
         &["r"],
         Scope::Browse,
     ),
+    command(
+        "browse.compress",
+        "Compress to a zip in this folder",
+        &["z"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.extract",
+        "Extract the archive here",
+        &["e"],
+        Scope::Browse,
+    ),
     command("browse.refresh", "Refresh", &["f5"], Scope::Browse),
     command(
         "browse.back-out",
