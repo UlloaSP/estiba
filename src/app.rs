@@ -12,8 +12,8 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, point, px,
+    AppContext as _, ClipboardItem, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage,
+    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, point, px,
 };
 
 use crate::preview::{DocKind, Previews};
@@ -33,7 +33,7 @@ use crate::{
     instance,
     jump::Places,
     keys::Keys,
-    media, mft, ops, pack,
+    media, mft, ops, outside, pack,
     palette::Palette,
     pdf,
     scan::{self, Progress, Scan},
@@ -624,6 +624,8 @@ struct Change {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Open,
+    /// With a program the user picks from the ones Windows knows.
+    OpenWith,
     Copy,
     Cut,
     Paste,
@@ -647,6 +649,12 @@ pub enum Action {
     Restore,
     Checksums,
     Tags,
+    /// The paths of the files, as text on the clipboard.
+    CopyPath,
+    /// A terminal in the open folder.
+    Terminal,
+    /// The sheet Windows has for the files.
+    Properties,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -656,6 +664,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::Open => "Open",
+            Action::OpenWith => "Open with\u{2026}",
             Action::Copy => "Copy",
             Action::Cut => "Cut",
             Action::Paste => "Paste",
@@ -674,6 +683,9 @@ impl Action {
             Action::Restore => "Restore",
             Action::Checksums => "Checksums",
             Action::Tags => "Tags",
+            Action::CopyPath => "Copy path",
+            Action::Terminal => "Open a terminal here",
+            Action::Properties => "Properties",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -682,6 +694,7 @@ impl Action {
     pub fn key(self) -> &'static str {
         match self {
             Action::Open => "Enter",
+            Action::OpenWith => "Shift+Enter",
             Action::Copy => "Ctrl+C",
             Action::Cut => "Ctrl+X",
             Action::Paste => "Ctrl+V",
@@ -700,6 +713,9 @@ impl Action {
             Action::Restore => "R",
             Action::Checksums => "#",
             Action::Tags => "T",
+            Action::CopyPath => "Y",
+            Action::Terminal => "Ctrl+Shift+T",
+            Action::Properties => "Alt+Enter",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -712,18 +728,23 @@ pub struct Menu {
     pub y: f32,
     pub items: Vec<Option<Action>>,
     pub focused: usize,
+    /// A window too short for the whole menu scrolls it.
+    pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 26] = [
+const MENU: [Option<Action>; 31] = [
     Some(Action::Open),
+    Some(Action::OpenWith),
     Some(Action::Reveal),
     Some(Action::ShellMenu),
+    Some(Action::Terminal),
     Some(Action::Checksums),
     Some(Action::Tags),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
     Some(Action::Paste),
+    Some(Action::CopyPath),
     Some(Action::CopyAcross),
     Some(Action::MoveAcross),
     None,
@@ -741,6 +762,8 @@ const MENU: [Option<Action>; 26] = [
     Some(Action::DeleteForever),
     None,
     Some(Action::Undo),
+    None,
+    Some(Action::Properties),
 ];
 
 /// The dialog that asks before deleting for good, and before anything that
@@ -3643,7 +3666,8 @@ impl Estiba {
         match action {
             Action::Paste => self.clipboard.is_some(),
             Action::CopyAcross | Action::MoveAcross => on_entry && self.other_dir().is_some(),
-            Action::NewFolder => self.tab().error.is_none(),
+            Action::NewFolder | Action::Terminal => self.tab().error.is_none(),
+            Action::OpenWith => self.tab().current().is_some_and(|entry| !entry.is_dir),
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
             Action::Checksums => self.can_checksum(),
@@ -3668,6 +3692,39 @@ impl Estiba {
             Action::ShellMenu => self.shell_menu(),
             Action::Checksums => self.checksums(cx),
             Action::Tags => self.tag_selection(),
+            Action::OpenWith => {
+                if let Some(entry) = self.tab().current() {
+                    outside::open_with(entry.path.clone());
+                }
+            }
+            Action::CopyPath => {
+                let paths: Vec<PathBuf> =
+                    self.targets().into_iter().map(|entry| entry.path).collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(outside::as_text(&paths)));
+                self.notice = Some(match paths.len() {
+                    1 => "Path copied.".into(),
+                    count => format!("{count} paths copied.").into(),
+                });
+            }
+            Action::Terminal => {
+                let dir = self.tab().dir.clone();
+                cx.spawn(async move |this, cx| {
+                    let started = cx
+                        .background_spawn(async move { outside::terminal(&dir) })
+                        .await;
+                    if started.is_err() {
+                        let _ = this.update(cx, |this, cx| {
+                            this.notice = Some("Windows could not start a terminal.".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            Action::Properties => {
+                let paths = self.targets().into_iter().map(|entry| entry.path).collect();
+                outside::properties(paths);
+            }
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
@@ -3743,6 +3800,7 @@ impl Estiba {
             y,
             items,
             focused,
+            scroll: ScrollHandle::new(),
         });
     }
 
@@ -3765,11 +3823,13 @@ impl Estiba {
         match key {
             "down" | "j" | "tab" => {
                 if let Some(next) = walk(true) {
+                    menu.scroll.scroll_to_item(next);
                     self.menu.as_mut().unwrap().focused = next;
                 }
             }
             "up" | "k" => {
                 if let Some(previous) = walk(false) {
+                    menu.scroll.scroll_to_item(previous);
                     self.menu.as_mut().unwrap().focused = previous;
                 }
             }
@@ -4728,6 +4788,9 @@ impl Estiba {
                 "1" => self.set_mode(Mode::Browse),
                 "2" => self.set_mode(Mode::Disk),
                 "3" => self.set_mode(Mode::Deletion),
+                "t" if shift && self.mode == Mode::Browse => {
+                    self.run_action(Action::Terminal, cx);
+                }
                 "t" => {
                     self.mode = Mode::Browse;
                     self.new_tab();
@@ -4804,6 +4867,9 @@ impl Estiba {
                 "1" => self.set_mode(Mode::Browse),
                 "2" => self.set_mode(Mode::Disk),
                 "3" => self.set_mode(Mode::Deletion),
+                "enter" if self.mode == Mode::Browse && self.viewer.is_none() => {
+                    self.run_action(Action::Properties, cx);
+                }
                 _ => {}
             }
             return;
@@ -4906,6 +4972,7 @@ impl Estiba {
             "g" if shift => self.set_cursor(usize::MAX),
             "end" => self.set_cursor(usize::MAX),
             "home" | "g" => self.set_cursor(0),
+            "enter" if shift => self.run_action(Action::OpenWith, cx),
             "enter" => self.enter_current(cx),
             "right" | "l" => self.open_current(cx),
             "left" | "h" | "backspace" => self.go_parent(),
@@ -4916,6 +4983,7 @@ impl Estiba {
                 self.move_cursor(1);
             }
             "m" => self.run_action(Action::Mark, cx),
+            "y" => self.run_action(Action::CopyPath, cx),
             "t" if shift => self.toggle_tag_list(),
             "t" => self.run_action(Action::Tags, cx),
             "r" => self.run_action(Action::Restore, cx),
