@@ -28,6 +28,7 @@ mod listing;
 mod media;
 mod mft;
 mod ops;
+mod pack;
 mod palette;
 mod pdf;
 mod photo;

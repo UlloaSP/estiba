@@ -25,11 +25,7 @@ const JOBS_SHOWN: usize = 6;
 fn what(job: &Job) -> String {
     format!(
         "{} {}",
-        if job.kind == ops::Kind::Move {
-            "Moving"
-        } else {
-            "Copying"
-        },
+        job.kind.doing(),
         files::plural(job.count as u64, "item", "items")
     )
 }
@@ -311,7 +307,6 @@ impl Estiba {
             return div().into_any_element();
         };
         let taken = ask.taken.len();
-        let moving = ask.kind == ops::Kind::Move;
         let names = ask.taken.iter().take(5).map(|path| {
             clipped(name_of(path))
                 .font_family(MONO_FONT)
@@ -380,10 +375,19 @@ impl Estiba {
                         .line_height(px(22.))
                         .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(div().text_color(c(TEXT_2)).child(if moving {
-                        "Keep both gives what you move a number. Replace sends what is there to the Recycle Bin. Skip leaves both where they are."
-                    } else {
-                        "Keep both gives the copy a number. Replace sends what is there to the Recycle Bin. Skip copies nothing over it."
+                    .child(div().text_color(c(TEXT_2)).child(match ask.kind {
+                        ops::Kind::Move => {
+                            "Keep both gives what you move a number. Replace sends what is there to the Recycle Bin. Skip leaves both where they are."
+                        }
+                        ops::Kind::Copy => {
+                            "Keep both gives the copy a number. Replace sends what is there to the Recycle Bin. Skip copies nothing over it."
+                        }
+                        ops::Kind::Compress => {
+                            "Keep both gives the new zip a number. Replace sends what is there to the Recycle Bin. Skip makes no zip."
+                        }
+                        ops::Kind::Extract => {
+                            "Keep both gives what comes out a number. Replace sends what is there to the Recycle Bin. Skip leaves it in the archive."
+                        }
                     }))
                     .child(
                         div()
@@ -411,11 +415,13 @@ impl Estiba {
                                 .child(format!(
                                     "The other {} {} either way.",
                                     others,
-                                    match (others == 1, moving) {
-                                        (true, true) => "is moved",
-                                        (false, true) => "are moved",
-                                        (true, false) => "is copied",
-                                        (false, false) => "are copied",
+                                    match (others == 1, ask.kind) {
+                                        (true, ops::Kind::Move) => "is moved",
+                                        (false, ops::Kind::Move) => "are moved",
+                                        (true, ops::Kind::Extract) => "is extracted",
+                                        (false, ops::Kind::Extract) => "are extracted",
+                                        (true, _) => "is copied",
+                                        (false, _) => "are copied",
                                     }
                                 )),
                         )

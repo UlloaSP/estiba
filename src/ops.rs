@@ -86,10 +86,38 @@ pub fn without_bin(paths: &[PathBuf]) -> Option<(String, Vec<PathBuf>)> {
     place.map(|place| (place, lost))
 }
 
+/// What a job of the queue does. `transfer` does the first two, and
+/// `crate::pack` the other two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Copy,
     Move,
+    /// Into a new zip.
+    Compress,
+    /// Out of an archive.
+    Extract,
+}
+
+impl Kind {
+    /// What it has done, once it has.
+    pub fn done(self) -> &'static str {
+        match self {
+            Kind::Copy => "Copied",
+            Kind::Move => "Moved",
+            Kind::Compress => "Compressed",
+            Kind::Extract => "Extracted",
+        }
+    }
+
+    /// What it is doing.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Kind::Copy => "Copying",
+            Kind::Move => "Moving",
+            Kind::Compress => "Compressing",
+            Kind::Extract => "Extracting",
+        }
+    }
 }
 
 /// What happens to an item whose name is taken where it is going.
@@ -118,7 +146,7 @@ pub struct Progress {
 
 impl Progress {
     /// Stays here for as long as the copy is held and not cancelled.
-    fn wait(&self) {
+    pub(crate) fn wait(&self) {
         while self.hold.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -138,6 +166,9 @@ pub struct Outcome {
     pub replaced: Vec<PathBuf>,
     /// Junctions and folder links that were left out of a copy.
     pub links_skipped: u64,
+    /// Files kept in the cloud that were left out of a zip: reading one
+    /// would download it.
+    pub cloud_skipped: u64,
     pub cancelled: bool,
 }
 
@@ -473,7 +504,7 @@ fn copy_tree(from: &Path, to: &Path, progress: &Progress, outcome: &mut Outcome)
     Ok(())
 }
 
-fn describe(error: &io::Error) -> String {
+pub(crate) fn describe(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::PermissionDenied => "Windows does not allow it.".to_string(),
         io::ErrorKind::NotFound => "It is no longer there.".to_string(),
@@ -535,13 +566,16 @@ pub fn transfer_each(
     clash: Clash,
     progress: &Progress,
 ) -> Outcome {
-    transfer_each_with(kind, each, clash, progress, &|path| {
-        // Without a bin Windows would delete what is there for good.
-        if !has_bin(path) {
-            return Err("There is no Recycle Bin here to put it in.".to_string());
-        }
-        trash::delete(path).map_err(|error| error.to_string())
-    })
+    transfer_each_with(kind, each, clash, progress, &recycle)
+}
+
+/// Sends what is in the way of a copy to the Recycle Bin.
+pub(crate) fn recycle(path: &Path) -> Result<(), String> {
+    // Without a bin Windows would delete what is there for good.
+    if !has_bin(path) {
+        return Err("There is no Recycle Bin here to put it in.".to_string());
+    }
+    trash::delete(path).map_err(|error| error.to_string())
 }
 
 /// `transfer`, with the way to the Recycle Bin handed in.

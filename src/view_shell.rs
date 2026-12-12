@@ -804,6 +804,7 @@ impl Estiba {
         let on_picture = tab
             .current()
             .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
+        let on_archive = !tab.packed && tab.current().is_some() && self.can_extract();
         let hints: &[(&str, &str)] = match self.mode {
             _ if self.places.list.is_some() => &[
                 ("Enter", "Go there"),
@@ -854,6 +855,7 @@ impl Estiba {
             ],
             Mode::Browse if self.in_archive() => &[
                 ("Enter", "Open the folder"),
+                ("E", "Extract"),
                 ("Backspace", "Back"),
                 ("Space", "Select"),
                 ("/", "Filter"),
@@ -928,6 +930,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if on_archive && tab.selected.is_empty() && !own_clip => &[
+                ("Enter", "Look inside"),
+                ("E", "Extract here"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
                 (", .", "Back, forward in the bytes"),
                 ("#", "Checksums"),
@@ -958,6 +968,7 @@ impl Estiba {
                 ("Esc", "Select nothing"),
                 ("M", "Mark for deletion"),
                 ("Ctrl+C", "Copy"),
+                ("Z", "Compress to zip"),
                 ("F2", "Rename"),
             ],
             Mode::Browse if on_picture && self.enter_fills() => &[
@@ -989,6 +1000,7 @@ impl Estiba {
                 ("Space", "Select"),
                 ("Ctrl+C", "Copy"),
                 ("F2", "Rename"),
+                ("Z", "Compress to zip"),
                 ("F3", "Second pane"),
                 ("V", "Layout"),
                 ("/", "Filter"),

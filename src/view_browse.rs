@@ -1441,7 +1441,14 @@ impl Estiba {
                 )
         } else if tab.packed {
             // Nothing in an archive is a file another program can be handed.
-            div()
+            div().flex().child(
+                button("preview-extract", "Extract", ButtonKind::Plain, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.run_action(Action::Extract, cx);
+                        cx.notify();
+                    }),
+                ),
+            )
         } else {
             div()
                 .flex()
