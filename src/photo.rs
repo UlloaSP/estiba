@@ -1,16 +1,19 @@
 //! Reading a picture file into pixels the screen can take, without GPUI.
 //!
 //! Photos come out upright, the way the camera says it was held, and an
-//! animation comes out as all its frames. Drawings (SVG) are not read here:
-//! GPUI makes those into pixels itself.
+//! animation comes out as all its frames. The kinds only Windows has a codec
+//! for go through `wic`. Drawings (SVG) are not read here: GPUI makes those
+//! into pixels itself.
 
-use std::{fs::File, io::BufReader, path::Path};
+use std::{fs::File, io::BufReader, path::Path, sync::atomic::AtomicBool};
 
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits,
     RgbaImage, codecs::gif::GifDecoder, imageops, metadata::Orientation,
 };
 use smallvec::SmallVec;
+
+use crate::wic;
 
 pub const UNREADABLE: &str = "This image could not be read.";
 pub const UNDECODABLE: &str = "This image could not be decoded.";
@@ -28,6 +31,13 @@ pub type Pixels = (SmallVec<[Frame; 1]>, (u32, u32));
 /// The frames of a photo or an animation, turned, in the order of colours
 /// the screen takes, and the size of the picture in the file.
 pub fn read(path: &Path, turns: u8) -> Result<Pixels, &'static str> {
+    // The photos of phones and the raw files of cameras are read by Windows,
+    // and come back upright and blue first.
+    if wic::reads(path) {
+        let picture = wic::read(path, LONGEST_SIDE, &AtomicBool::new(false))?;
+        let frame = Frame::new(turned(picture.pixels, turns));
+        return Ok((SmallVec::from_buf([frame]), picture.size));
+    }
     let mut reader = ImageReader::open(path)
         .and_then(ImageReader::with_guessed_format)
         .map_err(|_| UNREADABLE)?;

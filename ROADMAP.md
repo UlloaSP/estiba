@@ -45,7 +45,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Text and code
 - [x] Folder summary: contents, size, split by file type, largest children
 - [x] Syntax highlighting
-- [ ] More image formats (avif, heic, raw)
+- [x] More image formats (avif, heic, raw), read by the codecs Windows has from the Store
 - [x] Audio with waveform and tags
 - [x] Video with scrubbing
 - [x] PDF
