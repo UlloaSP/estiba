@@ -495,7 +495,15 @@ mod tests {
                     })
                     .collect();
                 ReleaseStgMedium(&mut held);
-                assert_eq!(names, paths);
+                // Windows may hand the test a folder by its short name, and
+                // Explorer names files by their long one.
+                let whole = |paths: &[PathBuf]| -> Vec<PathBuf> {
+                    paths
+                        .iter()
+                        .map(|path| path.canonicalize().unwrap())
+                        .collect()
+                };
+                assert_eq!(whole(&names), whole(&paths));
                 assert!(carried(&[dir.join("missing.txt")]).is_err());
             }
             OleUninitialize();
