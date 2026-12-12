@@ -13,7 +13,7 @@ use crate::{
     duplicates,
     files::{self, format_clock, format_count, format_date, format_size, format_time},
     held::Size,
-    lang::{t, tf, tn},
+    lang::{t, tc, tf, tn},
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
 };
@@ -1183,7 +1183,7 @@ impl Estiba {
                             cx.notify();
                         }))
                         .child(if staying > 1 {
-                            t("All but one")
+                            tc!("All but one", "a button")
                         } else {
                             t("Off the list")
                         }),

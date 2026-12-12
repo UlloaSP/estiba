@@ -110,7 +110,7 @@ And what it does not:
 - [x] Become the default file manager (`Win+E`, "Open folder" from other apps), and "Open in Estiba" in Explorer's menu
 - [x] Ask for administrator rights only for the action that needs them
 - [x] Light theme and high contrast
-- [ ] Spanish, and a way to add other languages
+- [x] Spanish, and a way to add other languages
 
 ## Distribution
 

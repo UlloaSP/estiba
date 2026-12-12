@@ -604,7 +604,12 @@ impl Estiba {
         let roomy = unscaled(own_width) >= 330.;
         // Only with larger text is a pane too narrow for the four orders:
         // the one in force stays, and the others keep their keys.
-        let cramped = unscaled(own_width) < 240.;
+        // A language with longer words than English is short of room sooner.
+        let letters: usize = SortKey::ALL
+            .into_iter()
+            .map(|key| key.label().chars().count())
+            .sum();
+        let cramped = unscaled(own_width) < 240. + (letters as f32 - 16.) * 7.;
         let buttons = div()
             .flex()
             .flex_none()

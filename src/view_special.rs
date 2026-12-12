@@ -9,7 +9,7 @@ use gpui::{
 use crate::{
     app::{Estiba, Mode},
     files::{self, SortKey, format_size, format_time},
-    lang::t,
+    lang::{t, tc},
     special,
     theme::*,
     ui::{clipped, icon},
@@ -55,7 +55,7 @@ impl Estiba {
             }))
             .child(icon("icons/trash-2.svg", 16., TEXT_2))
             .when(!narrow, |row| {
-                row.child(clipped(t("Recycle Bin")).flex_1())
+                row.child(clipped(tc!("Recycle Bin", "the rail")).flex_1())
                     .when_some(held, |row, (bytes, _)| {
                         row.child(
                             div()
