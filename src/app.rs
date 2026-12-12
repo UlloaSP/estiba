@@ -736,7 +736,7 @@ pub struct Menu {
     pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 31] = [
+const MENU: [Option<Action>; 32] = [
     Some(Action::Open),
     Some(Action::OpenWith),
     Some(Action::Reveal),
