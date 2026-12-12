@@ -16,7 +16,7 @@ use gpui::{
     SharedString, Task, UniformListScrollHandle, Window, point, px,
 };
 
-use crate::preview::Previews;
+use crate::preview::{DocKind, Previews};
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
@@ -80,6 +80,9 @@ pub enum Preview {
         language: Option<&'static str>,
         truncated: bool,
     },
+    /// A Markdown file as a page, the text of an Office document, or the
+    /// specimen of a font. What was read of it is in [`Estiba::previews`].
+    Document,
     /// The bytes of a file that has no other preview. What was read of them
     /// is in [`Estiba::previews`].
     Hex,
@@ -1773,6 +1776,7 @@ impl Estiba {
             Some(entry) => match entry.category {
                 Category::Video | Category::Audio => Preview::Media,
                 _ if entry.size == 0 => Preview::Other,
+                _ if DocKind::of(&entry.name).is_some() => Preview::Document,
                 Category::Archives | Category::Apps => Preview::Hex,
                 _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Hex),
             },
@@ -4818,6 +4822,8 @@ impl Estiba {
             "." if self.pdf.is_some() => self.turn_page(1),
             "," if self.previews.hex.is_some() => self.hex_page(-1),
             "." if self.previews.hex.is_some() => self.hex_page(1),
+            "," if self.previews.has_page() => self.document_page(-1.),
+            "." if self.previews.has_page() => self.document_page(1.),
             "s" if shift => self.set_sort(self.sort, cx),
             "s" => {
                 let position = SortKey::ALL

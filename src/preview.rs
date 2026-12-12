@@ -1,12 +1,14 @@
 //! What the preview works out in the background for the file under the
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
-//! that has no other preview, what a photo says about itself, and the
-//! checksums of a file when they are asked for.
+//! that has no other preview, what a photo says about itself, a picture
+//! only Windows decodes, the page of a document or the specimen of a font,
+//! and the checksums of a file when they are asked for.
 
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    io::Read as _,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -15,12 +17,17 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::{AppContext as _, ClipboardItem, Context, Pixels, RenderImage, ScrollDelta, px};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
+    ScrollDelta, SvgRenderer, px,
+};
 use image::Frame;
 
 use crate::{
     app::{Estiba, Preview},
-    checksum, details, hex, wic,
+    checksum, details, font, hex,
+    markdown::{self, Block, Part, Rich},
+    office, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -30,6 +37,8 @@ const PIECES_KEPT: usize = 24;
 /// The longest side of a picture Windows decodes for the preview. The whole
 /// window asks for it again, larger.
 const PICTURE_SIDE: u32 = 1600;
+/// How much of a Markdown file is read. A longer one shows its start.
+const MARKDOWN_BYTES: u64 = 192 * 1024;
 
 #[derive(Default)]
 pub struct Previews {
@@ -40,6 +49,135 @@ pub struct Previews {
     /// Windows is decoding a picture. One at a time: the next waits, and by
     /// then the cursor may be somewhere else.
     decoding: bool,
+    pub document: Option<Document>,
+    /// A document is being read. One at a time, as with the pictures.
+    reading: bool,
+}
+
+/// The kinds of file shown as a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocKind {
+    Markdown,
+    Office,
+    Font,
+}
+
+impl DocKind {
+    pub fn of(name: &str) -> Option<DocKind> {
+        let (_, extension) = name.rsplit_once('.')?;
+        if matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown") {
+            Some(DocKind::Markdown)
+        } else if office::reads(name) {
+            Some(DocKind::Office)
+        } else if font::reads(name) {
+            Some(DocKind::Font)
+        } else {
+            None
+        }
+    }
+}
+
+/// The document under the cursor: a Markdown file, an Office document or a
+/// font, and what was made of it in the background.
+pub struct Document {
+    pub path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    pub kind: DocKind,
+    pub state: DocState,
+    /// What a font says about itself, for the list of facts.
+    facts: Vec<(&'static str, String)>,
+    asked: bool,
+    stop: Arc<AtomicBool>,
+    /// Where the page is scrolled to. Only the blocks on show are drawn.
+    pub scroll: ListState,
+    /// The width and height the specimen of a font had at the last draw, and
+    /// the ones it was drawn for.
+    pub room: Rc<Cell<(f32, f32)>>,
+    drawn_for: (f32, f32),
+}
+
+pub enum DocState {
+    Reading,
+    Page {
+        blocks: Rc<Vec<Block>>,
+        /// There is more in the file than the page shows.
+        cut: bool,
+    },
+    Specimen(Arc<RenderImage>),
+    Failed(&'static str),
+}
+
+enum Made {
+    Page(Vec<Block>, bool),
+    Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
+}
+
+/// Reads a document and makes what the preview draws of it.
+fn make(
+    path: &Path,
+    kind: DocKind,
+    room: (f32, f32),
+    stop: &AtomicBool,
+    drawings: &SvgRenderer,
+) -> Result<Made, &'static str> {
+    const WORDLESS: &str = "This file has no text to show.";
+    match kind {
+        DocKind::Markdown => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(MARKDOWN_BYTES).read_to_end(&mut bytes))
+                .map_err(|_| "This file could not be read.")?;
+            let text = String::from_utf8_lossy(&bytes);
+            let (blocks, cut) = markdown::blocks(text.trim_start_matches('\u{feff}'));
+            if blocks.is_empty() {
+                return Err(WORDLESS);
+            }
+            Ok(Made::Page(
+                blocks,
+                cut || bytes.len() as u64 == MARKDOWN_BYTES,
+            ))
+        }
+        DocKind::Office => {
+            let text = office::text(path, stop)?;
+            let blocks = text
+                .paragraphs
+                .into_iter()
+                .map(|paragraph| Block {
+                    depth: 0,
+                    marker: None,
+                    quoted: false,
+                    part: Part::Paragraph(Rich::plain(paragraph)),
+                })
+                .collect();
+            Ok(Made::Page(blocks, text.cut))
+        }
+        DocKind::Font => {
+            let font = font::read(path, room.0, room.1)?;
+            let picture = drawings
+                .render_single_frame(font.specimen.as_bytes(), 1.)
+                .map_err(|_| font::UNDRAWABLE)?;
+            Ok(Made::Specimen(picture, font.facts))
+        }
+    }
+}
+
+impl Previews {
+    /// Whether the preview is a page of text, which the keys go through.
+    pub fn has_page(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| matches!(document.state, DocState::Page { .. }))
+    }
+
+    /// Whether that page is longer than its room.
+    pub fn page_scrolls(&self) -> bool {
+        self.has_page()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.scroll.max_offset_for_scrollbar().y > px(0.))
+    }
 }
 
 /// The picture under the cursor when it is of a kind only Windows decodes.
@@ -228,6 +366,7 @@ impl Estiba {
         }
         self.sync_photo(cx);
         self.sync_picture(cx);
+        self.sync_document(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -405,6 +544,128 @@ impl Estiba {
             });
         })
         .detach();
+    }
+
+    /// Reads the document under the cursor in the background, lets go of the
+    /// one the cursor left, and draws the specimen of a font again when its
+    /// room changes.
+    fn sync_document(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Document, Some(entry)) => {
+                DocKind::of(&entry.name).map(|kind| (&entry.path, entry.size, entry.modified, kind))
+            }
+            _ => None,
+        };
+        let shown = self.previews.document.as_ref();
+        if shown.map(|shown| (&shown.path, shown.size, shown.modified))
+            != wanted.map(|(path, size, modified, _)| (path, size, modified))
+        {
+            let next = wanted.map(|(path, size, modified, kind)| Document {
+                path: path.clone(),
+                size,
+                modified,
+                kind,
+                state: DocState::Reading,
+                facts: Vec::new(),
+                asked: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                scroll: ListState::new(0, ListAlignment::Top, px(400.)),
+                room: Rc::new(Cell::new((0., 0.))),
+                drawn_for: (0., 0.),
+            });
+            if let Some(old) = std::mem::replace(&mut self.previews.document, next) {
+                old.stop.store(true, Ordering::Relaxed);
+                if let DocState::Specimen(picture) = old.state {
+                    self.old_pictures.push(picture);
+                }
+            }
+        }
+        let Some(document) = &mut self.previews.document else {
+            return;
+        };
+        let room = document.room.get();
+        if document.kind == DocKind::Font {
+            // The first draw measures the room. Until then there is no
+            // telling how wide the lines may be.
+            if room.0 < 1. || room.1 < 1. {
+                return;
+            }
+            if room != document.drawn_for && !self.previews.reading {
+                document.asked = false;
+            }
+        }
+        if document.asked || self.previews.reading {
+            return;
+        }
+        document.asked = true;
+        document.drawn_for = room;
+        self.previews.reading = true;
+        let (path, kind, stop) = (document.path.clone(), document.kind, document.stop.clone());
+        let drawings = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_spawn({
+                    let stop = stop.clone();
+                    async move { make(&path, kind, room, &stop, &drawings) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.reading = false;
+                cx.notify();
+                // The cursor may be on another file by now.
+                let Some(document) = &mut this.previews.document else {
+                    return;
+                };
+                if !Arc::ptr_eq(&document.stop, &stop) {
+                    return;
+                }
+                let state = match made {
+                    Ok(Made::Page(blocks, cut)) => {
+                        // Every block is measured once, so that a screen
+                        // forward is a screen and not a guess.
+                        document.scroll =
+                            ListState::new(blocks.len(), ListAlignment::Top, px(400.))
+                                .measure_all();
+                        DocState::Page {
+                            blocks: Rc::new(blocks),
+                            cut,
+                        }
+                    }
+                    Ok(Made::Specimen(picture, facts)) => {
+                        document.facts = facts;
+                        DocState::Specimen(picture)
+                    }
+                    Err(reason) => DocState::Failed(reason),
+                };
+                if let DocState::Specimen(old) = std::mem::replace(&mut document.state, state) {
+                    this.old_pictures.push(old);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the font under the cursor says about itself, when it has been
+    /// read.
+    pub fn document_facts(&self, path: &Path) -> Vec<(&'static str, String)> {
+        match &self.previews.document {
+            Some(document) if document.path == path => document.facts.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Goes one screen of the document forward, or back.
+    pub fn document_page(&mut self, by: f32) {
+        if let Some(document) = &self.previews.document {
+            let scroll = &document.scroll;
+            let screen = (scroll.viewport_bounds().size.height - px(40.)).max(px(40.));
+            // No further than the last screen: the end of the page stays at
+            // the bottom of its room.
+            let left =
+                scroll.max_offset_for_scrollbar().y + scroll.scroll_px_offset_for_scrollbar().y;
+            scroll.scroll_by((screen * by).min(left.max(px(0.))));
+        }
     }
 
     /// Why Windows could not decode the picture under the cursor, when it

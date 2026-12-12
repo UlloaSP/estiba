@@ -936,6 +936,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if self.previews.page_scrolls() => &[
+                (", .", "Back, forward in the document"),
+                ("#", "Checksums"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.tab().other.is_some() && !own_clip => &[
                 ("Tab", "Other pane"),
                 ("Ctrl+Shift+C", "Copy across"),
