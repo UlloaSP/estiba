@@ -31,6 +31,9 @@ pub struct Settings {
     pub volume: f64,
     /// The folders the user keeps in the rail, in the order they were added.
     pub bookmarks: Vec<PathBuf>,
+    /// The files the user keeps in the rail, the same.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned_files: Vec<PathBuf>,
     /// The keys of each command the user changed, by the name the command
     /// has in `commands.rs`, written as they are there: `ctrl+shift+c`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -104,6 +107,7 @@ impl Default for Settings {
             layout: Layout::default(),
             volume: 1.,
             bookmarks: Vec::new(),
+            pinned_files: Vec::new(),
             keys: BTreeMap::new(),
             choices: Choices::default(),
         }
@@ -247,6 +251,7 @@ mod tests {
             layout: Layout::Grid,
             volume: 0.4,
             bookmarks: vec![PathBuf::from(r"D:\work")],
+            pinned_files: vec![PathBuf::from(r"D:\work\plan.md")],
             keys: BTreeMap::from([("browse.mark".to_string(), vec!["x".to_string()])]),
             choices: Choices {
                 start: Start::Folder,
@@ -264,6 +269,7 @@ mod tests {
         assert_eq!(loaded.layout, Layout::Grid);
         assert_eq!(loaded.volume, 0.4);
         assert_eq!(loaded.bookmarks, [PathBuf::from(r"D:\work")]);
+        assert_eq!(loaded.pinned_files, settings.pinned_files);
         assert_eq!(loaded.keys, settings.keys);
         assert_eq!(loaded.choices, settings.choices);
 

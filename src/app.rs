@@ -649,6 +649,8 @@ pub enum Action {
     Terminal,
     /// The sheet Windows has for the files.
     Properties,
+    /// Keeps what is under the cursor in the rail, or takes it out.
+    Pin,
     SelectAll,
     /// Selects what is not selected, and lets go of what is.
     Invert,
@@ -679,6 +681,7 @@ impl Action {
             Action::CopyPath => "Copy path",
             Action::Terminal => "Open a terminal here",
             Action::Properties => "Properties",
+            Action::Pin => "Pin to the rail",
             Action::SelectAll => "Select all",
             Action::Invert => "Invert selection",
         }
@@ -708,6 +711,7 @@ impl Action {
             Action::CopyPath => "Y",
             Action::Terminal => "Ctrl+Shift+T",
             Action::Properties => "Alt+Enter",
+            Action::Pin => "B",
             Action::SelectAll => "Ctrl+A",
             Action::Invert => "Ctrl+I",
         }
@@ -724,13 +728,14 @@ pub struct Menu {
     pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 30] = [
+const MENU: [Option<Action>; 31] = [
     Some(Action::Open),
     Some(Action::OpenWith),
     Some(Action::Reveal),
     Some(Action::Terminal),
     Some(Action::Checksums),
     Some(Action::Tags),
+    Some(Action::Pin),
     None,
     Some(Action::Copy),
     Some(Action::Cut),
@@ -2818,6 +2823,9 @@ impl Estiba {
             tab.sweep_changed(&change.gone, &change.renamed);
         });
         self.tags.changed(&change.gone, &change.renamed);
+        if self.places.follow(moved) {
+            self.keep_bookmarks(cx);
+        }
         self.git.touched_everywhere();
         self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
@@ -3702,6 +3710,7 @@ impl Estiba {
                 let paths = self.targets().into_iter().map(|entry| entry.path).collect();
                 outside::properties(paths);
             }
+            Action::Pin => self.toggle_pin(cx),
             Action::Copy => self.copy_to_clipboard(false),
             Action::Cut => self.copy_to_clipboard(true),
             Action::Paste => self.paste(cx),
@@ -4955,6 +4964,7 @@ impl Estiba {
             }
             "m" => self.run_action(Action::Mark, cx),
             "y" => self.run_action(Action::CopyPath, cx),
+            "b" => self.run_action(Action::Pin, cx),
             "t" if shift => self.toggle_tag_list(),
             "t" => self.run_action(Action::Tags, cx),
             "r" => self.run_action(Action::Restore, cx),

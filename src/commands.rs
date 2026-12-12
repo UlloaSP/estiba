@@ -450,6 +450,12 @@ pub const COMMANDS: &[Command] = &[
         &["y"],
         Scope::Browse,
     ),
+    command(
+        "browse.pin",
+        "Pin to the rail, or take out of it",
+        &["b"],
+        Scope::Browse,
+    ),
     command("browse.tag", "Tag what is selected", &["t"], Scope::Browse),
     command(
         "browse.tags",

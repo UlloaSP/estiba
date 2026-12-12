@@ -47,6 +47,7 @@ impl Estiba {
                         let room = ((PICKER_W - 98. - name_width) / 6.4) as usize;
                         let group = gpui::SharedString::from(format!("place-{index}"));
                         let go = place.path.clone();
+                        let is_file = place.kind == PlaceKind::File;
                         list_item(
                             div()
                                 .id(("place", index))
@@ -61,7 +62,11 @@ impl Estiba {
                                 .when(on_cursor, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
                                 .when(!on_cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.go_to_place(go.clone(), cx);
+                                    if is_file {
+                                        this.show_pinned_file(go.clone(), cx);
+                                    } else {
+                                        this.go_to_place(go.clone(), cx);
+                                    }
                                     cx.notify();
                                 }))
                                 .child(icon(

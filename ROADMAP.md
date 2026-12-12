@@ -21,6 +21,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] A queue for copies and moves: several at once, pause, a choice on a name clash
 - [x] Bulk rename
 - [x] User bookmarks and recent folders
+- [x] Pin a file, or the folder under the cursor, to the rail
 - [x] Jump to any folder by typing part of its name
 - [x] Command palette: every action by name
 - [x] Search inside a folder and its subfolders, by name and by content
