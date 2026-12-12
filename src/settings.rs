@@ -154,6 +154,10 @@ fn visited_file() -> Option<PathBuf> {
     Some(folder("APPDATA")?.join("visited.json"))
 }
 
+pub fn tags_file() -> Option<PathBuf> {
+    Some(folder("APPDATA")?.join("tags.json"))
+}
+
 pub fn downloads_folder() -> Option<PathBuf> {
     Some(folder("LOCALAPPDATA")?.join("updates"))
 }

@@ -20,6 +20,7 @@ use crate::{
     app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     git, places,
+    preview::PackedState,
     search::What,
     special, sweep, syntax,
     theme::*,
@@ -48,6 +49,8 @@ enum Beside {
 
 /// How wide a name may be when something is said beside it.
 const BESIDE_NAME_W: f32 = 240.;
+/// The most of a row its tags take.
+const TAGS_W: f32 = 150.;
 
 struct RowData<'a> {
     entry: &'a Entry,
@@ -69,6 +72,8 @@ struct RowData<'a> {
     beside: Option<Beside>,
     /// What git says of it, in a repository.
     git: Option<git::State>,
+    /// Its tags, in one line.
+    tags: Option<String>,
 }
 
 impl<'a> RowData<'a> {
@@ -86,6 +91,7 @@ impl<'a> RowData<'a> {
             rename: None,
             beside: None,
             git: None,
+            tags: None,
         }
     }
 }
@@ -112,6 +118,7 @@ fn entry_row(data: RowData) -> gpui::Div {
         rename,
         beside,
         git,
+        tags,
     } = data;
     let on_bone = state == RowState::Cursor;
     let beside = beside.filter(|_| rename.is_none());
@@ -216,6 +223,24 @@ fn entry_row(data: RowData) -> gpui::Div {
                 }
             })
         })
+        .when_some(tags.filter(|_| rename.is_none()), |row, tags| {
+            let quiet = if on_bone { ON_BONE_2 } else { TEXT_3 };
+            row.child(
+                div()
+                    .max_w(px(TAGS_W))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(icon("icons/tag.svg", 12., quiet))
+                    .child(
+                        clipped(tags)
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(c(quiet)),
+                    ),
+            )
+        })
         .when_some(git.filter(|_| rename.is_none()), |row, git| {
             row.child(
                 div()
@@ -289,6 +314,7 @@ struct TileData<'a> {
     cut: bool,
     rename: Option<&'a Input>,
     git: Option<git::State>,
+    tagged: bool,
 }
 
 /// An entry of the thumbnail layout: its picture, or its icon when Windows
@@ -303,6 +329,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         cut,
         rename,
         git,
+        tagged,
     } = data;
     let on_bone = state == RowState::Cursor;
     let name_color = match (on_bone, entry.hidden) {
@@ -403,6 +430,21 @@ fn entry_tile(data: TileData) -> gpui::Div {
                     .child(icon("icons/cloud.svg", 12., TEXT_2)),
             )
         })
+        .when(tagged, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(px(if marked { 26. } else { 4. }))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(c(HOLD))
+                    .child(icon("icons/tag.svg", 12., TEXT_2)),
+            )
+        })
         .when_some(git, |tile, git| {
             tile.child(
                 div()
@@ -431,7 +473,8 @@ pub(crate) fn message(text: impl Into<SharedString>) -> gpui::Div {
         .items_center()
         .justify_center()
         .text_color(c(TEXT_3))
-        .child(text.into())
+        // A long one takes the lines it needs.
+        .child(div().min_w_0().text_center().child(text.into()))
 }
 
 impl Estiba {
@@ -558,7 +601,7 @@ impl Estiba {
             .gap(px(2.))
             // The narrowest pane has no room for these two beside the
             // orders. Their keys work in it all the same.
-            .when(own_width >= 330. && !in_bin, |buttons| {
+            .when(own_width >= 330. && !in_bin && !tab.packed, |buttons| {
                 buttons
                     .child(
                         head_button("search-below", "icons/folder-search.svg")
@@ -577,30 +620,29 @@ impl Estiba {
                             })),
                     )
             })
+            .when(!in_bin && !tab.packed, |buttons| {
+                buttons.child(head_button("new-folder", "icons/folder-plus.svg").on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.new_folder(cx);
+                        cx.notify();
+                    }),
+                ))
+            })
             .when(!in_bin, |buttons| {
-                buttons
-                    .child(head_button("new-folder", "icons/folder-plus.svg").on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.new_folder(cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        head_button(
-                            "layout",
-                            match tab.layout {
-                                Layout::Columns => "icons/columns-3.svg",
-                                Layout::Details => "icons/list.svg",
-                                Layout::Grid => "icons/layout-grid.svg",
-                            },
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.set_layout(this.tab().layout.next(), cx);
-                                cx.notify();
-                            },
-                        )),
+                buttons.child(
+                    head_button(
+                        "layout",
+                        match tab.layout {
+                            Layout::Columns => "icons/columns-3.svg",
+                            Layout::Details => "icons/list.svg",
+                            Layout::Grid => "icons/layout-grid.svg",
+                        },
                     )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.set_layout(this.tab().layout.next(), cx);
+                        cx.notify();
+                    })),
+                )
             })
             .when(split && own_width >= 330. && !in_bin, |buttons| {
                 buttons.child(
@@ -1168,6 +1210,7 @@ impl Estiba {
                             RowData {
                                 beside,
                                 git: this.git.state_of(&entry.path),
+                                tags: this.tags.line(&entry.path),
                                 entry,
                                 size: tab.sizes[index],
                                 total: tab.folder_total,
@@ -1248,6 +1291,7 @@ impl Estiba {
                                     selected: tab.selected.contains(&entry.path),
                                     marked: this.is_marked(&entry.path),
                                     git: this.git.state_of(&entry.path),
+                                    tagged: !this.tags.store.of(&entry.path).is_empty(),
                                     cut: cut.is_some_and(|clip| clip.paths.contains(&entry.path)),
                                     rename: renaming.filter(|_| position == tab.cursor),
                                 }))
@@ -1286,6 +1330,7 @@ impl Estiba {
         let in_bin = self.in_bin();
         facts.extend(self.bin_facts(&entry.path));
         facts.extend(self.photo_facts(&entry.path));
+        facts.extend(self.document_facts(&entry.path));
         let media = self.media.as_ref().filter(|media| media.path == entry.path);
         if let Some(media) = media {
             let tags = &media.state.tags;
@@ -1358,6 +1403,7 @@ impl Estiba {
                 ),
             ));
         }
+        facts.extend(self.archive_facts(&entry.path));
         if let Some((scan, node)) = &scanned
             && entry.is_dir
         {
@@ -1375,6 +1421,9 @@ impl Estiba {
         }
         if let Some(state) = self.git.state_of(&entry.path) {
             facts.push(("Git", state.words().to_string()));
+        }
+        if let Some(tags) = self.tags.line(&entry.path) {
+            facts.push(("Tags", tags));
         }
         let fact_list = div()
             .flex()
@@ -1439,6 +1488,9 @@ impl Estiba {
                     )
                     .on_click(act(Action::DeleteForever)),
                 )
+        } else if tab.packed {
+            // Nothing in an archive is a file another program can be handed.
+            div()
         } else {
             div()
                 .flex()
@@ -1755,7 +1807,8 @@ impl Estiba {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(c(TEXT_3))
-                            .child(format!(
+                            .gap(px(8.))
+                            .child(div().min_w_0().truncate().child(format!(
                                 "{}{}, {} {}{}",
                                 language.map(|name| format!("{name}, ")).unwrap_or_default(),
                                 size.map(format_size).unwrap_or_default(),
@@ -1764,13 +1817,19 @@ impl Estiba {
                                 self.git
                                     .state_of(&entry.path)
                                     .map(|state| format!(", git: {}", state.words().to_lowercase()))
-                                    .unwrap_or_default()
-                            ))
-                            .child(if *truncated {
+                                    .into_iter()
+                                    .chain(
+                                        self.tags
+                                            .line(&entry.path)
+                                            .map(|tags| format!(", tags: {tags}"))
+                                    )
+                                    .collect::<String>()
+                            )))
+                            .child(div().flex_none().child(if *truncated {
                                 format!("First {count} lines")
                             } else {
                                 files::plural(count as u64, "line", "lines")
-                            }),
+                            })),
                     )
                     .child(
                         div()
@@ -1821,6 +1880,7 @@ impl Estiba {
                     .children(self.render_checksums(entry, cx))
                     .into_any_element()
             }
+            Preview::Document => self.render_document(frame, title, entry, fact_list, actions, cx),
             Preview::Folder { entries, error } => {
                 let folders = entries.iter().filter(|child| child.is_dir).count() as u64;
                 let file_count = entries.len() as u64 - folders;
@@ -1910,6 +1970,53 @@ impl Estiba {
                     })
                     .into_any_element()
             }
+            Preview::Archive => {
+                let packed = self.previews.packed.as_ref();
+                match packed
+                    .filter(|packed| packed.path == entry.path)
+                    .map(|packed| &packed.state)
+                {
+                    Some(PackedState::Listed(top)) if top.entries.is_empty() => frame
+                        .child(title)
+                        .child(fact_list)
+                        .child(message("This archive is empty."))
+                        .into_any_element(),
+                    Some(PackedState::Listed(top)) => {
+                        let top = top.clone();
+                        let total: u64 = top.entries.iter().map(|inside| inside.size).sum();
+                        frame
+                            .child(title)
+                            .child(fact_list)
+                            .child(
+                                div().flex_1().min_h_0().mx(px(-8.)).child(
+                                    uniform_list(
+                                        "archive-preview",
+                                        top.entries.len(),
+                                        move |range, _, _| {
+                                            range
+                                                .map(|index| {
+                                                    let inside = &top.entries[index];
+                                                    crate::ui::list_item(entry_row(RowData::plain(
+                                                        inside,
+                                                        Some(inside.size),
+                                                        total,
+                                                        RowState::Rest,
+                                                    )))
+                                                })
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .size_full(),
+                                ),
+                            )
+                            .into_any_element()
+                    }
+                    Some(PackedState::Failed(why)) => {
+                        nothing_to_show(frame, entry, title, why.to_string(), fact_list, actions)
+                    }
+                    _ => frame.child(title).child(fact_list).into_any_element(),
+                }
+            }
             Preview::Hex => match &self.previews.hex {
                 Some(hex) if hex.path == entry.path => match hex.failed {
                     Some(reason) => {
@@ -1923,10 +2030,12 @@ impl Estiba {
                 frame,
                 entry,
                 title,
-                if entry.cloud {
-                    "In the cloud, not on this disk. Opening it downloads it."
-                } else {
-                    "This file is empty."
+                match self.place_note() {
+                    Some(note) => note,
+                    None if entry.cloud => {
+                        "In the cloud, not on this disk. Opening it downloads it."
+                    }
+                    None => "This file is empty.",
                 }
                 .into(),
                 fact_list,
@@ -2234,7 +2343,7 @@ fn with_codec(codec: &str, rest: String) -> String {
     }
 }
 
-fn nothing_to_show(
+pub(crate) fn nothing_to_show(
     frame: gpui::Div,
     entry: &Entry,
     title: impl IntoElement,

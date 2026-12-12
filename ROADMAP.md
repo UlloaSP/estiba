@@ -27,7 +27,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Flat view: every file under a folder in one list
 - [x] Instant search by name across a whole drive (from the file table index)
 - [ ] Windows shell context menu and drag and drop
-- [ ] Archives opened as folders (zip, 7z, tar)
+- [x] Archives opened as folders (zip, 7z, tar)
 - [ ] Compress to zip and extract here
 - [x] Recycle Bin as a folder, with restore
 - [x] Network shares, WSL and long paths
@@ -36,7 +36,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Folder sizes measured in the background, without a scan
 - [x] Compare two folders and sync one to the other
 - [x] Git status next to files in a repository
-- [ ] Tags and colour labels
+- [x] Tags
+- [ ] Colour labels
 - [x] Editable key bindings
 
 ## Preview
@@ -52,7 +53,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Hex view for anything else
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [x] Photo details (camera, date, place) and media details (codec, bitrate, length)
-- [ ] Archive contents, fonts, Markdown rendered, Office documents
+- [x] Fonts, Markdown rendered, Office documents (their text)
+- [x] Archive contents
 - [x] Checksums (SHA-256, MD5) on request
 
 ## Disk usage

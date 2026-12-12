@@ -18,6 +18,7 @@ use crate::{
     preview::{Sum, SumState},
     settings::OnSpace,
     special,
+    tags::Showing,
     theme::*,
     ui::{ButtonKind, button, clipped, editing, hint, icon, icon_button, meter},
     update::{self, Track},
@@ -38,6 +39,7 @@ impl Render for Estiba {
         self.sync_sizes(cx);
         self.sync_far(cx);
         self.sync_git(cx);
+        self.sync_tags(cx);
         self.sync_session(cx);
         self.sync_visits(cx);
         self.sync_find(cx);
@@ -97,6 +99,9 @@ impl Render for Estiba {
             })
             .when(self.places.list.is_some(), |root| {
                 root.child(self.render_places(window, cx))
+            })
+            .when(self.tags.list.is_some(), |root| {
+                root.child(self.render_tags(window, cx))
             })
             .when(self.compare.is_some(), |root| {
                 root.child(self.render_compare(window, cx))
@@ -747,6 +752,7 @@ impl Estiba {
             })
             .children(bookmarks)
             .child(self.render_bin_door(narrow, cx))
+            .child(self.render_tags_door(narrow, cx))
             .children(own)
             .when(!recent.is_empty(), |rail| {
                 rail.child(heading("Recent")).children(recent)
@@ -810,6 +816,20 @@ impl Estiba {
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
             ],
+            _ if self.tags.list.is_some() => {
+                match self.tags.list.as_ref().map(|list| &list.showing) {
+                    Some(Showing::Give(_)) => {
+                        &[("Enter", "Put it on, or take it off"), ("Esc", "Close")]
+                    }
+                    Some(Showing::Of(_)) => &[
+                        ("Enter", "Show in its folder"),
+                        ("Delete", "Take the tag off"),
+                        ("Backspace", "Every tag"),
+                        ("Esc", "Close"),
+                    ],
+                    _ => &[("Enter", "The files that have it"), ("Esc", "Close")],
+                }
+            }
             _ if self.compare.is_some() => &[
                 ("Enter", "Copy"),
                 ("Tab", "Which way"),
@@ -851,6 +871,13 @@ impl Estiba {
                     },
                 ),
                 ("M", "Mark for deletion"),
+            ],
+            Mode::Browse if self.in_archive() => &[
+                ("Enter", "Open the folder"),
+                ("Backspace", "Back"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+                ("V", "Layout"),
             ],
             Mode::Browse if self.in_bin() => &[
                 ("R", "Restore"),
@@ -929,6 +956,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if self.previews.page_scrolls() => &[
+                (", .", "Back, forward in the document"),
+                ("#", "Checksums"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.tab().other.is_some() && !own_clip => &[
                 ("Tab", "Other pane"),
                 ("Ctrl+Shift+C", "Copy across"),
@@ -987,6 +1022,7 @@ impl Estiba {
                 ("/", "Filter"),
                 ("Ctrl+F", "Search"),
                 ("#", "Checksums"),
+                ("T", "Tag"),
                 ("Ctrl+G", "Go to"),
                 ("Ctrl+P", "Find"),
                 ("Ctrl+D", "Bookmark"),
@@ -1071,6 +1107,7 @@ impl Estiba {
         // user's keys leave them, and a command left without one has no hint.
         let listing = self.places.list.is_some()
             || self.find.is_some()
+            || self.tags.list.is_some()
             || self.compare.is_some()
             || self.palette.is_some();
         let hints: Vec<(String, &str)> = hints

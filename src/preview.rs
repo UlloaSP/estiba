@@ -1,12 +1,15 @@
 //! What the preview works out in the background for the file under the
 //! cursor, beyond the page of a PDF and the player: the bytes of a file
-//! that has no other preview, what a photo says about itself, and the
-//! checksums of a file when they are asked for.
+//! that has no other preview, what a photo says about itself, a picture
+//! only Windows decodes, the page of a document or the specimen of a font,
+//! what is at the top of an archive, and the checksums of a file when they
+//! are asked for.
 
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    io::Read as _,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -15,12 +18,19 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::{AppContext as _, ClipboardItem, Context, Pixels, RenderImage, ScrollDelta, px};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
+    ScrollDelta, SharedString, SvgRenderer, px,
+};
 use image::Frame;
 
 use crate::{
     app::{Estiba, Preview},
-    checksum, details, hex, wic,
+    archive, checksum, details,
+    files::{self, Entry, format_size},
+    font, hex,
+    markdown::{self, Block, Part, Rich},
+    office, special, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -30,6 +40,11 @@ const PIECES_KEPT: usize = 24;
 /// The longest side of a picture Windows decodes for the preview. The whole
 /// window asks for it again, larger.
 const PICTURE_SIDE: u32 = 1600;
+/// How much of a Markdown file is read. A longer one shows its start.
+const MARKDOWN_BYTES: u64 = 192 * 1024;
+/// A tar is read from its start to its end to say what is in it. Past this
+/// size, one is not read for its preview.
+const TAR_LISTED: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Previews {
@@ -40,6 +55,180 @@ pub struct Previews {
     /// Windows is decoding a picture. One at a time: the next waits, and by
     /// then the cursor may be somewhere else.
     decoding: bool,
+    pub document: Option<Document>,
+    /// A document is being read. One at a time, as with the pictures.
+    reading: bool,
+    pub packed: Option<Packed>,
+    /// An archive is being listed. One at a time, as with the pictures.
+    listing: bool,
+}
+
+/// The archive under the cursor, and what is at the top of it.
+pub struct Packed {
+    pub path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    pub state: PackedState,
+    asked: bool,
+}
+
+pub enum PackedState {
+    Reading,
+    Listed(Rc<Top>),
+    Failed(SharedString),
+}
+
+/// What an archive holds, as its preview says it.
+pub struct Top {
+    /// What is at the top of it, folders first, a folder with the size of
+    /// everything in it.
+    pub entries: Vec<Entry>,
+    /// The folders and the files in all of it, however deep.
+    pub folders: u64,
+    pub files: u64,
+    /// The size of its files once unpacked.
+    pub unpacked: u64,
+    /// Files that take a password to read.
+    pub locked: u64,
+}
+
+/// Lists an archive on disk and sums up what is in it.
+fn top_of(path: &Path) -> Result<Top, String> {
+    let items = special::list_archive(path)?;
+    let files = || items.iter().filter(|item| !item.is_dir);
+    Ok(Top {
+        entries: special::packed_entries(path, &items, ""),
+        folders: (items.len() - files().count()) as u64,
+        files: files().count() as u64,
+        unpacked: files().map(|item| item.size).sum(),
+        locked: files().filter(|item| item.locked).count() as u64,
+    })
+}
+
+/// The kinds of file shown as a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocKind {
+    Markdown,
+    Office,
+    Font,
+}
+
+impl DocKind {
+    pub fn of(name: &str) -> Option<DocKind> {
+        let (_, extension) = name.rsplit_once('.')?;
+        if matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown") {
+            Some(DocKind::Markdown)
+        } else if office::reads(name) {
+            Some(DocKind::Office)
+        } else if font::reads(name) {
+            Some(DocKind::Font)
+        } else {
+            None
+        }
+    }
+}
+
+/// The document under the cursor: a Markdown file, an Office document or a
+/// font, and what was made of it in the background.
+pub struct Document {
+    pub path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    pub kind: DocKind,
+    pub state: DocState,
+    /// What a font says about itself, for the list of facts.
+    facts: Vec<(&'static str, String)>,
+    asked: bool,
+    stop: Arc<AtomicBool>,
+    /// Where the page is scrolled to. Only the blocks on show are drawn.
+    pub scroll: ListState,
+    /// The width and height the specimen of a font had at the last draw, and
+    /// the ones it was drawn for.
+    pub room: Rc<Cell<(f32, f32)>>,
+    drawn_for: (f32, f32),
+}
+
+pub enum DocState {
+    Reading,
+    Page {
+        blocks: Rc<Vec<Block>>,
+        /// There is more in the file than the page shows.
+        cut: bool,
+    },
+    Specimen(Arc<RenderImage>),
+    Failed(&'static str),
+}
+
+enum Made {
+    Page(Vec<Block>, bool),
+    Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
+}
+
+/// Reads a document and makes what the preview draws of it.
+fn make(
+    path: &Path,
+    kind: DocKind,
+    room: (f32, f32),
+    stop: &AtomicBool,
+    drawings: &SvgRenderer,
+) -> Result<Made, &'static str> {
+    const WORDLESS: &str = "This file has no text to show.";
+    match kind {
+        DocKind::Markdown => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(MARKDOWN_BYTES).read_to_end(&mut bytes))
+                .map_err(|_| "This file could not be read.")?;
+            let text = String::from_utf8_lossy(&bytes);
+            let (blocks, cut) = markdown::blocks(text.trim_start_matches('\u{feff}'));
+            if blocks.is_empty() {
+                return Err(WORDLESS);
+            }
+            Ok(Made::Page(
+                blocks,
+                cut || bytes.len() as u64 == MARKDOWN_BYTES,
+            ))
+        }
+        DocKind::Office => {
+            let text = office::text(path, stop)?;
+            let blocks = text
+                .paragraphs
+                .into_iter()
+                .map(|paragraph| Block {
+                    depth: 0,
+                    marker: None,
+                    quoted: false,
+                    part: Part::Paragraph(Rich::plain(paragraph)),
+                })
+                .collect();
+            Ok(Made::Page(blocks, text.cut))
+        }
+        DocKind::Font => {
+            let font = font::read(path, room.0, room.1)?;
+            let picture = drawings
+                .render_single_frame(font.specimen.as_bytes(), 1.)
+                .map_err(|_| font::UNDRAWABLE)?;
+            Ok(Made::Specimen(picture, font.facts))
+        }
+    }
+}
+
+impl Previews {
+    /// Whether the preview is a page of text, which the keys go through.
+    pub fn has_page(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| matches!(document.state, DocState::Page { .. }))
+    }
+
+    /// Whether that page is longer than its room.
+    pub fn page_scrolls(&self) -> bool {
+        self.has_page()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.scroll.max_offset_for_scrollbar().y > px(0.))
+    }
 }
 
 /// The picture under the cursor when it is of a kind only Windows decodes.
@@ -228,6 +417,8 @@ impl Estiba {
         }
         self.sync_photo(cx);
         self.sync_picture(cx);
+        self.sync_document(cx);
+        self.sync_packed(cx);
         let Some((path, size, modified)) = wanted else {
             self.previews.hex = None;
             return;
@@ -407,6 +598,225 @@ impl Estiba {
         .detach();
     }
 
+    /// Reads the document under the cursor in the background, lets go of the
+    /// one the cursor left, and draws the specimen of a font again when its
+    /// room changes.
+    fn sync_document(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Document, Some(entry)) => {
+                DocKind::of(&entry.name).map(|kind| (&entry.path, entry.size, entry.modified, kind))
+            }
+            _ => None,
+        };
+        let shown = self.previews.document.as_ref();
+        if shown.map(|shown| (&shown.path, shown.size, shown.modified))
+            != wanted.map(|(path, size, modified, _)| (path, size, modified))
+        {
+            let next = wanted.map(|(path, size, modified, kind)| Document {
+                path: path.clone(),
+                size,
+                modified,
+                kind,
+                state: DocState::Reading,
+                facts: Vec::new(),
+                asked: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                scroll: ListState::new(0, ListAlignment::Top, px(400.)),
+                room: Rc::new(Cell::new((0., 0.))),
+                drawn_for: (0., 0.),
+            });
+            if let Some(old) = std::mem::replace(&mut self.previews.document, next) {
+                old.stop.store(true, Ordering::Relaxed);
+                if let DocState::Specimen(picture) = old.state {
+                    self.old_pictures.push(picture);
+                }
+            }
+        }
+        let Some(document) = &mut self.previews.document else {
+            return;
+        };
+        let room = document.room.get();
+        if document.kind == DocKind::Font {
+            // The first draw measures the room. Until then there is no
+            // telling how wide the lines may be.
+            if room.0 < 1. || room.1 < 1. {
+                return;
+            }
+            if room != document.drawn_for && !self.previews.reading {
+                document.asked = false;
+            }
+        }
+        if document.asked || self.previews.reading {
+            return;
+        }
+        document.asked = true;
+        document.drawn_for = room;
+        self.previews.reading = true;
+        let (path, kind, stop) = (document.path.clone(), document.kind, document.stop.clone());
+        let drawings = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_spawn({
+                    let stop = stop.clone();
+                    async move { make(&path, kind, room, &stop, &drawings) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.reading = false;
+                cx.notify();
+                // The cursor may be on another file by now.
+                let Some(document) = &mut this.previews.document else {
+                    return;
+                };
+                if !Arc::ptr_eq(&document.stop, &stop) {
+                    return;
+                }
+                let state = match made {
+                    Ok(Made::Page(blocks, cut)) => {
+                        // Every block is measured once, so that a screen
+                        // forward is a screen and not a guess.
+                        document.scroll =
+                            ListState::new(blocks.len(), ListAlignment::Top, px(400.))
+                                .measure_all();
+                        DocState::Page {
+                            blocks: Rc::new(blocks),
+                            cut,
+                        }
+                    }
+                    Ok(Made::Specimen(picture, facts)) => {
+                        document.facts = facts;
+                        DocState::Specimen(picture)
+                    }
+                    Err(reason) => DocState::Failed(reason),
+                };
+                if let DocState::Specimen(old) = std::mem::replace(&mut document.state, state) {
+                    this.old_pictures.push(old);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lists the archive under the cursor in the background, and lets go of
+    /// the one the cursor left.
+    fn sync_packed(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let wanted = match (&tab.preview, tab.current()) {
+            (Preview::Archive, Some(entry)) => Some((&entry.path, entry.size, entry.modified)),
+            _ => None,
+        };
+        let shown = self.previews.packed.as_ref();
+        if shown.map(|shown| (&shown.path, shown.size, shown.modified)) != wanted {
+            self.previews.packed = wanted.map(|(path, size, modified)| Packed {
+                path: path.clone(),
+                size,
+                modified,
+                state: PackedState::Reading,
+                asked: false,
+            });
+        }
+        let Some(packed) = &mut self.previews.packed else {
+            return;
+        };
+        if packed.asked || self.previews.listing {
+            return;
+        }
+        packed.asked = true;
+        let read_through = matches!(
+            archive::kind_of(&packed.path.to_string_lossy()),
+            Some(archive::Kind::Tar | archive::Kind::TarGz)
+        );
+        if read_through && packed.size > TAR_LISTED {
+            packed.state = PackedState::Failed(
+                "A tar this large is not read for its preview. Open it to see what is in it."
+                    .into(),
+            );
+            return;
+        }
+        self.previews.listing = true;
+        let (path, size, modified) = (packed.path.clone(), packed.size, packed.modified);
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let listed = cx.background_spawn(async move { top_of(&target) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.listing = false;
+                cx.notify();
+                // The cursor may be on another file by now.
+                let Some(packed) = &mut this.previews.packed else {
+                    return;
+                };
+                if (&packed.path, packed.size, packed.modified) != (&path, size, modified) {
+                    return;
+                }
+                packed.state = match listed {
+                    Ok(top) => PackedState::Listed(Rc::new(top)),
+                    Err(reason) => PackedState::Failed(reason.into()),
+                };
+            });
+        })
+        .detach();
+    }
+
+    /// What the archive under the cursor holds, when it has been listed.
+    pub fn archive_facts(&self, path: &Path) -> Vec<(&'static str, String)> {
+        let Some(Packed {
+            state: PackedState::Listed(top),
+            ..
+        }) = self
+            .previews
+            .packed
+            .as_ref()
+            .filter(|packed| packed.path == path)
+        else {
+            return Vec::new();
+        };
+        let mut facts = vec![
+            (
+                "Contains",
+                format!(
+                    "{}, {}",
+                    files::plural(top.folders, "folder", "folders"),
+                    files::plural(top.files, "file", "files")
+                ),
+            ),
+            ("Unpacked", format_size(top.unpacked)),
+        ];
+        if top.locked > 0 {
+            facts.push((
+                "Password",
+                if top.locked == top.files {
+                    "Every file needs it".to_string()
+                } else {
+                    format!("{} need it", files::plural(top.locked, "file", "files"))
+                },
+            ));
+        }
+        facts
+    }
+
+    /// What the font under the cursor says about itself, when it has been
+    /// read.
+    pub fn document_facts(&self, path: &Path) -> Vec<(&'static str, String)> {
+        match &self.previews.document {
+            Some(document) if document.path == path => document.facts.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Goes one screen of the document forward, or back.
+    pub fn document_page(&mut self, by: f32) {
+        if let Some(document) = &self.previews.document {
+            let scroll = &document.scroll;
+            let screen = (scroll.viewport_bounds().size.height - px(40.)).max(px(40.));
+            // No further than the last screen: the end of the page stays at
+            // the bottom of its room.
+            let left =
+                scroll.max_offset_for_scrollbar().y + scroll.scroll_px_offset_for_scrollbar().y;
+            scroll.scroll_by((screen * by).min(left.max(px(0.))));
+        }
+    }
+
     /// Why Windows could not decode the picture under the cursor, when it
     /// could not.
     pub fn picture_failed(&self, path: &std::path::Path) -> Option<&'static str> {
@@ -446,6 +856,11 @@ impl Estiba {
     /// What the key and the button do: reads the file under the cursor and
     /// works out its checksums, or, when they are there, copies one.
     pub fn checksums(&mut self, cx: &mut Context<Self>) {
+        if self.in_archive() {
+            self.notice =
+                Some("Extract the archive to work out the checksums of this file.".into());
+            return;
+        }
         let Some(entry) = self.tab().current().filter(|entry| !entry.is_dir) else {
             return;
         };
@@ -567,5 +982,26 @@ impl Estiba {
             hex.turned -= lines;
             hex.scroll(lines as i64);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::tests::{FILES, scratch, write_zip};
+
+    #[test]
+    fn an_archive_is_summed_up_for_its_preview() {
+        let dir = scratch("top");
+        let zip = dir.join("stowed.zip");
+        write_zip(&zip);
+        let top = top_of(&zip).unwrap();
+        assert_eq!((top.folders, top.files, top.locked), (3, 3, 0));
+        let unpacked: usize = FILES.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert_eq!(top.unpacked, unpacked as u64);
+        let names: Vec<&str> = top.entries.iter().map(|entry| &*entry.name).collect();
+        assert_eq!(names, ["deep", "src", "readme.txt"]);
+        assert_eq!(top.entries[0].size, 300);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

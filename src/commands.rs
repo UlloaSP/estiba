@@ -33,6 +33,7 @@ pub enum Scope {
     Pdf,
     /// The folder list, with the bytes of a file in the preview.
     Bytes,
+    Page,
     /// A picture that fills the window.
     Viewer,
     /// That picture, when the settings make Space look at a file.
@@ -62,7 +63,7 @@ impl Scope {
             Scope::Anywhere => return None,
             Scope::BrowseMode | Scope::DiskMode | Scope::Deletion => Scope::Anywhere,
             Scope::Browse | Scope::Viewer => Scope::BrowseMode,
-            Scope::Sweep | Scope::Media | Scope::Pdf | Scope::Bytes => Scope::Browse,
+            Scope::Sweep | Scope::Media | Scope::Pdf | Scope::Bytes | Scope::Page => Scope::Browse,
             Scope::Looking => Scope::Viewer,
             Scope::Choosing | Scope::Disk => Scope::DiskMode,
             Scope::DiskResults => Scope::Disk,
@@ -290,6 +291,18 @@ pub const COMMANDS: &[Command] = &[
         &["."],
         Scope::Bytes,
     ),
+    command(
+        "page.back",
+        "Back one screen of the document",
+        &[","],
+        Scope::Page,
+    ),
+    command(
+        "page.forward",
+        "Forward one screen of the document",
+        &["."],
+        Scope::Page,
+    ),
     command("browse.filter", "Filter this folder", &["/"], Scope::Browse),
     command(
         "browse.checksums",
@@ -411,6 +424,13 @@ pub const COMMANDS: &[Command] = &[
         "browse.select-to-last",
         "Select down to the last",
         &["shift+end"],
+        Scope::Browse,
+    ),
+    command("browse.tag", "Tag what is selected", &["t"], Scope::Browse),
+    command(
+        "browse.tags",
+        "Every tag and the files that have it",
+        &["shift+t"],
         Scope::Browse,
     ),
     command(
@@ -1003,6 +1023,7 @@ impl Estiba {
             Scope::Media => list && self.media.is_some(),
             Scope::Pdf => list && self.media.is_none() && self.pdf.is_some(),
             Scope::Bytes => list && self.previews.hex.is_some(),
+            Scope::Page => list && self.previews.has_page(),
             Scope::Viewer => browse && self.viewer.is_some(),
             Scope::Looking => {
                 browse && self.viewer.is_some() && self.choices.space == OnSpace::Look
