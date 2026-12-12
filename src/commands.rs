@@ -426,6 +426,13 @@ pub const COMMANDS: &[Command] = &[
         &["shift+end"],
         Scope::Browse,
     ),
+    command("browse.tag", "Tag what is selected", &["t"], Scope::Browse),
+    command(
+        "browse.tags",
+        "Every tag and the files that have it",
+        &["shift+t"],
+        Scope::Browse,
+    ),
     command(
         "browse.mark",
         "Mark or unmark for deletion",

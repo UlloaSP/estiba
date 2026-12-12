@@ -251,7 +251,7 @@ impl Archives {
 }
 
 /// The entries of one folder of an archive, folders first.
-fn packed_entries(root: &Path, items: &[archive::Item], inner: &str) -> Vec<Entry> {
+pub(crate) fn packed_entries(root: &Path, items: &[archive::Item], inner: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = archive::children(items, inner)
         .map(|item| Entry {
             category: if item.is_dir {
@@ -845,7 +845,7 @@ impl Estiba {
 
 /// What an archive lists. One that is kept in the cloud is not read: that
 /// would download it.
-fn list_archive(archive: &Path) -> Result<Vec<archive::Item>, String> {
+pub(crate) fn list_archive(archive: &Path) -> Result<Vec<archive::Item>, String> {
     let in_cloud =
         fs::metadata(archive).is_ok_and(|meta| meta.file_attributes() & NOT_ON_THIS_DISK != 0);
     if in_cloud {

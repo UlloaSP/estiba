@@ -36,7 +36,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Folder sizes measured in the background, without a scan
 - [x] Compare two folders and sync one to the other
 - [x] Git status next to files in a repository
-- [ ] Tags and colour labels
+- [x] Tags
+- [ ] Colour labels
 - [x] Editable key bindings
 
 ## Preview
@@ -53,7 +54,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [x] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [x] Fonts, Markdown rendered, Office documents (their text)
-- [ ] Archive contents
+- [x] Archive contents
 - [x] Checksums (SHA-256, MD5) on request
 
 ## Disk usage
