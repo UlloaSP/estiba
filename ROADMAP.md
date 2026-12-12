@@ -34,7 +34,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
 - [ ] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
-- [ ] Compare two folders and sync one to the other
+- [x] Compare two folders and sync one to the other
 - [x] Git status next to files in a repository
 - [ ] Tags and colour labels
 - [x] Editable key bindings

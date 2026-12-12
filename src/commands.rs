@@ -133,6 +133,12 @@ pub const COMMANDS: &[Command] = &[
         Scope::Anywhere,
     ),
     command(
+        "compare-panes",
+        "Compare the folders of the two panes",
+        &["ctrl+shift+d"],
+        Scope::BrowseMode,
+    ),
+    command(
         "bookmark",
         "Bookmark the open folder, or take it out",
         &["ctrl+d"],
