@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::lang::t;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Hibernation,
@@ -32,10 +34,10 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Action::Copy(_) => "Copy the command",
-            Action::Run("SystemPropertiesPerformance.exe") => "Open Performance Options",
-            Action::Run(_) => "Open System Protection",
-            Action::Open(_) => "Open Storage settings",
+            Action::Copy(_) => t("Copy the command"),
+            Action::Run("SystemPropertiesPerformance.exe") => t("Open Performance Options"),
+            Action::Run(_) => t("Open System Protection"),
+            Action::Open(_) => t("Open Storage settings"),
         }
     }
 }
@@ -43,31 +45,31 @@ impl Action {
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Hibernation => "Hibernation file",
-            Kind::PageFile => "Page file",
-            Kind::UpdateDownloads => "Windows Update downloads",
-            Kind::PreviousWindows => "Previous Windows installation",
-            Kind::UpgradeFiles => "Windows upgrade files",
-            Kind::RestorePoints => "Restore points",
+            Kind::Hibernation => t("Hibernation file"),
+            Kind::PageFile => t("Page file"),
+            Kind::UpdateDownloads => t("Windows Update downloads"),
+            Kind::PreviousWindows => t("Previous Windows installation"),
+            Kind::UpgradeFiles => t("Windows upgrade files"),
+            Kind::RestorePoints => t("Restore points"),
         }
     }
 
     /// What it is for.
     pub fn about(self) -> &'static str {
         match self {
-            Kind::Hibernation => {
-                "Windows writes the memory here to hibernate, and to start fast after a shutdown."
-            }
-            Kind::PageFile => "Memory on disk, for when the real memory fills up.",
+            Kind::Hibernation => t(
+                "Windows writes the memory here to hibernate, and to start fast after a shutdown.",
+            ),
+            Kind::PageFile => t("Memory on disk, for when the real memory fills up."),
             Kind::UpdateDownloads => {
-                "Updates that Windows downloaded. It keeps them after they are installed."
+                t("Updates that Windows downloaded. It keeps them after they are installed.")
             }
             Kind::PreviousWindows => {
-                "The Windows from before the last upgrade, kept in case you go back to it."
+                t("The Windows from before the last upgrade, kept in case you go back to it.")
             }
-            Kind::UpgradeFiles => "What an upgrade of Windows downloaded and worked with.",
+            Kind::UpgradeFiles => t("What an upgrade of Windows downloaded and worked with."),
             Kind::RestorePoints => {
-                "Copies of system files from before updates and installs, to return to."
+                t("Copies of system files from before updates and installs, to return to.")
             }
         }
     }
@@ -75,22 +77,22 @@ impl Kind {
     /// How the space is given back.
     pub fn how(self) -> &'static str {
         match self {
-            Kind::Hibernation => {
-                "Turning hibernation off removes the file: run powercfg /hibernate off in a terminal opened as administrator. Fast startup goes with it."
-            }
-            Kind::PageFile => {
-                "Its size is set in Performance Options: Advanced, then Virtual memory. A smaller one takes effect after a restart."
-            }
+            Kind::Hibernation => t(
+                "Turning hibernation off removes the file: run powercfg /hibernate off in a terminal opened as administrator. Fast startup goes with it.",
+            ),
+            Kind::PageFile => t(
+                "Its size is set in Performance Options: Advanced, then Virtual memory. A smaller one takes effect after a restart.",
+            ),
             Kind::UpdateDownloads => {
-                "Storage settings clear them: Cleanup recommendations, or Temporary files."
+                t("Storage settings clear them: Cleanup recommendations, or Temporary files.")
             }
-            Kind::PreviousWindows => {
-                "Storage settings remove it, under Cleanup recommendations. Windows also removes it by itself some days after the upgrade."
-            }
-            Kind::UpgradeFiles => "Storage settings remove them, under Cleanup recommendations.",
-            Kind::RestorePoints => {
-                "System Protection sets how much they may take, and deletes them: choose the drive, then Configure."
-            }
+            Kind::PreviousWindows => t(
+                "Storage settings remove it, under Cleanup recommendations. Windows also removes it by itself some days after the upgrade.",
+            ),
+            Kind::UpgradeFiles => t("Storage settings remove them, under Cleanup recommendations."),
+            Kind::RestorePoints => t(
+                "System Protection sets how much they may take, and deletes them: choose the drive, then Configure.",
+            ),
         }
     }
 

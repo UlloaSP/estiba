@@ -22,7 +22,7 @@ use chrono::{Datelike, Timelike};
 
 use crate::{
     archive,
-    files::plural,
+    lang::{t, tf, tn},
     listing::NOT_ON_THIS_DISK,
     ops::{self, Clash, Kind, Outcome, Progress},
 };
@@ -101,47 +101,52 @@ pub fn run(kind: Kind, each: &[(PathBuf, PathBuf)], clash: Clash, progress: &Pro
 pub fn notice(kind: Kind, outcome: &Outcome) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let count = outcome.done.len() as u64;
-    let items = |count: u64| plural(count, "item", "items");
     match kind {
         Kind::Compress => parts.push(match outcome.done.first() {
-            Some((_, zip)) => format!("Made {}.", name_of(zip)),
-            None if outcome.cancelled => "Cancelled. No zip was made.".to_string(),
+            Some((_, zip)) => tf!("Made {}.", name_of(zip)),
+            None if outcome.cancelled => t("Cancelled. No zip was made.").to_string(),
             None if outcome.skipped > 0 => {
-                "No zip was made, because its name was taken.".to_string()
+                t("No zip was made, because its name was taken.").to_string()
             }
             None if outcome.failures.is_empty() => {
-                "No zip was made: there was nothing to put in it.".to_string()
+                t("No zip was made: there was nothing to put in it.").to_string()
             }
-            None => "No zip was made.".to_string(),
+            None => t("No zip was made.").to_string(),
         }),
         Kind::Extract => {
             match outcome.done.as_slice() {
                 [] if outcome.cancelled => {
-                    parts.push("Cancelled. Nothing was extracted.".to_string());
+                    parts.push(format!("{} {}", t("Cancelled."), kind.nothing()));
                 }
                 [] if outcome.failures.is_empty() && outcome.skipped == 0 => {
-                    parts.push("Nothing was extracted.".to_string());
+                    parts.push(kind.nothing().to_string());
                 }
                 [] => {}
-                [(_, one), rest @ ..] => {
-                    // Seen from inside an archive, it lands out of sight.
-                    let what = match rest {
-                        [] => name_of(one),
-                        _ => items(count),
-                    };
-                    parts.push(match one.parent() {
-                        Some(folder) => format!("Extracted {what} into {}.", name_of(folder)),
-                        None => format!("Extracted {what}."),
-                    });
-                }
+                // Seen from inside an archive, it lands out of sight.
+                [(_, one)] => parts.push(match one.parent() {
+                    Some(folder) => {
+                        tf!("Extracted {} into {}.", name_of(one), name_of(folder))
+                    }
+                    None => tf!("Extracted {}.", name_of(one)),
+                }),
+                [(_, one), ..] => parts.push(match one.parent() {
+                    Some(folder) => tn!(
+                        count,
+                        "Extracted {} item into {}.",
+                        "Extracted {} items into {}.",
+                        name_of(folder)
+                    ),
+                    None => kind.did(count),
+                }),
             }
             if outcome.cancelled && count > 0 {
-                parts.push("Cancelled before the rest.".to_string());
+                parts.push(t("Cancelled before the rest.").to_string());
             }
             if outcome.skipped > 0 {
-                parts.push(format!(
-                    "{} stayed in the archive because the name was taken.",
-                    items(outcome.skipped as u64)
+                parts.push(tn!(
+                    outcome.skipped,
+                    "{} item stayed in the archive because the name was taken.",
+                    "{} items stayed in the archive because the name was taken."
                 ));
             }
         }
@@ -149,46 +154,43 @@ pub fn notice(kind: Kind, outcome: &Outcome) -> Option<String> {
     }
     if outcome.renamed > 0 {
         parts.push(match kind {
-            Kind::Compress => "It got a number because the name was taken.".to_string(),
-            _ => format!(
-                "{} got a number because the name was taken.",
-                items(outcome.renamed as u64)
+            Kind::Compress => t("It got a number because the name was taken.").to_string(),
+            _ => tn!(
+                outcome.renamed,
+                "{} item got a number because the name was taken.",
+                "{} items got a number because the name was taken."
             ),
         });
     }
     if !outcome.replaced.is_empty() {
-        parts.push(format!(
-            "{} went to the Recycle Bin to make room.",
-            items(outcome.replaced.len() as u64)
+        parts.push(tn!(
+            outcome.replaced.len(),
+            "{} item went to the Recycle Bin to make room.",
+            "{} items went to the Recycle Bin to make room."
         ));
     }
     if outcome.links_skipped > 0 {
-        parts.push(format!(
-            "{} left out.",
-            plural(
-                outcome.links_skipped,
-                "folder link was",
-                "folder links were"
-            )
+        parts.push(tn!(
+            outcome.links_skipped,
+            "{} folder link was left out.",
+            "{} folder links were left out."
         ));
     }
     if outcome.cloud_skipped > 0 {
-        parts.push(format!(
-            "{} left out: Estiba does not download them.",
-            plural(
-                outcome.cloud_skipped,
-                "file in the cloud was",
-                "files in the cloud were"
-            )
+        parts.push(tn!(
+            outcome.cloud_skipped,
+            "{} file in the cloud was left out: Estiba does not download them.",
+            "{} files in the cloud were left out: Estiba does not download them."
         ));
     }
     match outcome.failures.as_slice() {
         [] => {}
         [(path, reason)] => parts.push(format!("{}: {reason}", name_of(path))),
-        [(path, reason), ..] => parts.push(format!(
-            "{} problems. The first, {}: {reason}",
+        [(path, reason), ..] => parts.push(tf!(
+            "{} problems. The first, {}: {}",
             outcome.failures.len(),
-            name_of(path)
+            name_of(path),
+            reason
         )),
     }
     Some(parts.join(" "))
@@ -198,10 +200,11 @@ pub fn notice(kind: Kind, outcome: &Outcome) -> Option<String> {
 /// the Recycle Bin.
 pub fn undone(kind: Kind, gone: u64) -> Option<String> {
     match kind {
-        Kind::Compress => Some("Moved the zip that was made to the Recycle Bin.".to_string()),
-        Kind::Extract => Some(format!(
-            "Moved what was extracted to the Recycle Bin: {}.",
-            plural(gone, "item", "items")
+        Kind::Compress => Some(t("Moved the zip that was made to the Recycle Bin.").to_string()),
+        Kind::Extract => Some(tn!(
+            gone,
+            "Moved what was extracted to the Recycle Bin: {} item.",
+            "Moved what was extracted to the Recycle Bin: {} items."
         )),
         _ => None,
     }
@@ -231,7 +234,7 @@ pub fn zip_name(sources: &[PathBuf], folder: &Path) -> String {
         _ => folder
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Archive".to_string()),
+            .unwrap_or_else(|| t("Archive").to_string()),
     };
     format!("{base}.zip")
 }
@@ -385,9 +388,9 @@ fn compress_with(
     let mut names = HashSet::new();
     for source in sources {
         let problem = match source.file_name() {
-            None => Some("A drive cannot be compressed."),
+            None => Some(t("A drive cannot be compressed.")),
             Some(name) if !names.insert(name.to_string_lossy().to_lowercase()) => {
-                Some("Two items of one name cannot go into the same zip.")
+                Some(t("Two items of one name cannot go into the same zip."))
             }
             Some(_) => None,
         };
@@ -418,7 +421,10 @@ fn compress_with(
         if let Err(reason) = recycle(&there) {
             outcome.failures.push((
                 there,
-                format!("It has the name of the zip and could not go to the Recycle Bin: {reason}"),
+                tf!(
+                    "It has the name of the zip and could not go to the Recycle Bin: {}",
+                    reason
+                ),
             ));
             return outcome;
         }
@@ -480,7 +486,7 @@ fn stem_of(name: &str) -> String {
         .map_or(name, |suffix| &name[..name.len() - suffix.len()])
         .trim_end_matches(['.', ' ']);
     if stem.is_empty() {
-        "Archive".to_string()
+        t("Archive").to_string()
     } else {
         stem.to_string()
     }
@@ -512,10 +518,10 @@ fn archives_of(sources: &[PathBuf]) -> Vec<(PathBuf, Vec<(PathBuf, String)>)> {
 fn unpacking(archive: &Path, wanted: Vec<(PathBuf, String)>) -> Result<Unpacking, String> {
     let meta = fs::metadata(archive).map_err(|error| ops::describe(&error))?;
     if meta.file_attributes() & NOT_ON_THIS_DISK != 0 {
-        return Err(
-            "It is in the cloud, not on this disk. Open it or copy it, and it comes down."
-                .to_string(),
-        );
+        return Err(t(
+            "It is in the cloud, not on this disk. Open it or copy it, and it comes down.",
+        )
+        .to_string());
     }
     let items = archive::list(archive)?;
     let mut unpacking = Unpacking {
@@ -585,9 +591,10 @@ fn extract_with(
         match unpacking(&archive, wanted) {
             Ok(unpacking) => {
                 for source in &unpacking.missing {
-                    outcome
-                        .failures
-                        .push((source.clone(), "The archive no longer has it.".to_string()));
+                    outcome.failures.push((
+                        source.clone(),
+                        t("The archive no longer has it.").to_string(),
+                    ));
                 }
                 work.push(unpacking);
             }
@@ -700,7 +707,10 @@ fn unpack(
             if let Err(reason) = recycle(&there) {
                 skip(
                     outcome,
-                    format!("What has its name could not go to the Recycle Bin: {reason}"),
+                    tf!(
+                        "What has its name could not go to the Recycle Bin: {}",
+                        reason
+                    ),
                 );
                 continue;
             }
@@ -806,17 +816,19 @@ fn unpack(
         if landing.begun {
             outcome.done.push((landing.source, landing.target));
         } else {
-            outcome
-                .failures
-                .push((landing.source, "The archive no longer has it.".to_string()));
+            outcome.failures.push((
+                landing.source,
+                t("The archive no longer has it.").to_string(),
+            ));
         }
     }
     if left > 0 {
         outcome.failures.push((
             unpacking.archive,
-            format!(
-                "{} left in it: the name is one Windows cannot use, or is there twice.",
-                plural(left, "file was", "files were")
+            tn!(
+                left,
+                "{} file was left in it: the name is one Windows cannot use, or is there twice.",
+                "{} files were left in it: the name is one Windows cannot use, or is there twice."
             ),
         ));
     }

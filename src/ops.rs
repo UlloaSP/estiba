@@ -30,7 +30,10 @@ use windows::{
     core::PCWSTR,
 };
 
-use crate::listing;
+use crate::{
+    lang::{t, tf, tn},
+    listing,
+};
 
 const ERROR_NOT_SAME_DEVICE: i32 = 17;
 const DRIVE_REMOTE: u32 = 4;
@@ -99,13 +102,23 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// What it has done, once it has.
-    pub fn done(self) -> &'static str {
+    /// That it did `count` items, as a sentence.
+    pub fn did(self, count: u64) -> String {
         match self {
-            Kind::Copy => "Copied",
-            Kind::Move => "Moved",
-            Kind::Compress => "Compressed",
-            Kind::Extract => "Extracted",
+            Kind::Copy => tn!(count, "Copied {} item.", "Copied {} items."),
+            Kind::Move => tn!(count, "Moved {} item.", "Moved {} items."),
+            Kind::Compress => tn!(count, "Compressed {} item.", "Compressed {} items."),
+            Kind::Extract => tn!(count, "Extracted {} item.", "Extracted {} items."),
+        }
+    }
+
+    /// That it did nothing, as a sentence.
+    pub fn nothing(self) -> &'static str {
+        match self {
+            Kind::Copy => t("Nothing was copied."),
+            Kind::Move => t("Nothing was moved."),
+            Kind::Compress => t("Nothing was compressed."),
+            Kind::Extract => t("Nothing was extracted."),
         }
     }
 
@@ -179,19 +192,19 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
     if name.trim().is_empty() {
-        return Some("A name cannot be empty.");
+        return Some(t("A name cannot be empty."));
     }
     if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
         || name.chars().any(|c| c < ' ')
     {
-        return Some("A name cannot contain \\ / : * ? \" < > |");
+        return Some(t("A name cannot contain \\ / : * ? \" < > |"));
     }
     if name.ends_with(['.', ' ']) {
-        return Some("A name cannot end with a dot or a space.");
+        return Some(t("A name cannot end with a dot or a space."));
     }
     let stem = name.split('.').next().unwrap_or(name);
     if RESERVED.iter().any(|word| word.eq_ignore_ascii_case(stem)) {
-        return Some("Windows keeps that name for itself.");
+        return Some(t("Windows keeps that name for itself."));
     }
     None
 }
@@ -217,7 +230,7 @@ pub fn free_name(folder: &Path, name: &str, is_dir: bool) -> PathBuf {
 }
 
 pub fn new_folder(parent: &Path) -> io::Result<PathBuf> {
-    let path = free_name(parent, "New folder", true);
+    let path = free_name(parent, t("New folder"), true);
     fs::create_dir(&path)?;
     Ok(path)
 }
@@ -323,9 +336,9 @@ pub fn rename_problems(
             if let Some(problem) = name_problem(new) {
                 Some(problem)
             } else if wanted[&lower] > 1 {
-                Some("Two would get this name.")
+                Some(t("Two would get this name."))
             } else if others.contains(&lower) {
-                Some("Something here has this name.")
+                Some(t("Something here has this name."))
             } else {
                 None
             }
@@ -506,10 +519,10 @@ fn copy_tree(from: &Path, to: &Path, progress: &Progress, outcome: &mut Outcome)
 
 pub(crate) fn describe(error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => "Windows does not allow it.".to_string(),
-        io::ErrorKind::NotFound => "It is no longer there.".to_string(),
-        io::ErrorKind::AlreadyExists => "The name is taken.".to_string(),
-        io::ErrorKind::StorageFull => "The disk is full.".to_string(),
+        io::ErrorKind::PermissionDenied => t("Windows does not allow it.").to_string(),
+        io::ErrorKind::NotFound => t("It is no longer there.").to_string(),
+        io::ErrorKind::AlreadyExists => t("The name is taken.").to_string(),
+        io::ErrorKind::StorageFull => t("The disk is full.").to_string(),
         _ => error.to_string(),
     }
 }
@@ -573,7 +586,7 @@ pub fn transfer_each(
 pub(crate) fn recycle(path: &Path) -> Result<(), String> {
     // Without a bin Windows would delete what is there for good.
     if !has_bin(path) {
-        return Err("There is no Recycle Bin here to put it in.".to_string());
+        return Err(t("There is no Recycle Bin here to put it in.").to_string());
     }
     trash::delete(path).map_err(|error| error.to_string())
 }
@@ -607,13 +620,13 @@ fn transfer_each_with(
         let Some(name) = source.file_name() else {
             outcome
                 .failures
-                .push((source.clone(), "A drive cannot be copied.".to_string()));
+                .push((source.clone(), t("A drive cannot be copied.").to_string()));
             continue;
         };
         if folder.starts_with(source) {
             outcome.failures.push((
                 source.clone(),
-                "A folder cannot go inside itself.".to_string(),
+                t("A folder cannot go inside itself.").to_string(),
             ));
             continue;
         }
@@ -631,7 +644,10 @@ fn transfer_each_with(
             if let Err(reason) = recycle(there) {
                 outcome.failures.push((
                     source.clone(),
-                    format!("What has its name could not go to the Recycle Bin: {reason}"),
+                    tf!(
+                        "What has its name could not go to the Recycle Bin: {}",
+                        reason
+                    ),
                 ));
                 continue;
             }
@@ -679,7 +695,7 @@ fn transfer_each_with(
                     if let Err(error) = removed {
                         outcome.failures.push((
                             source.clone(),
-                            format!("It was copied, but the original stayed: {error}"),
+                            tf!("It was copied, but the original stayed: {}", error),
                         ));
                     }
                 }

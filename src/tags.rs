@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app::{Estiba, Mode},
     jump::type_in,
+    lang::{t, tf},
     settings,
 };
 
@@ -361,7 +362,7 @@ impl Estiba {
             return;
         }
         if self.in_bin() {
-            self.notice = Some("What is in the Recycle Bin cannot be tagged.".into());
+            self.notice = Some(t("What is in the Recycle Bin cannot be tagged.").into());
             return;
         }
         let paths: Vec<PathBuf> = self.targets().into_iter().map(|entry| entry.path).collect();
@@ -429,7 +430,7 @@ impl Estiba {
             self.reload_tab(None);
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.notice = Some(format!("{name} is no longer there.").into());
+        self.notice = Some(tf!("{} is no longer there.", name).into());
     }
 
     /// Takes the tag on show off the file under the cursor.

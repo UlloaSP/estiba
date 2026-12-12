@@ -8,6 +8,7 @@ use rayon::prelude::*;
 
 use crate::{
     app::{Estiba, Mode},
+    lang::{t, tf},
     places,
     query::Query,
     scan::Scan,
@@ -231,7 +232,7 @@ impl Estiba {
             self.show_hidden = false;
             self.reload_tab(None);
         }
-        self.notice = Some(format!("{name} is no longer there.").into());
+        self.notice = Some(tf!("{} is no longer there.", name).into());
     }
 
     /// The keys of the list. The arrows and the page keys move, and
@@ -300,7 +301,7 @@ impl Estiba {
 /// What the list says it looks in: the scanned place, by the end of its path.
 pub fn place_name(scan: &Scan) -> String {
     if scan.covers_several() {
-        "all drives".to_string()
+        t("all drives").to_string()
     } else {
         places::tail(&scan.root.display().to_string(), 40)
     }

@@ -20,7 +20,10 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
-use crate::files::{from_wide, wide};
+use crate::{
+    files::{from_wide, wide},
+    lang::{en, t, tf},
+};
 
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const ACCESS_DELETE: u32 = 0x0001_0000;
@@ -50,18 +53,18 @@ impl Caution {
     /// One short line, for a row or a dialog.
     pub fn note(&self) -> String {
         match self {
-            Caution::System(note) => note.to_string(),
+            Caution::System(note) => t(note).to_string(),
             Caution::InUse { by, inside } => {
                 let who = match by.as_slice() {
-                    [] => "another program".to_string(),
+                    [] => t("another program").to_string(),
                     [one] => one.clone(),
-                    [one, other] => format!("{one} and {other}"),
-                    [one, other, rest @ ..] => format!("{one}, {other} and {} more", rest.len()),
+                    [one, other] => tf!("{} and {}", one, other),
+                    [one, other, rest @ ..] => tf!("{}, {} and {} more", one, other, rest.len()),
                 };
                 if *inside {
-                    format!("Has files in use by {who}")
+                    tf!("Has files in use by {}", who)
                 } else {
-                    format!("In use by {who}")
+                    tf!("In use by {}", who)
                 }
             }
         }
@@ -102,34 +105,36 @@ impl Places {
     /// its file attributes, zero when they are not known.
     pub fn system_note(&self, path: &Path, attributes: u32) -> Option<&'static str> {
         let Some(name) = path.file_name() else {
-            return Some("A whole drive");
+            return Some(en!("A whole drive"));
         };
         let name = name.to_string_lossy().to_lowercase();
         let at_drive_root = path.parent().is_some_and(|drive| drive.parent().is_none());
         if at_drive_root {
             match name.as_str() {
-                "pagefile.sys" | "swapfile.sys" => return Some("The page file of Windows"),
-                "hiberfil.sys" => return Some("The hibernation file of Windows"),
-                "$recycle.bin" => return Some("The Recycle Bin of this drive"),
+                "pagefile.sys" | "swapfile.sys" => {
+                    return Some(en!("The page file of Windows"));
+                }
+                "hiberfil.sys" => return Some(en!("The hibernation file of Windows")),
+                "$recycle.bin" => return Some(en!("The Recycle Bin of this drive")),
                 "system volume information" => {
-                    return Some("Restore points and the search index of this drive");
+                    return Some(en!("Restore points and the search index of this drive"));
                 }
                 "bootmgr" | "bootnxt" | "boot" | "efi" | "recovery" | "$winreagent" => {
-                    return Some("Needed to start or repair Windows");
+                    return Some(en!("Needed to start or repair Windows"));
                 }
                 _ => {}
             }
         }
         if let Some(depth) = self.windows.as_deref().and_then(|base| below(path, base)) {
             return Some(match depth {
-                0 => "The Windows folder",
-                _ => "Part of Windows",
+                0 => en!("The Windows folder"),
+                _ => en!("Part of Windows"),
             });
         }
         if let Some(depth) = self.programs.iter().find_map(|base| below(path, base)) {
             return Some(match depth {
-                0 => "Holds the installed programs",
-                _ => "Part of an installed program",
+                0 => en!("Holds the installed programs"),
+                _ => en!("Part of an installed program"),
             });
         }
         if let Some(depth) = self
@@ -138,8 +143,8 @@ impl Places {
             .and_then(|base| below(path, base))
         {
             return Some(match depth {
-                0 => "Holds the data of installed programs",
-                _ => "Data of an installed program",
+                0 => en!("Holds the data of installed programs"),
+                _ => en!("Data of an installed program"),
             });
         }
         if let Some(depth) = self.users.as_deref().and_then(|base| below(path, base)) {
@@ -149,16 +154,17 @@ impl Places {
                 .map(|parent| parent.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
             match (depth, name.as_str()) {
-                (0, _) => return Some("Holds the files of every user"),
-                (1, _) => return Some("A whole user profile"),
-                (2, "appdata") => return Some("Settings and data of your programs"),
+                (0, _) => return Some(en!("Holds the files of every user")),
+                (1, _) => return Some(en!("A whole user profile")),
+                (2, "appdata") => return Some(en!("Settings and data of your programs")),
                 (3, "local" | "roaming" | "locallow") if parent == "appdata" => {
-                    return Some("Settings and data of your programs");
+                    return Some(en!("Settings and data of your programs"));
                 }
                 _ => {}
             }
         }
-        (attributes & FILE_ATTRIBUTE_SYSTEM != 0).then_some("Marked by Windows as a system file")
+        (attributes & FILE_ATTRIBUTE_SYSTEM != 0)
+            .then_some(en!("Marked by Windows as a system file"))
     }
 }
 

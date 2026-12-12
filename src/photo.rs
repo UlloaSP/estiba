@@ -13,10 +13,11 @@ use image::{
 };
 use smallvec::SmallVec;
 
+use crate::lang::en;
 use crate::wic;
 
-pub const UNREADABLE: &str = "This image could not be read.";
-pub const UNDECODABLE: &str = "This image could not be decoded.";
+pub const UNREADABLE: &str = en!("This image could not be read.");
+pub const UNDECODABLE: &str = en!("This image could not be decoded.");
 
 /// A picture with a longer side is made smaller before it is drawn: a
 /// graphics card takes no texture much larger than this.

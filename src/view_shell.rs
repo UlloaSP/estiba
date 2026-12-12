@@ -668,7 +668,9 @@ impl Estiba {
                     cx.notify();
                 }))
                 .child(icon(bookmark.icon, 16., TEXT_2))
-                .when(!narrow, |row| row.child(clipped(bookmark.label)))
+                .when(!narrow, |row| {
+                    row.child(clipped(crate::lang::t(bookmark.label)))
+                })
         });
 
         let place = |id: (&'static str, usize), glyph: &'static str, path: &std::path::Path| {
@@ -1186,7 +1188,7 @@ impl Estiba {
                 } else {
                     self.key_now(key)?
                 };
-                Some((key, label))
+                Some((key, crate::lang::t(label)))
             })
             .collect();
         let update_key = self.key_now("F1").unwrap_or_default();

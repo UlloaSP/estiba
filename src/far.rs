@@ -11,6 +11,7 @@ use gpui::{AppContext as _, Context};
 use crate::{
     app::{Estiba, Mode, Tab},
     files,
+    lang::tf,
 };
 
 #[derive(Default)]
@@ -35,7 +36,7 @@ impl Estiba {
             return;
         }
         let place = files::volume_name(&path);
-        self.notice = Some(format!("Connecting to {place}\u{2026}").into());
+        self.notice = Some(tf!("Connecting to {}\u{2026}", place).into());
         self.far.connecting = Some(path.clone());
         cx.spawn(async move |this, cx| {
             let asked = path.clone();
@@ -51,7 +52,7 @@ impl Estiba {
                 match found {
                     Ok(is_file) => this.show_place(path, is_file),
                     Err(error) => {
-                        this.notice = Some(format!("{place} could not be opened: {error}").into());
+                        this.notice = Some(tf!("{} could not be opened: {}", place, error).into());
                     }
                 }
                 cx.notify();
