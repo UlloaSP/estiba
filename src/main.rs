@@ -17,6 +17,7 @@ mod export;
 mod far;
 mod files;
 mod find;
+mod git;
 mod held;
 mod hex;
 mod instance;
@@ -65,6 +66,7 @@ mod view_special;
 mod view_viewer;
 mod viewer;
 mod watch;
+mod wic;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;

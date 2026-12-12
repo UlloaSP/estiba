@@ -1,21 +1,22 @@
-//! The previews that have a module of their own: the bytes of a file, and
-//! the checksums of one.
+//! The previews that have a module of their own: the bytes of a file, the
+//! checksums of one, and a picture only Windows decodes.
 
 use std::sync::atomic::Ordering;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, HighlightStyle, InteractiveElement,
     IntoElement, ParentElement, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, canvas, div, prelude::FluentBuilder, px,
+    StyledImage, StyledText, canvas, div, img, prelude::FluentBuilder, px,
 };
 
 use crate::{
     app::Estiba,
     files::{self, Entry, format_size, format_time},
     hex,
-    preview::{HEX_LINE_H, Hex, Room, Sum, SumState},
+    preview::{HEX_LINE_H, Hex, PictureState, Room, Sum, SumState},
     theme::*,
     ui::{clipped, icon, meter},
+    view_browse::{message, whole},
 };
 
 /// A checksum in groups of eight characters, which the eye can follow from
@@ -142,6 +143,21 @@ impl Estiba {
             })),
         };
         Some(lines.into_any_element())
+    }
+
+    /// The picture of a preview, whole in the area around it. A kind only
+    /// Windows decodes shows once Windows has, and the rest are GPUI's to
+    /// read.
+    pub fn preview_picture(&self, entry: &Entry) -> AnyElement {
+        match &self.previews.picture {
+            Some(picture) if picture.path == entry.path => match &picture.state {
+                PictureState::Shown(picture) => whole(img(picture.clone())).into_any_element(),
+                _ => div().into_any_element(),
+            },
+            _ => whole(img(entry.path.clone()))
+                .with_fallback(|| message("This image could not be decoded.").into_any_element())
+                .into_any_element(),
+        }
     }
 
     /// The bytes of a file as lines of offset, hex and text. Only the lines
