@@ -111,7 +111,7 @@ pub fn button(
         ButtonKind::DangerFill => base
             .bg(c(DANGER_FILL))
             .border_color(c(DANGER_FILL))
-            .text_color(gpui::white())
+            .text_color(c(ON_DANGER))
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|style| style.bg(c(DANGER_FILL_HOVER))),
     };

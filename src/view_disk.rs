@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     PathBuilder, Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
     TextAlign, TextRun, Window, canvas, div, fill, font, point, prelude::FluentBuilder, px, quad,
-    rgba, size, uniform_list,
+    size, uniform_list,
 };
 
 use crate::{
@@ -681,7 +681,7 @@ impl Estiba {
                         this.toggle_scan_filter(only.clone(), cx);
                         cx.notify();
                     }))
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(c(category.color())))
+                    .child(div().size(px(8.)).rounded(px(2.)).bg(tile_color(category)))
                     .child(category.short_label())
             })
             .collect::<Vec<_>>();
@@ -1538,7 +1538,7 @@ fn paint_hatch(bounds: Bounds<Pixels>, window: &mut Window) {
             builder.move_to(point(px(x0 + offset), px(y0 + height)));
             builder.line_to(point(px(x0 + offset + height), px(y0)));
             if let Ok(path) = builder.build() {
-                window.paint_path(path, rgba(0x1216159E));
+                window.paint_path(path, hatch());
             }
             offset += 6.;
         }
@@ -1618,7 +1618,7 @@ fn paint_treemap(
                         rect.origin,
                         size(rect.size.width - px(1.), rect.size.height - px(1.)),
                     );
-                    let mut color = c(scan.node(tile.node).category.color());
+                    let mut color = tile_color(scan.node(tile.node).category);
                     color.a = 0.55;
                     window.paint_quad(fill(face, color));
                 }
@@ -1631,7 +1631,7 @@ fn paint_treemap(
                         rect.origin,
                         size(rect.size.width - px(1.), rect.size.height - px(1.)),
                     );
-                    window.paint_quad(fill(face, c(info.category.color())));
+                    window.paint_quad(fill(face, tile_color(info.category)));
                     let marked = highlights.marked.contains(&tile.node);
                     if marked {
                         paint_hatch(face, window);
@@ -1648,7 +1648,7 @@ fn paint_treemap(
                                     px(if height >= 30. { 30. } else { 16. }),
                                 ),
                             );
-                            window.paint_quad(fill(chip, c(info.category.color())));
+                            window.paint_quad(fill(chip, tile_color(info.category)));
                         }
                         paint_label(
                             &info.name,
@@ -1706,7 +1706,7 @@ fn paint_treemap(
                 px(0.),
                 gpui::transparent_black(),
                 px(1.),
-                rgba(0xFFFFFFD9),
+                tile_hover(),
                 gpui::BorderStyle::default(),
             ));
         }
@@ -1716,7 +1716,7 @@ fn paint_treemap(
                 px(0.),
                 gpui::transparent_black(),
                 px(2.),
-                c(0xF4F7F5),
+                c(TILE_CURSOR),
                 gpui::BorderStyle::default(),
             ));
             window.paint_quad(quad(

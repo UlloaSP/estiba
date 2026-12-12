@@ -980,6 +980,7 @@ impl Estiba {
             session.marks.clear();
         }
         let settings = Settings::load();
+        crate::look::wear(settings.choices.theme, cx);
         let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active, far) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
