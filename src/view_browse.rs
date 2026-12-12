@@ -602,6 +602,16 @@ impl Estiba {
                         )),
                     )
             })
+            .when(split && own_width >= 330. && !in_bin, |buttons| {
+                buttons.child(
+                    head_button("compare", "icons/arrow-left-right.svg").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.compare_panes(cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .child(if split {
                 close(own_side, cx)
             } else {

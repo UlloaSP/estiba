@@ -98,6 +98,9 @@ impl Render for Estiba {
             .when(self.places.list.is_some(), |root| {
                 root.child(self.render_places(window, cx))
             })
+            .when(self.compare.is_some(), |root| {
+                root.child(self.render_compare(window, cx))
+            })
             .when(self.find.is_some(), |root| {
                 root.child(self.render_find(window, cx))
             })
@@ -807,6 +810,14 @@ impl Estiba {
                 ("Delete", "Forget it"),
                 ("Esc", "Close"),
             ],
+            _ if self.compare.is_some() => &[
+                ("Enter", "Copy"),
+                ("Tab", "Which way"),
+                ("Space", "Leave out"),
+                ("M", "Mark what is extra"),
+                ("F5", "Compare again"),
+                ("Esc", "Close"),
+            ],
             _ if self.find.is_some() && self.choosing_scan() => {
                 &[("Enter", "Scan the drive"), ("Esc", "Close")]
             }
@@ -1058,7 +1069,10 @@ impl Estiba {
             .sum();
         // The keys of a list are its own. The others are named as the
         // user's keys leave them, and a command left without one has no hint.
-        let listing = self.places.list.is_some() || self.find.is_some() || self.palette.is_some();
+        let listing = self.places.list.is_some()
+            || self.find.is_some()
+            || self.compare.is_some()
+            || self.palette.is_some();
         let hints: Vec<(String, &str)> = hints
             .iter()
             .filter_map(|&hinted| {

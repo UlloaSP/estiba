@@ -20,7 +20,9 @@ use crate::preview::Previews;
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
-    clip, commands, deleted,
+    clip, commands,
+    compare::Comparison,
+    deleted,
     disk::{self, DiskView},
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
@@ -511,6 +513,9 @@ pub struct Job {
     /// Its turn has come at least once.
     pub started: bool,
     sources: Vec<PathBuf>,
+    /// The folder each source goes into, when they do not all go into
+    /// `folder`.
+    into: Vec<PathBuf>,
     clash: ops::Clash,
 }
 
@@ -908,6 +913,7 @@ pub struct Estiba {
     pub viewer: Option<Viewer>,
     pub places: Places,
     pub find: Option<FindList>,
+    pub compare: Option<Comparison>,
     /// Whether a look below a folder is for text in the files, not names.
     pub search_contents: bool,
     pub palette: Option<Palette>,
@@ -1028,6 +1034,7 @@ impl Estiba {
             session: session::Kept::default(),
             places: Places::load(&settings),
             find: None,
+            compare: None,
             search_contents: false,
             palette: None,
             keys: Keys::from_kept(&settings.keys),
@@ -2997,6 +3004,20 @@ impl Estiba {
         clash: ops::Clash,
         cx: &mut Context<Self>,
     ) {
+        self.queue_job_each(kind, sources, Vec::new(), folder, clash, cx);
+    }
+
+    /// `queue_job`, with a folder of its own for each source: `into` has
+    /// one for each, somewhere below `folder`.
+    pub(crate) fn queue_job_each(
+        &mut self,
+        kind: ops::Kind,
+        sources: Vec<PathBuf>,
+        into: Vec<PathBuf>,
+        folder: PathBuf,
+        clash: ops::Clash,
+        cx: &mut Context<Self>,
+    ) {
         self.next_job += 1;
         self.jobs.push(Job {
             id: self.next_job,
@@ -3007,6 +3028,7 @@ impl Estiba {
             paused: false,
             started: false,
             sources,
+            into,
             clash,
         });
         self.notice = None;
@@ -3062,6 +3084,7 @@ impl Estiba {
         job.started = true;
         let (id, kind, clash) = (job.id, job.kind, job.clash);
         let sources = std::mem::take(&mut job.sources);
+        let into = std::mem::take(&mut job.into);
         let (folder, progress) = (job.folder.clone(), job.progress.clone());
         if kind == ops::Kind::Move {
             self.release_media();
@@ -3072,15 +3095,20 @@ impl Estiba {
                 .background_spawn(async move {
                     // What a replace sends to the Recycle Bin is measured
                     // for the log while it is still there.
+                    let mut into = into.into_iter();
+                    let each: Vec<(PathBuf, PathBuf)> = sources
+                        .into_iter()
+                        .map(|source| (source, into.next().unwrap_or_else(|| folder.clone())))
+                        .collect();
                     let mut before: Vec<deleted::Item> = if clash == ops::Clash::Replace {
-                        ops::clashes(&sources, &folder)
+                        ops::clashes_each(&each)
                             .iter()
                             .map(|path| deleted::measure(path))
                             .collect()
                     } else {
                         Vec::new()
                     };
-                    let outcome = ops::transfer(kind, &sources, &folder, clash, &progress);
+                    let outcome = ops::transfer_each(kind, &each, clash, &progress);
                     before.retain(|item| outcome.replaced.contains(&item.path));
                     (outcome, before)
                 })
@@ -4536,8 +4564,12 @@ impl Estiba {
             }
             return;
         }
-        if self.find.is_some() {
-            self.find_key(key, typed, typing_control, plain, cx);
+        if self.compare.is_some() {
+            if self.closes_list("compare-panes", &chord, typed, plain) {
+                self.compare = None;
+            } else {
+                self.compare_key(key, modifiers.shift, cx);
+            }
             return;
         }
         if self.queue_panel.is_some() {
@@ -4632,6 +4664,7 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "d" if shift && self.mode == Mode::Browse => self.compare_panes(cx),
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
                 "p" if shift => self.toggle_palette(),
