@@ -19,6 +19,7 @@ use gpui::{
 use crate::preview::{DocKind, Previews};
 use crate::{
     archive,
+    carry::{self, Carry},
     caution::Caution,
     cleanup::Cleanup,
     clip, commands,
@@ -171,6 +172,9 @@ pub struct Band {
     /// The pointer has gone far enough to mean a box, not a click.
     pub drawn: bool,
     on_entry: bool,
+    /// The entry the press took hold of, which a drag carries out of the
+    /// window in place of drawing a box.
+    grabbed: Option<PathBuf>,
 }
 
 struct Thumb {
@@ -637,6 +641,8 @@ pub enum Action {
     DeleteForever,
     Undo,
     Reveal,
+    /// The menu Explorer has for it, drawn by Windows.
+    ShellMenu,
     /// Out of the Recycle Bin, back to where it was deleted from.
     Restore,
     Checksums,
@@ -664,6 +670,7 @@ impl Action {
             Action::DeleteForever => "Delete permanently",
             Action::Undo => "Undo",
             Action::Reveal => "Show in Explorer",
+            Action::ShellMenu => "Windows menu",
             Action::Restore => "Restore",
             Action::Checksums => "Checksums",
             Action::Tags => "Tags",
@@ -689,6 +696,7 @@ impl Action {
             Action::DeleteForever => "Shift+Del",
             Action::Undo => "Ctrl+Z",
             Action::Reveal => "",
+            Action::ShellMenu => "Shift+F10",
             Action::Restore => "R",
             Action::Checksums => "#",
             Action::Tags => "T",
@@ -706,9 +714,10 @@ pub struct Menu {
     pub focused: usize,
 }
 
-const MENU: [Option<Action>; 25] = [
+const MENU: [Option<Action>; 26] = [
     Some(Action::Open),
     Some(Action::Reveal),
+    Some(Action::ShellMenu),
     Some(Action::Checksums),
     Some(Action::Tags),
     None,
@@ -957,6 +966,7 @@ pub struct Estiba {
     /// While a change to that is being written.
     pub shell_busy: bool,
     pub special: Special,
+    pub carry: Carry,
 }
 
 pub const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
@@ -1069,6 +1079,7 @@ impl Estiba {
             sizes: Sizes::default(),
             far: Far::default(),
             special: Special::default(),
+            carry: Carry::default(),
             git: Git::default(),
             tags: Tags::load(),
         };
@@ -2241,6 +2252,11 @@ impl Estiba {
         let tab = self.tab();
         let (list_left, list_top, _, scrolled) = tab.list_frame();
         let from = (x - list_left, y - list_top - scrolled);
+        let on = tab.touched(width, from, from);
+        let grabbed = on
+            .first()
+            .filter(|_| !keep)
+            .and_then(|&place| carry::grabbed(tab, place, from.0));
         self.band = Some(Band {
             left,
             from,
@@ -2251,7 +2267,8 @@ impl Estiba {
                 HashSet::new()
             },
             drawn: false,
-            on_entry: !tab.touched(width, from, from).is_empty(),
+            on_entry: !on.is_empty(),
+            grabbed,
         });
     }
 
@@ -2271,6 +2288,11 @@ impl Estiba {
         let (list_left, list_top, list_bottom, mut scrolled) = tab.list_frame();
         let far = |to: (f32, f32)| (to.0 - band.from.0).abs().max((to.1 - band.from.1).abs());
         if !band.drawn && far((x - list_left, y - list_top - scrolled)) < BAND_SLACK {
+            return;
+        }
+        if let Some(path) = band.grabbed.take() {
+            self.band = None;
+            self.drag_out(path);
             return;
         }
         band.drawn = true;
@@ -3642,6 +3664,7 @@ impl Estiba {
                     cx.reveal_path(&entry.path);
                 }
             }
+            Action::ShellMenu => self.shell_menu(),
             Action::Checksums => self.checksums(cx),
             Action::Tags => self.tag_selection(),
             Action::Copy => self.copy_to_clipboard(false),
@@ -3700,6 +3723,7 @@ impl Estiba {
     /// cursor.
     pub fn open_menu(&mut self, x: f32, y: f32) {
         self.input = None;
+        self.carry.menu_at = (x, y);
         // What goes to the other pane is only offered when there is one.
         let across =
             |item: &Option<Action>| matches!(item, Some(Action::CopyAcross | Action::MoveAcross));
@@ -3754,6 +3778,11 @@ impl Estiba {
                 if let Some(action) = action {
                     self.run_action(action, cx);
                 }
+            }
+            // The key that opened this menu, again: the menu of Windows.
+            "f10" | "apps" | "menu" => {
+                self.menu = None;
+                self.run_action(Action::ShellMenu, cx);
             }
             _ => self.menu = None,
         }
