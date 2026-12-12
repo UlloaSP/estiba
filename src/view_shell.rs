@@ -723,6 +723,52 @@ impl Estiba {
                     )
                 })
         });
+        let files = self.places.files.iter().enumerate().map(|(index, path)| {
+            let group = gpui::SharedString::from(format!("pinned-file-{index}"));
+            let name = places::name_of(path);
+            let category = Category::from_name(&name);
+            let show = path.clone();
+            div()
+                .id(("pinned-file", index))
+                .group(group.clone())
+                .mx(px(4.))
+                .px(px(8.))
+                .h(px(ROW_H))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(narrow, |row| row.justify_center())
+                .hover(|style| style.bg(c(HOVER)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.show_pinned_file(show.clone(), cx);
+                    cx.notify();
+                }))
+                .child(icon(category.icon(), 16., category.color()))
+                .when(!narrow, |row| {
+                    row.child(clipped(name).flex_1()).child(
+                        div()
+                            .id(("remove-pinned-file", index))
+                            .size(px(18.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .hover(|style| style.bg(c(RAISED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_pinned_file(index, cx);
+                                cx.notify();
+                            }))
+                            .child(icon("icons/x.svg", 12., TEXT_2)),
+                    )
+                })
+        });
         // Without their names the recent folders all look the same, so the
         // narrow rail leaves them to the list.
         let recent: Vec<_> = self
@@ -754,6 +800,7 @@ impl Estiba {
             .child(self.render_bin_door(narrow, cx))
             .child(self.render_tags_door(narrow, cx))
             .children(own)
+            .children(files)
             .when(!recent.is_empty(), |rail| {
                 rail.child(heading("Recent")).children(recent)
             })
@@ -1042,6 +1089,7 @@ impl Estiba {
                 ("Alt+Enter", "Properties"),
                 ("Y", "Copy path"),
                 ("Ctrl+Shift+T", "Terminal"),
+                ("B", "Pin"),
             ],
             Mode::Disk if self.choosing_scan() => &[
                 ("Enter", "Scan the open folder"),
@@ -1290,7 +1338,11 @@ impl Estiba {
                     }
                     cx.notify();
                 }))
-                .child(action.label())
+                .child(if action == Action::Pin && self.current_is_pinned() {
+                    "Take out of the rail"
+                } else {
+                    action.label()
+                })
                 .child(
                     div()
                         .font_family(MONO_FONT)
