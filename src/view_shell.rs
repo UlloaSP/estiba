@@ -103,6 +103,9 @@ impl Render for Estiba {
             .when(self.tags.list.is_some(), |root| {
                 root.child(self.render_tags(window, cx))
             })
+            .when(self.compare.is_some(), |root| {
+                root.child(self.render_compare(window, cx))
+            })
             .when(self.find.is_some(), |root| {
                 root.child(self.render_find(window, cx))
             })
@@ -827,6 +830,14 @@ impl Estiba {
                     _ => &[("Enter", "The files that have it"), ("Esc", "Close")],
                 }
             }
+            _ if self.compare.is_some() => &[
+                ("Enter", "Copy"),
+                ("Tab", "Which way"),
+                ("Space", "Leave out"),
+                ("M", "Mark what is extra"),
+                ("F5", "Compare again"),
+                ("Esc", "Close"),
+            ],
             _ if self.find.is_some() && self.choosing_scan() => {
                 &[("Enter", "Scan the drive"), ("Esc", "Close")]
             }
@@ -860,6 +871,13 @@ impl Estiba {
                     },
                 ),
                 ("M", "Mark for deletion"),
+            ],
+            Mode::Browse if self.in_archive() => &[
+                ("Enter", "Open the folder"),
+                ("Backspace", "Back"),
+                ("Space", "Select"),
+                ("/", "Filter"),
+                ("V", "Layout"),
             ],
             Mode::Browse if self.in_bin() => &[
                 ("R", "Restore"),
@@ -938,6 +956,14 @@ impl Estiba {
                 ("F2", "Rename"),
                 ("/", "Filter"),
             ],
+            Mode::Browse if self.previews.page_scrolls() => &[
+                (", .", "Back, forward in the document"),
+                ("#", "Checksums"),
+                ("M", "Mark for deletion"),
+                ("Space", "Select"),
+                ("F2", "Rename"),
+                ("/", "Filter"),
+            ],
             Mode::Browse if self.tab().other.is_some() && !own_clip => &[
                 ("Tab", "Other pane"),
                 ("Ctrl+Shift+C", "Copy across"),
@@ -996,6 +1022,7 @@ impl Estiba {
                 ("/", "Filter"),
                 ("Ctrl+F", "Search"),
                 ("#", "Checksums"),
+                ("T", "Tag"),
                 ("Ctrl+G", "Go to"),
                 ("Ctrl+P", "Find"),
                 ("Ctrl+D", "Bookmark"),
@@ -1081,6 +1108,7 @@ impl Estiba {
         let listing = self.places.list.is_some()
             || self.find.is_some()
             || self.tags.list.is_some()
+            || self.compare.is_some()
             || self.palette.is_some();
         let hints: Vec<(String, &str)> = hints
             .iter()

@@ -511,7 +511,31 @@ pub fn transfer(
     clash: Clash,
     progress: &Progress,
 ) -> Outcome {
-    transfer_with(kind, sources, folder, clash, progress, &|path| {
+    transfer_each(kind, &each_into(sources, folder), clash, progress)
+}
+
+fn each_into(sources: &[PathBuf], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
+    sources
+        .iter()
+        .map(|source| (source.clone(), folder.to_path_buf()))
+        .collect()
+}
+
+/// What is in the way of each source in the folder it is going to.
+pub fn clashes_each(each: &[(PathBuf, PathBuf)]) -> Vec<PathBuf> {
+    each.iter()
+        .filter_map(|(source, folder)| in_the_way(source, folder))
+        .collect()
+}
+
+/// `transfer`, with a folder of its own for each source to go into.
+pub fn transfer_each(
+    kind: Kind,
+    each: &[(PathBuf, PathBuf)],
+    clash: Clash,
+    progress: &Progress,
+) -> Outcome {
+    transfer_each_with(kind, each, clash, progress, &|path| {
         // Without a bin Windows would delete what is there for good.
         if !has_bin(path) {
             return Err("There is no Recycle Bin here to put it in.".to_string());
@@ -521,6 +545,7 @@ pub fn transfer(
 }
 
 /// `transfer`, with the way to the Recycle Bin handed in.
+#[cfg(test)]
 fn transfer_with(
     kind: Kind,
     sources: &[PathBuf],
@@ -529,11 +554,22 @@ fn transfer_with(
     progress: &Progress,
     recycle: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Outcome {
+    transfer_each_with(kind, &each_into(sources, folder), clash, progress, recycle)
+}
+
+fn transfer_each_with(
+    kind: Kind,
+    each: &[(PathBuf, PathBuf)],
+    clash: Clash,
+    progress: &Progress,
+    recycle: &dyn Fn(&Path) -> Result<(), String>,
+) -> Outcome {
     let mut outcome = Outcome::default();
 
     // A move within one volume is a rename and needs no byte count.
     let mut plan = Vec::new();
-    for source in sources {
+    for (source, folder) in each {
+        let folder = folder.as_path();
         let Some(name) = source.file_name() else {
             outcome
                 .failures

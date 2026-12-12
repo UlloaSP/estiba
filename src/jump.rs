@@ -121,7 +121,7 @@ impl Estiba {
         self.places.seen = Some(folder.clone());
         self.places.arrivals += 1;
         // Only a folder on disk is somewhere to go back to by name.
-        if special::name(&folder).is_some() {
+        if self.off_disk(&folder) {
             return;
         }
         let arrival = self.places.arrivals;

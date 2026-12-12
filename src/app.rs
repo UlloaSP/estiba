@@ -16,11 +16,13 @@ use gpui::{
     SharedString, Task, UniformListScrollHandle, Window, point, px,
 };
 
-use crate::preview::Previews;
+use crate::preview::{DocKind, Previews};
 use crate::{
     caution::Caution,
     cleanup::Cleanup,
-    clip, commands, deleted,
+    clip, commands,
+    compare::Comparison,
+    deleted,
     disk::{self, DiskView},
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
@@ -79,6 +81,9 @@ pub enum Preview {
         language: Option<&'static str>,
         truncated: bool,
     },
+    /// A Markdown file as a page, the text of an Office document, or the
+    /// specimen of a font. What was read of it is in [`Estiba::previews`].
+    Document,
     /// The bytes of a file that has no other preview. What was read of them
     /// is in [`Estiba::previews`].
     Hex,
@@ -194,6 +199,9 @@ pub struct Tab {
     /// The layout to go back to on leaving a place that has its own, such
     /// as the Recycle Bin.
     layout_elsewhere: Option<Layout>,
+    /// It shows the inside of an archive: its entries come with their
+    /// sizes, and none of them is a file on disk.
+    pub packed: bool,
     /// How many entries one line of the list holds: one, or as many
     /// thumbnails as fit across the pane.
     pub across: usize,
@@ -231,6 +239,7 @@ impl Tab {
             preview: Preview::Empty,
             layout: Layout::default(),
             layout_elsewhere: None,
+            packed: false,
             across: 1,
             scroll: UniformListScrollHandle::new(),
             parent_scroll: UniformListScrollHandle::new(),
@@ -512,6 +521,9 @@ pub struct Job {
     /// Its turn has come at least once.
     pub started: bool,
     sources: Vec<PathBuf>,
+    /// The folder each source goes into, when they do not all go into
+    /// `folder`.
+    into: Vec<PathBuf>,
     clash: ops::Clash,
 }
 
@@ -815,7 +827,7 @@ pub fn started_with() -> (bool, Option<PathBuf>) {
     // relative path is settled here.
     let asked = argument
         .and_then(|path| std::path::absolute(shell::folder_named(&path)).ok())
-        .filter(|path| path.is_dir());
+        .filter(|path| special::opens(path));
     (restarted, asked)
 }
 
@@ -914,6 +926,7 @@ pub struct Estiba {
     pub viewer: Option<Viewer>,
     pub places: Places,
     pub find: Option<FindList>,
+    pub compare: Option<Comparison>,
     /// Whether a look below a folder is for text in the files, not names.
     pub search_contents: bool,
     pub palette: Option<Palette>,
@@ -931,7 +944,7 @@ pub struct Estiba {
     pub special: Special,
 }
 
-const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
+pub const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
 const TEXT_PREVIEW_LINES: usize = 400;
 
 impl Estiba {
@@ -1034,6 +1047,7 @@ impl Estiba {
             session: session::Kept::default(),
             places: Places::load(&settings),
             find: None,
+            compare: None,
             search_contents: false,
             palette: None,
             keys: Keys::from_kept(&settings.keys),
@@ -1152,6 +1166,8 @@ impl Estiba {
         // What a look found stays as it is: only looking again changes it.
         let swept = self.tabs[self.active].sweep.is_some();
         let listed = (!swept).then(|| self.read_place(&dir));
+        let above = special::parent(&dir).map(|parent| self.read_place(parent).unwrap_or_default());
+        let packed = self.special.archives.root_of(&dir).is_some();
         let tab = &mut self.tabs[self.active];
         let wanted = select
             .or_else(|| tab.current().map(|entry| entry.path.clone()))
@@ -1159,6 +1175,7 @@ impl Estiba {
         // The Recycle Bin is a list with columns of its own, whatever the
         // layout of the folders around it.
         let before = tab.layout;
+        tab.packed = packed;
         match (special::is_bin(&tab.dir), tab.layout_elsewhere) {
             (true, None) => {
                 tab.layout_elsewhere = Some(std::mem::replace(&mut tab.layout, Layout::Details));
@@ -1194,9 +1211,8 @@ impl Estiba {
             tab.put_cursor_on(&wanted);
         }
 
-        match special::parent(&tab.dir) {
-            Some(parent) => {
-                let entries = files::read_dir(parent).unwrap_or_default();
+        match above {
+            Some(entries) => {
                 let visible: Vec<Entry> = entries
                     .into_iter()
                     .filter(|entry| show_hidden || !entry.hidden || entry.path == tab.dir)
@@ -1224,7 +1240,7 @@ impl Estiba {
         if self.mode == Mode::Browse {
             let tab = self.tab();
             for pane in std::iter::once(tab).chain(tab.other.as_deref()) {
-                if special::is_bin(&pane.dir) {
+                if special::is_bin(&pane.dir) || pane.packed {
                     continue;
                 }
                 folders.push(pane.dir.clone());
@@ -1515,8 +1531,9 @@ impl Estiba {
     /// The size of each entry of a pane. A folder has the one the scan
     /// gives it, and where no scan covers it, the one it was measured at.
     pub(crate) fn fill_sizes(tab: &mut Tab, scan: Option<&Scan>, measured: &Sizes) {
-        // What is in the Recycle Bin comes with its size, folders too.
-        if special::is_bin(&tab.dir) {
+        // What is in the Recycle Bin or in an archive comes with its size,
+        // folders too.
+        if special::is_bin(&tab.dir) || tab.packed {
             tab.sizes = tab.entries.iter().map(|entry| Some(entry.size)).collect();
             tab.folder_total = tab.sizes.iter().flatten().sum();
             return;
@@ -1742,6 +1759,7 @@ impl Estiba {
         let show_hidden = self.show_hidden;
         tab.preview = match tab.current() {
             None => Preview::Empty,
+            Some(entry) if tab.packed => self.special.archives.preview_of(entry),
             Some(entry) if entry.is_dir => match files::read_dir(&entry.path) {
                 Ok(entries) => Preview::Folder {
                     entries: Rc::new(
@@ -1765,6 +1783,7 @@ impl Estiba {
             Some(entry) => match entry.category {
                 Category::Video | Category::Audio => Preview::Media,
                 _ if entry.size == 0 => Preview::Other,
+                _ if DocKind::of(&entry.name).is_some() => Preview::Document,
                 Category::Archives | Category::Apps => Preview::Hex,
                 _ => read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Hex),
             },
@@ -2085,8 +2104,10 @@ impl Estiba {
         };
         if self.in_bin() {
             self.notice = Some("Restore it with R to open it where it was.".into());
-        } else if entry.is_dir {
+        } else if self.opens_as_folder(&entry) {
             self.navigate(entry.path, None);
+        } else if self.in_archive() {
+            self.notice = Some("Extract the archive to open what is in it.".into());
         } else {
             cx.open_with_system(&entry.path);
         }
@@ -2344,7 +2365,7 @@ impl Estiba {
             }
             folder => folder,
         };
-        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+        let Some(folder) = folder.filter(|folder| special::opens(folder)) else {
             return;
         };
         self.confirm = None;
@@ -3006,6 +3027,20 @@ impl Estiba {
         clash: ops::Clash,
         cx: &mut Context<Self>,
     ) {
+        self.queue_job_each(kind, sources, Vec::new(), folder, clash, cx);
+    }
+
+    /// `queue_job`, with a folder of its own for each source: `into` has
+    /// one for each, somewhere below `folder`.
+    pub(crate) fn queue_job_each(
+        &mut self,
+        kind: ops::Kind,
+        sources: Vec<PathBuf>,
+        into: Vec<PathBuf>,
+        folder: PathBuf,
+        clash: ops::Clash,
+        cx: &mut Context<Self>,
+    ) {
         self.next_job += 1;
         self.jobs.push(Job {
             id: self.next_job,
@@ -3016,6 +3051,7 @@ impl Estiba {
             paused: false,
             started: false,
             sources,
+            into,
             clash,
         });
         self.notice = None;
@@ -3071,6 +3107,7 @@ impl Estiba {
         job.started = true;
         let (id, kind, clash) = (job.id, job.kind, job.clash);
         let sources = std::mem::take(&mut job.sources);
+        let into = std::mem::take(&mut job.into);
         let (folder, progress) = (job.folder.clone(), job.progress.clone());
         if kind == ops::Kind::Move {
             self.release_media();
@@ -3081,15 +3118,20 @@ impl Estiba {
                 .background_spawn(async move {
                     // What a replace sends to the Recycle Bin is measured
                     // for the log while it is still there.
+                    let mut into = into.into_iter();
+                    let each: Vec<(PathBuf, PathBuf)> = sources
+                        .into_iter()
+                        .map(|source| (source, into.next().unwrap_or_else(|| folder.clone())))
+                        .collect();
                     let mut before: Vec<deleted::Item> = if clash == ops::Clash::Replace {
-                        ops::clashes(&sources, &folder)
+                        ops::clashes_each(&each)
                             .iter()
                             .map(|path| deleted::measure(path))
                             .collect()
                     } else {
                         Vec::new()
                     };
-                    let outcome = ops::transfer(kind, &sources, &folder, clash, &progress);
+                    let outcome = ops::transfer_each(kind, &each, clash, &progress);
                     before.retain(|item| outcome.replaced.contains(&item.path));
                     (outcome, before)
                 })
@@ -3727,6 +3769,11 @@ impl Estiba {
     fn begin_scan(&mut self, root: PathBuf, from_table: bool, cx: &mut Context<Self>) {
         if let Some(place) = special::name(&root) {
             self.notice = Some(format!("The {place} is not a folder a scan can measure.").into());
+            return;
+        }
+        if self.off_disk(&root) {
+            self.notice =
+                Some("A scan measures folders on disk, not what is in an archive.".into());
             return;
         }
         self.stop_scan();
@@ -4554,6 +4601,14 @@ impl Estiba {
             }
             return;
         }
+        if self.compare.is_some() {
+            if self.closes_list("compare-panes", &chord, typed, plain) {
+                self.compare = None;
+            } else {
+                self.compare_key(key, modifiers.shift, cx);
+            }
+            return;
+        }
         if self.queue_panel.is_some() {
             if self.closes_list("copies", &chord, typed, plain) {
                 self.queue_panel = None;
@@ -4646,6 +4701,7 @@ impl Estiba {
                     self.select_tab(next);
                 }
                 "l" => self.edit_path(),
+                "d" if shift && self.mode == Mode::Browse => self.compare_panes(cx),
                 "d" => self.toggle_bookmark(cx),
                 "g" => self.toggle_places(),
                 "p" if shift => self.toggle_palette(),
@@ -4784,6 +4840,8 @@ impl Estiba {
             "." if self.pdf.is_some() => self.turn_page(1),
             "," if self.previews.hex.is_some() => self.hex_page(-1),
             "." if self.previews.hex.is_some() => self.hex_page(1),
+            "," if self.previews.has_page() => self.document_page(-1.),
+            "." if self.previews.has_page() => self.document_page(1.),
             "s" if shift => self.set_sort(self.sort, cx),
             "s" => {
                 let position = SortKey::ALL
@@ -5137,8 +5195,10 @@ impl Estiba {
     }
 }
 
-fn read_error(error: &std::io::Error) -> String {
+pub fn read_error(error: &std::io::Error) -> String {
     match error.kind() {
+        // What an archive says of itself is a sentence already.
+        std::io::ErrorKind::InvalidData => error.to_string(),
         std::io::ErrorKind::PermissionDenied => {
             "Windows keeps this folder closed to your account.".to_string()
         }
@@ -5157,7 +5217,7 @@ pub fn is_previewable_image(name: &str) -> bool {
     ) || crate::wic::Kind::of(name).is_some()
 }
 
-fn has_extension(name: &str, wanted: &str) -> bool {
+pub fn has_extension(name: &str, wanted: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
 }
@@ -5170,6 +5230,11 @@ fn read_text_preview(path: &Path, name: &str) -> Option<Preview> {
         .take(TEXT_PREVIEW_BYTES as u64)
         .read_to_end(&mut buffer)
         .ok()?;
+    text_preview(buffer, name)
+}
+
+/// The start of a file as the preview of a text, when it is one.
+pub fn text_preview(buffer: Vec<u8>, name: &str) -> Option<Preview> {
     if buffer.is_empty() || buffer.contains(&0) {
         return None;
     }
