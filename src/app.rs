@@ -25,6 +25,7 @@ use crate::{
     far::Far,
     files::{self, Bookmark, Drive, Entry, Layout, SortKey},
     find::FindList,
+    git::Git,
     instance,
     jump::Places,
     keys::Keys,
@@ -902,6 +903,7 @@ pub struct Estiba {
     pub session: session::Kept,
     pub sizes: Sizes,
     pub far: Far,
+    pub git: Git,
     /// The picture that fills the window, when one does.
     pub viewer: Option<Viewer>,
     pub places: Places,
@@ -1032,6 +1034,7 @@ impl Estiba {
             sizes: Sizes::default(),
             far: Far::default(),
             special: Special::default(),
+            git: Git::default(),
         };
         // The pane beside is read here. The one with the keys is read when
         // its tab comes to the front.
@@ -1442,6 +1445,7 @@ impl Estiba {
     /// on show: as the folder of a pane, as a parent column, or in the
     /// preview. The cursor stays on its entry, and the list where it was.
     fn folder_changed(&mut self, folder: &Path, read: std::io::Result<Vec<Entry>>) {
+        self.git.touched(folder);
         let Ok(entries) = read else {
             // Gone, or closed to us: a pane that showed it climbs to what
             // is left.
@@ -2744,6 +2748,7 @@ impl Estiba {
             tab.selected.clear();
             tab.sweep_changed(&change.gone, &change.renamed);
         });
+        self.git.touched_everywhere();
         self.sync_clipboard();
         if let Some(clip) = &mut self.clipboard {
             let before = clip.paths.len();
@@ -4805,6 +4810,7 @@ impl Estiba {
                 self.refresh_drives();
                 self.reload_tab(None);
                 self.measure_again();
+                self.git.touched_everywhere();
             }
             "escape" => {
                 // One thing per press: the selection and the filter first,

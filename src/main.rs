@@ -16,6 +16,7 @@ mod export;
 mod far;
 mod files;
 mod find;
+mod git;
 mod held;
 mod hex;
 mod instance;
