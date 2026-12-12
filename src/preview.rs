@@ -29,6 +29,7 @@ use crate::{
     archive, checksum, details,
     files::{self, Entry, format_size},
     font, hex,
+    lang::{en, t, tf, tn},
     markdown::{self, Block, Part, Rich},
     office, special, wic,
 };
@@ -174,13 +175,13 @@ fn make(
     stop: &AtomicBool,
     drawings: &SvgRenderer,
 ) -> Result<Made, &'static str> {
-    const WORDLESS: &str = "This file has no text to show.";
+    const WORDLESS: &str = en!("This file has no text to show.");
     match kind {
         DocKind::Markdown => {
             let mut bytes = Vec::new();
             std::fs::File::open(path)
                 .and_then(|file| file.take(MARKDOWN_BYTES).read_to_end(&mut bytes))
-                .map_err(|_| "This file could not be read.")?;
+                .map_err(|_| en!("This file could not be read."))?;
             let text = String::from_utf8_lossy(&bytes);
             let (blocks, cut) = markdown::blocks(text.trim_start_matches('\u{feff}'));
             if blocks.is_empty() {
@@ -484,13 +485,11 @@ impl Estiba {
                         Err(error) => {
                             hex.failed = Some(match error.kind() {
                                 std::io::ErrorKind::PermissionDenied => {
-                                    "Windows keeps this file closed to your account."
+                                    t("Windows keeps this file closed to your account.")
                                 }
-                                std::io::ErrorKind::NotFound => "This file no longer exists.",
-                                _ => {
-                                    "This file could not be read. Another program may have it \
-                                      open."
-                                }
+                                std::io::ErrorKind::NotFound => t("This file no longer exists."),
+                                _ => t("This file could not be read. Another program may have it \
+                                      open."),
                             });
                         }
                     }
@@ -601,7 +600,7 @@ impl Estiba {
                     Ok(read) => {
                         PictureState::Shown(Arc::new(RenderImage::new([Frame::new(read.pixels)])))
                     }
-                    Err(reason) => PictureState::Failed(reason),
+                    Err(reason) => PictureState::Failed(t(reason)),
                 };
             });
         })
@@ -698,7 +697,7 @@ impl Estiba {
                         document.facts = facts;
                         DocState::Specimen(picture)
                     }
-                    Err(reason) => DocState::Failed(reason),
+                    Err(reason) => DocState::Failed(t(reason)),
                 };
                 if let DocState::Specimen(old) = std::mem::replace(&mut document.state, state) {
                     this.old_pictures.push(old);
@@ -739,7 +738,7 @@ impl Estiba {
         );
         if read_through && packed.size > TAR_LISTED {
             packed.state = PackedState::Failed(
-                "A tar this large is not read for its preview. Open it to see what is in it."
+                t("A tar this large is not read for its preview. Open it to see what is in it.")
                     .into(),
             );
             return;
@@ -783,22 +782,22 @@ impl Estiba {
         };
         let mut facts = vec![
             (
-                "Contains",
+                t("Contains"),
                 format!(
                     "{}, {}",
                     files::plural(top.folders, "folder", "folders"),
                     files::plural(top.files, "file", "files")
                 ),
             ),
-            ("Unpacked", format_size(top.unpacked)),
+            (t("Unpacked"), format_size(top.unpacked)),
         ];
         if top.locked > 0 {
             facts.push((
-                "Password",
+                t("Password"),
                 if top.locked == top.files {
-                    "Every file needs it".to_string()
+                    t("Every file needs it").to_string()
                 } else {
-                    format!("{} need it", files::plural(top.locked, "file", "files"))
+                    tn!(top.locked, "{} file needs it", "{} files need it")
                 },
             ));
         }
@@ -868,7 +867,7 @@ impl Estiba {
     pub fn checksums(&mut self, cx: &mut Context<Self>) {
         if self.in_archive() {
             self.notice =
-                Some("Extract the archive to work out the checksums of this file.".into());
+                Some(t("Extract the archive to work out the checksums of this file.").into());
             return;
         }
         let Some(entry) = self.tab().current().filter(|entry| !entry.is_dir) else {
@@ -877,7 +876,7 @@ impl Estiba {
         let (path, size, modified) = (entry.path.clone(), entry.size, entry.modified);
         if entry.cloud {
             self.notice = Some(
-                "This file is in the cloud. Working out its checksums would download it.".into(),
+                t("This file is in the cloud. Working out its checksums would download it.").into(),
             );
             return;
         }
@@ -954,10 +953,10 @@ impl Estiba {
                         Ok(None) => return,
                         Err(error) => SumState::Failed(match error.kind() {
                             std::io::ErrorKind::PermissionDenied => {
-                                "Windows keeps this file closed to your account."
+                                t("Windows keeps this file closed to your account.")
                             }
-                            std::io::ErrorKind::NotFound => "This file no longer exists.",
-                            _ => "This file could not be read to the end.",
+                            std::io::ErrorKind::NotFound => t("This file no longer exists."),
+                            _ => t("This file could not be read to the end."),
                         }),
                     };
                 }
@@ -981,7 +980,7 @@ impl Estiba {
             Sum::Sha256 => Sum::Md5,
             Sum::Md5 => Sum::Sha256,
         };
-        self.notice = Some(format!("{} copied.", which.label()).into());
+        self.notice = Some(tf!("{} copied.", which.label()).into());
     }
 
     pub fn hex_wheel(&mut self, delta: ScrollDelta) {

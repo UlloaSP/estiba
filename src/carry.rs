@@ -9,6 +9,7 @@ use crate::{
     app::{Estiba, Tab},
     explorer,
     files::Layout,
+    lang::t,
     ops, special,
 };
 
@@ -50,7 +51,7 @@ impl Estiba {
         let paths: Vec<PathBuf> = self.targets().into_iter().map(|entry| entry.path).collect();
         let (x, y) = self.carry.menu_at;
         if !explorer::show_menu(paths, x, y) {
-            self.notice = Some("Windows could not be asked for its menu.".into());
+            self.notice = Some(t("Windows could not be asked for its menu.").into());
         }
     }
 
@@ -95,7 +96,7 @@ impl Estiba {
             .cloned()
             .collect();
         if sources.is_empty() {
-            self.notice = Some("What was dropped is already in this folder.".into());
+            self.notice = Some(t("What was dropped is already in this folder.").into());
             return;
         }
         let kind = if explorer::shift_down() {

@@ -16,6 +16,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::lang::{t, tf};
+
 const REPOSITORY: &str = "UlloaSP/estiba";
 const CHECKSUMS: &str = "SHA256SUMS";
 
@@ -43,8 +45,8 @@ pub enum Track {
 impl Track {
     pub fn label(self) -> &'static str {
         match self {
-            Track::Stable => "Stable",
-            Track::Nightly => "Nightly",
+            Track::Stable => t("Stable"),
+            Track::Nightly => t("Nightly"),
         }
     }
 }
@@ -203,7 +205,7 @@ enum ApiReply {
 /// previews, are left out.
 pub fn parse_releases(json: &str) -> Result<Vec<Release>> {
     let reply: ApiReply =
-        serde_json::from_str(json).context("GitHub's answer was not a list of releases")?;
+        serde_json::from_str(json).context(t("GitHub's answer was not a list of releases"))?;
     let releases = match reply {
         ApiReply::Many(releases) => releases,
         ApiReply::One(release) => vec![release],
@@ -302,7 +304,7 @@ pub fn fetch_releases(track: Track, etag: Option<&str>) -> Result<Feed> {
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
     }
-    let mut response = request.call().context("Could not reach GitHub")?;
+    let mut response = request.call().context(t("Could not reach GitHub"))?;
     match response.status().as_u16() {
         200 => {
             let etag = response
@@ -313,7 +315,7 @@ pub fn fetch_releases(track: Track, etag: Option<&str>) -> Result<Feed> {
             let body = response
                 .body_mut()
                 .read_to_string()
-                .context("Could not read GitHub's answer")?;
+                .context(t("Could not read GitHub's answer"))?;
             Ok(Feed::Fresh {
                 etag,
                 releases: parse_releases(&body)?,
@@ -325,8 +327,10 @@ pub fn fetch_releases(track: Track, etag: Option<&str>) -> Result<Feed> {
             etag: None,
             releases: Vec::new(),
         }),
-        403 | 429 => bail!("GitHub is limiting requests from this network. Try again later."),
-        status => bail!("GitHub answered with status {status}."),
+        403 | 429 => bail!(t(
+            "GitHub is limiting requests from this network. Try again later."
+        )),
+        status => bail!(tf!("GitHub answered with status {}.", status)),
     }
 }
 
@@ -360,23 +364,23 @@ pub fn download(
     let mut response = agent(Some(Duration::from_secs(60)))
         .get(asset_url(&release.version, CHECKSUMS))
         .call()
-        .context("Could not download the checksums")?;
+        .context(t("Could not download the checksums"))?;
     if response.status().as_u16() != 200 {
-        bail!(
+        bail!(tf!(
             "The checksums could not be downloaded (status {}).",
             response.status().as_u16()
-        );
+        ));
     }
     let listing = response
         .body_mut()
         .with_config()
         .limit(1024 * 1024)
         .read_to_string()
-        .context("Could not read the checksums")?;
+        .context(t("Could not read the checksums"))?;
     let expected = checksum_for(&listing, &name)
-        .ok_or_else(|| anyhow!("The release has no checksum for {name}."))?;
+        .ok_or_else(|| anyhow!(tf!("The release has no checksum for {}.", name)))?;
 
-    fs::create_dir_all(folder).context("Could not create the folder for updates")?;
+    fs::create_dir_all(folder).context(t("Could not create the folder for updates"))?;
     if hash_file(&target).is_ok_and(|hash| hash == expected) {
         let size = fs::metadata(&target).map_or(0, |meta| meta.len());
         progress.total.store(size, AtomicOrdering::Relaxed);
@@ -387,45 +391,47 @@ pub fn download(
     let response = agent(None)
         .get(asset_url(&release.version, &name))
         .call()
-        .context("Could not download the update")?;
+        .context(t("Could not download the update"))?;
     if response.status().as_u16() != 200 {
-        bail!(
+        bail!(tf!(
             "The update could not be downloaded (status {}).",
             response.status().as_u16()
-        );
+        ));
     }
     if let Some(length) = response.body().content_length() {
         progress.total.store(length, AtomicOrdering::Relaxed);
     }
     let partial = folder.join(format!("{name}.part"));
     let written = (|| -> Result<[u8; 32]> {
-        let mut file = fs::File::create(&partial).context("Could not write the update")?;
+        let mut file = fs::File::create(&partial).context(t("Could not write the update"))?;
         let mut reader = response.into_body().into_reader();
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let read = reader
                 .read(&mut buffer)
-                .context("The download was interrupted")?;
+                .context(t("The download was interrupted"))?;
             if read == 0 {
                 break;
             }
             hasher.update(&buffer[..read]);
             file.write_all(&buffer[..read])
-                .context("Could not write the update")?;
+                .context(t("Could not write the update"))?;
             progress
                 .done
                 .fetch_add(read as u64, AtomicOrdering::Relaxed);
         }
-        file.flush().context("Could not write the update")?;
+        file.flush().context(t("Could not write the update"))?;
         Ok(hasher.finalize().into())
     })();
     let result = written.and_then(|hash| {
         if hash != expected {
-            bail!("The download does not match the release's checksum, so it was discarded.");
+            bail!(t(
+                "The download does not match the release's checksum, so it was discarded."
+            ));
         }
         let _ = fs::remove_file(&target);
-        fs::rename(&partial, &target).context("Could not keep the downloaded update")?;
+        fs::rename(&partial, &target).context(t("Could not keep the downloaded update"))?;
         Ok(target)
     });
     if result.is_err() {

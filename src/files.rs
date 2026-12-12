@@ -19,6 +19,7 @@ use windows::{
 };
 
 use crate::{
+    lang::{en, t, tf},
     listing::{self, NOT_ON_THIS_DISK},
     theme::Category,
 };
@@ -113,10 +114,10 @@ impl SortKey {
 
     pub fn label(self) -> &'static str {
         match self {
-            SortKey::Name => "Name",
-            SortKey::Size => "Size",
-            SortKey::Date => "Date",
-            SortKey::Type => "Type",
+            SortKey::Name => t("Name"),
+            SortKey::Size => t("Size"),
+            SortKey::Date => t("Date"),
+            SortKey::Type => t("Type"),
         }
     }
 
@@ -153,13 +154,13 @@ impl Layout {
 /// What an entry is, in words: `PDF file`, `Folder`.
 pub fn kind(entry: &Entry) -> String {
     if entry.is_dir {
-        return "Folder".to_string();
+        return t("Folder").to_string();
     }
     match entry.name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => {
-            format!("{} file", extension.to_uppercase())
+            tf!("{} file", extension.to_uppercase())
         }
-        _ => "File".to_string(),
+        _ => t("File").to_string(),
     }
 }
 
@@ -218,7 +219,7 @@ impl Drive {
 
     pub fn display_name(&self) -> String {
         if self.label.is_empty() {
-            format!("Local disk ({}:)", self.letter)
+            tf!("Local disk ({}:)", self.letter)
         } else {
             format!("{} ({}:)", self.label, self.letter)
         }
@@ -312,7 +313,7 @@ pub fn volume_name(path: &Path) -> String {
 
 pub fn place_name(root: &Path) -> String {
     if root.as_os_str().is_empty() {
-        return "all drives".into();
+        return t("all drives").into();
     }
     match root.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
@@ -352,13 +353,21 @@ pub fn home_dir() -> PathBuf {
 pub fn bookmarks() -> Vec<Bookmark> {
     let home = home_dir();
     let candidates = [
-        ("Home", "icons/house.svg", home.clone()),
-        ("Desktop", "icons/monitor.svg", home.join("Desktop")),
-        ("Downloads", "icons/download.svg", home.join("Downloads")),
-        ("Documents", "icons/file-text.svg", home.join("Documents")),
-        ("Pictures", "icons/image.svg", home.join("Pictures")),
-        ("Videos", "icons/film.svg", home.join("Videos")),
-        ("Music", "icons/music.svg", home.join("Music")),
+        (en!("Home"), "icons/house.svg", home.clone()),
+        (en!("Desktop"), "icons/monitor.svg", home.join("Desktop")),
+        (
+            en!("Downloads"),
+            "icons/download.svg",
+            home.join("Downloads"),
+        ),
+        (
+            en!("Documents"),
+            "icons/file-text.svg",
+            home.join("Documents"),
+        ),
+        (en!("Pictures"), "icons/image.svg", home.join("Pictures")),
+        (en!("Videos"), "icons/film.svg", home.join("Videos")),
+        (en!("Music"), "icons/music.svg", home.join("Music")),
     ];
     candidates
         .into_iter()
@@ -415,11 +424,12 @@ pub fn format_duration(seconds: f64) -> String {
     }
 }
 
-pub fn plural(count: u64, one: &str, many: &str) -> String {
+/// A number of things in the language in force: `1 file`, `2,100 files`.
+pub fn plural(count: u64, one: &'static str, many: &'static str) -> String {
     if count == 1 {
-        format!("1 {one}")
+        format!("1 {}", t(one))
     } else {
-        format!("{} {many}", format_count(count))
+        format!("{} {}", format_count(count), t(many))
     }
 }
 

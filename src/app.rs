@@ -33,6 +33,7 @@ use crate::{
     instance,
     jump::Places,
     keys::Keys,
+    lang::{t, tf, tn},
     media, mft, ops, outside, pack,
     palette::Palette,
     pdf,
@@ -665,32 +666,32 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Action::Open => "Open",
-            Action::OpenWith => "Open with\u{2026}",
-            Action::Copy => "Copy",
-            Action::Cut => "Cut",
-            Action::Paste => "Paste",
-            Action::CopyAcross => "Copy to other pane",
-            Action::MoveAcross => "Move to other pane",
-            Action::Rename => "Rename",
-            Action::NewFolder => "New folder",
-            Action::Compress => "Compress to zip",
-            Action::Extract => "Extract here",
-            Action::Mark => "Mark for deletion",
-            Action::Recycle => "Move to Recycle Bin",
-            Action::DeleteForever => "Delete permanently",
-            Action::Undo => "Undo",
-            Action::Reveal => "Show in Explorer",
-            Action::ShellMenu => "Windows menu",
-            Action::Restore => "Restore",
-            Action::Checksums => "Checksums",
-            Action::Tags => "Tags",
-            Action::CopyPath => "Copy path",
-            Action::Terminal => "Open a terminal here",
-            Action::Properties => "Properties",
-            Action::Pin => "Pin to the rail",
-            Action::SelectAll => "Select all",
-            Action::Invert => "Invert selection",
+            Action::Open => t("Open"),
+            Action::OpenWith => t("Open with\u{2026}"),
+            Action::Copy => t("Copy"),
+            Action::Cut => t("Cut"),
+            Action::Paste => t("Paste"),
+            Action::CopyAcross => t("Copy to other pane"),
+            Action::MoveAcross => t("Move to other pane"),
+            Action::Rename => t("Rename"),
+            Action::NewFolder => t("New folder"),
+            Action::Compress => t("Compress to zip"),
+            Action::Extract => t("Extract here"),
+            Action::Mark => t("Mark for deletion"),
+            Action::Recycle => t("Move to Recycle Bin"),
+            Action::DeleteForever => t("Delete permanently"),
+            Action::Undo => t("Undo"),
+            Action::Reveal => t("Show in Explorer"),
+            Action::ShellMenu => t("Windows menu"),
+            Action::Restore => t("Restore"),
+            Action::Checksums => t("Checksums"),
+            Action::Tags => t("Tags"),
+            Action::CopyPath => t("Copy path"),
+            Action::Terminal => t("Open a terminal here"),
+            Action::Properties => t("Properties"),
+            Action::Pin => t("Pin to the rail"),
+            Action::SelectAll => t("Select all"),
+            Action::Invert => t("Invert selection"),
         }
     }
 
@@ -1010,6 +1011,7 @@ impl Estiba {
         let settings = Settings::load();
         crate::look::wear(settings.choices.theme, cx);
         crate::theme::set_text_size(settings.choices.text_size.percent());
+        crate::lang::speak(settings.choices.language.as_deref());
         let session = session.starting(&settings.choices, restarted);
         let (mut tabs, active, far) = Self::tabs_to_open(&session, asked);
         let running = Version::parse(update::RUNNING).filter(|_| update::ENABLED);
@@ -1680,7 +1682,7 @@ impl Estiba {
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.input = None;
         if self.in_bin() {
-            self.notice = Some("The Recycle Bin is always a list.".into());
+            self.notice = Some(t("The Recycle Bin is always a list.").into());
             return;
         }
         let tab = &mut self.tabs[self.active];
@@ -1944,8 +1946,8 @@ impl Estiba {
                             pdf.shown = Some(index);
                             this.old_pictures.extend(pdf.picture.replace(picture));
                         }
-                        Ok(_) => pdf.failed = Some(pdf::UNREADABLE),
-                        Err(why) => pdf.failed = Some(why),
+                        Ok(_) => pdf.failed = Some(t(pdf::UNREADABLE)),
+                        Err(why) => pdf.failed = Some(t(why)),
                     }
                 }
                 cx.notify();
@@ -2087,8 +2089,7 @@ impl Estiba {
             dir
         };
         if !self.can_show(&dir) {
-            self.notice =
-                Some(format!("{} is not a folder that can be opened.", dir.display()).into());
+            self.notice = Some(tf!("{} is not a folder that can be opened.", dir.display()).into());
             return;
         }
         let tab = &mut self.tabs[self.active];
@@ -2160,11 +2161,11 @@ impl Estiba {
             return;
         };
         if self.in_bin() {
-            self.notice = Some("Restore it with R to open it where it was.".into());
+            self.notice = Some(t("Restore it with R to open it where it was.").into());
         } else if self.opens_as_folder(&entry) {
             self.navigate(entry.path, None);
         } else if self.in_archive() {
-            self.notice = Some("Extract the archive to open what is in it.".into());
+            self.notice = Some(t("Extract the archive to open what is in it.").into());
         } else {
             cx.open_with_system(&entry.path);
         }
@@ -2672,9 +2673,9 @@ impl Estiba {
         self.confirm = None;
         self.deleting = true;
         self.notice = Some(if permanently {
-            "Deleting…".into()
+            t("Deleting…").into()
         } else {
-            "Moving to the Recycle Bin…".into()
+            t("Moving to the Recycle Bin…").into()
         });
         let started = SystemTime::now();
         cx.spawn(async move |this, cx| {
@@ -2747,25 +2748,40 @@ impl Estiba {
 
         self.notice = Some(match failures.first() {
             Some((path, reason)) if failures.len() == 1 => {
-                format!("Could not delete {}: {reason}", path.display()).into()
+                tf!("Could not delete {}: {}", path.display(), reason).into()
             }
-            Some((_, reason)) => format!(
-                "{} items could not be deleted. First problem: {reason}",
-                failures.len()
+            Some((_, reason)) => tf!(
+                "{} items could not be deleted. First problem: {}",
+                failures.len(),
+                reason
             )
             .into(),
             None => {
-                let what = files::plural(gone.len() as u64, "item", "items");
-                let amount = if freed > 0 {
-                    format!(", {}", files::format_size(freed))
-                } else {
-                    String::new()
-                };
-                if permanently {
-                    format!("Deleted {what}{amount}.").into()
-                } else {
-                    format!("Moved {what}{amount} to the Recycle Bin.").into()
+                let count = gone.len();
+                let amount = files::format_size(freed);
+                match (permanently, freed > 0) {
+                    (true, true) => {
+                        tn!(
+                            count,
+                            "Deleted {} item, {}.",
+                            "Deleted {} items, {}.",
+                            amount
+                        )
+                    }
+                    (true, false) => tn!(count, "Deleted {} item.", "Deleted {} items."),
+                    (false, true) => tn!(
+                        count,
+                        "Moved {} item, {} to the Recycle Bin.",
+                        "Moved {} items, {} to the Recycle Bin.",
+                        amount
+                    ),
+                    (false, false) => tn!(
+                        count,
+                        "Moved {} item to the Recycle Bin.",
+                        "Moved {} items to the Recycle Bin."
+                    ),
                 }
+                .into()
             }
         });
     }
@@ -2951,17 +2967,24 @@ impl Estiba {
             return;
         }
         if !clip::write(&paths, cut) {
-            self.notice = Some("Another program is using the clipboard. Try once more.".into());
+            self.notice = Some(t("Another program is using the clipboard. Try once more.").into());
             return;
         }
         self.clipboard_seen = clip::sequence();
         self.notice = Some(
-            format!(
-                "{} ready to {}. Ctrl+V pastes {} here or in another program.",
-                files::plural(paths.len() as u64, "item", "items"),
-                if cut { "move" } else { "copy" },
-                if paths.len() == 1 { "it" } else { "them" },
-            )
+            if cut {
+                tn!(
+                    paths.len(),
+                    "{} item ready to move. Ctrl+V pastes it here or in another program.",
+                    "{} items ready to move. Ctrl+V pastes them here or in another program."
+                )
+            } else {
+                tn!(
+                    paths.len(),
+                    "{} item ready to copy. Ctrl+V pastes it here or in another program.",
+                    "{} items ready to copy. Ctrl+V pastes them here or in another program."
+                )
+            }
             .into(),
         );
         self.clipboard = Some(Clip {
@@ -2997,7 +3020,7 @@ impl Estiba {
         self.sync_clipboard();
         let Some(clip) = &self.clipboard else {
             self.notice = Some(
-                "No files to paste. Copy with Ctrl+C or cut with Ctrl+X first, here or in another program."
+                t("No files to paste. Copy with Ctrl+C or cut with Ctrl+X first, here or in another program.")
                     .into(),
             );
             return;
@@ -3057,8 +3080,7 @@ impl Estiba {
         match CLASH_ANSWERS.get(answer).copied().flatten() {
             Some(clash) => self.queue_job(ask.kind, ask.sources, ask.folder, clash, cx),
             None => {
-                self.notice =
-                    Some(format!("Nothing was {}.", ask.kind.done().to_lowercase()).into());
+                self.notice = Some(ask.kind.nothing().into());
             }
         }
     }
@@ -3273,63 +3295,59 @@ impl Estiba {
         self.jobs.retain(|job| job.id != id);
         let count = outcome.done.len() as u64;
         let mut parts = Vec::new();
-        let verb = kind.done();
         if count > 0 {
-            parts.push(format!("{verb} {}.", files::plural(count, "item", "items")));
+            parts.push(kind.did(count));
         } else if outcome.failures.is_empty() && !outcome.cancelled {
-            parts.push(format!("Nothing was {}.", verb.to_lowercase()));
+            parts.push(kind.nothing().to_string());
         }
         if outcome.cancelled {
             parts.push(if count > 0 {
-                "Cancelled before the rest.".to_string()
+                t("Cancelled before the rest.").to_string()
             } else {
-                format!("Cancelled. Nothing was {}.", verb.to_lowercase())
+                format!("{} {}", t("Cancelled."), kind.nothing())
             });
         }
         if outcome.renamed > 0 {
-            parts.push(format!(
-                "{} got a number because the name was taken.",
-                files::plural(outcome.renamed as u64, "item", "items")
+            parts.push(tn!(
+                outcome.renamed,
+                "{} item got a number because the name was taken.",
+                "{} items got a number because the name was taken."
             ));
         }
         if outcome.skipped > 0 {
-            parts.push(format!(
-                "{} stayed where {} because the name was taken.",
-                files::plural(outcome.skipped as u64, "item", "items"),
-                if outcome.skipped == 1 {
-                    "it was"
-                } else {
-                    "they were"
-                },
+            parts.push(tn!(
+                outcome.skipped,
+                "{} item stayed where it was because the name was taken.",
+                "{} items stayed where they were because the name was taken."
             ));
         }
         if !outcome.replaced.is_empty() {
-            parts.push(format!(
-                "{} went to the Recycle Bin to make room.",
-                files::plural(outcome.replaced.len() as u64, "item", "items")
+            parts.push(tn!(
+                outcome.replaced.len(),
+                "{} item went to the Recycle Bin to make room.",
+                "{} items went to the Recycle Bin to make room."
             ));
         }
         if outcome.links_skipped > 0 {
-            parts.push(format!(
-                "{} left out.",
-                files::plural(
-                    outcome.links_skipped,
-                    "folder link was",
-                    "folder links were"
-                )
+            parts.push(tn!(
+                outcome.links_skipped,
+                "{} folder link was left out.",
+                "{} folder links were left out."
             ));
         }
         match outcome.failures.as_slice() {
             [] => {}
-            [(path, reason)] => parts.push(format!(
-                "{} stayed where it was: {reason}",
+            [(path, reason)] => parts.push(tf!(
+                "{} stayed where it was: {}",
                 path.file_name()
                     .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
+                    .to_string_lossy(),
+                reason
             )),
-            [(_, reason), ..] => parts.push(format!(
-                "{} items stayed where they were. First problem: {reason}",
-                outcome.failures.len()
+            [(_, reason), ..] => parts.push(tf!(
+                "{} items stayed where they were. First problem: {}",
+                outcome.failures.len(),
+                reason
             )),
         }
         let told = pack::notice(kind, &outcome).unwrap_or_else(|| parts.join(" "));
@@ -3425,16 +3443,20 @@ impl Estiba {
                         );
                     }
                     Err(error) => {
-                        this.notice = Some(match error.kind() {
-                            std::io::ErrorKind::AlreadyExists => {
-                                format!("There is already something named \u{201c}{name}\u{201d} here.")
+                        this.notice = Some(
+                            match error.kind() {
+                                std::io::ErrorKind::AlreadyExists => tf!(
+                                    "There is already something named \u{201c}{}\u{201d} here.",
+                                    name
+                                ),
+                                std::io::ErrorKind::PermissionDenied => {
+                                    t("Windows does not allow renaming this. It may be in use.")
+                                        .to_string()
+                                }
+                                _ => tf!("Could not rename: {}", error),
                             }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "Windows does not allow renaming this. It may be in use.".to_string()
-                            }
-                            _ => format!("Could not rename: {error}"),
-                        }
-                        .into());
+                            .into(),
+                        );
                         this.reload_tab(None);
                     }
                 }
@@ -3536,31 +3558,26 @@ impl Estiba {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let mut notice = if done.is_empty() {
-                    "Nothing was renamed.".to_string()
+                    t("Nothing was renamed.").to_string()
                 } else {
-                    format!(
-                        "Renamed {}.",
-                        files::plural(done.len() as u64, "item", "items")
-                    )
+                    tn!(done.len(), "Renamed {} item.", "Renamed {} items.")
                 };
                 if let Some((_, error)) = failures.first() {
-                    notice.push_str(&format!(
-                        " {} kept {}: {}",
-                        files::plural(failures.len() as u64, "item", "items"),
-                        if failures.len() == 1 {
-                            "its name"
-                        } else {
-                            "their names"
-                        },
-                        match error.kind() {
-                            std::io::ErrorKind::AlreadyExists => {
-                                "the new one was taken.".to_string()
-                            }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "Windows did not allow it. It may be in use.".to_string()
-                            }
-                            _ => error.to_string(),
+                    let why = match error.kind() {
+                        std::io::ErrorKind::AlreadyExists => {
+                            t("the new one was taken.").to_string()
                         }
+                        std::io::ErrorKind::PermissionDenied => {
+                            t("Windows did not allow it. It may be in use.").to_string()
+                        }
+                        _ => error.to_string(),
+                    };
+                    notice.push(' ');
+                    notice.push_str(&tn!(
+                        failures.len(),
+                        "{} item kept its name: {}",
+                        "{} items kept their names: {}",
+                        why
                     ));
                 }
                 this.notice = Some(notice.into());
@@ -3623,9 +3640,9 @@ impl Estiba {
                         this.notice = Some(
                             match error.kind() {
                                 std::io::ErrorKind::PermissionDenied => {
-                                    "Windows does not allow new folders here.".to_string()
+                                    t("Windows does not allow new folders here.").to_string()
                                 }
-                                _ => format!("Could not create a folder: {error}"),
+                                _ => tf!("Could not create a folder: {}", error),
                             }
                             .into(),
                         );
@@ -3641,11 +3658,11 @@ impl Estiba {
     /// Recycle Bin. A copy is undone by sending the copies to the Recycle Bin.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         if !self.jobs.is_empty() || self.deleting {
-            self.notice = Some("Wait for the running operation to finish.".into());
+            self.notice = Some(t("Wait for the running operation to finish.").into());
             return;
         }
         let Some(step) = self.undo.pop() else {
-            self.notice = Some("Nothing to undo.".into());
+            self.notice = Some(t("Nothing to undo.").into());
             return;
         };
         self.release_media();
@@ -3710,10 +3727,7 @@ impl Estiba {
                 let paths: Vec<PathBuf> =
                     self.targets().into_iter().map(|entry| entry.path).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(outside::as_text(&paths)));
-                self.notice = Some(match paths.len() {
-                    1 => "Path copied.".into(),
-                    count => format!("{count} paths copied.").into(),
-                });
+                self.notice = Some(tn!(paths.len(), "Path copied.", "{} paths copied.").into());
             }
             Action::Terminal => {
                 let dir = self.tab().dir.clone();
@@ -3723,7 +3737,7 @@ impl Estiba {
                         .await;
                     if started.is_err() {
                         let _ = this.update(cx, |this, cx| {
-                            this.notice = Some("Windows could not start a terminal.".into());
+                            this.notice = Some(t("Windows could not start a terminal.").into());
                             cx.notify();
                         });
                     }
@@ -3879,13 +3893,13 @@ impl Estiba {
     }
 
     fn begin_scan(&mut self, root: PathBuf, from_table: bool, cx: &mut Context<Self>) {
-        if let Some(place) = special::name(&root) {
-            self.notice = Some(format!("The {place} is not a folder a scan can measure.").into());
+        if special::is_bin(&root) {
+            self.notice = Some(t("The Recycle Bin is not a folder a scan can measure.").into());
             return;
         }
         if self.off_disk(&root) {
             self.notice =
-                Some("A scan measures folders on disk, not what is in an archive.".into());
+                Some(t("A scan measures folders on disk, not what is in an archive.").into());
             return;
         }
         self.stop_scan();
@@ -4367,7 +4381,7 @@ impl Estiba {
                         return Ok(None);
                     }
                     let folder = settings::downloads_folder()
-                        .ok_or("Windows did not say where app data is kept.")?;
+                        .ok_or(t("Windows did not say where app data is kept."))?;
                     update::download(&release, update::ARCH, &folder, &worker)
                         .map(Some)
                         .map_err(|error| format!("{error:#}"))
@@ -4498,7 +4512,7 @@ impl Estiba {
             return;
         };
         if self.deleting {
-            self.notice = Some("Wait for the deletion to finish before restarting.".into());
+            self.notice = Some(t("Wait for the deletion to finish before restarting.").into());
             return;
         }
         let (version, file) = (version.clone(), file.clone());
@@ -4528,7 +4542,7 @@ impl Estiba {
                     }
                     Err(error) => {
                         this.updates.state = UpdateState::Failed {
-                            message: format!("The update could not be installed: {error}").into(),
+                            message: tf!("The update could not be installed: {}", error).into(),
                         };
                     }
                 }
@@ -4542,34 +4556,36 @@ impl Estiba {
     pub fn update_status(&self) -> String {
         let updates = &self.updates;
         if updates.running.is_none() {
-            return "This build did not come from a release, so it does not update itself."
+            return t("This build did not come from a release, so it does not update itself.")
                 .to_string();
         }
         match &updates.state {
-            UpdateState::Restarting => "Restarting\u{2026}".to_string(),
+            UpdateState::Restarting => t("Restarting\u{2026}").to_string(),
             UpdateState::Downloading { version, progress } => {
                 let done = progress.done.load(Ordering::Relaxed);
                 let total = progress.total.load(Ordering::Relaxed);
-                format!(
-                    "Downloading {version}: {} of {}",
+                tf!(
+                    "Downloading {}: {} of {}",
+                    version,
                     files::format_size(done),
                     files::format_size(total)
                 )
             }
             UpdateState::Ready { version, .. } => {
-                format!("{version} is downloaded and checked. Restart to use it.")
+                tf!("{} is downloaded and checked. Restart to use it.", version)
             }
-            UpdateState::Blocked { version } => format!(
-                "{version} is out, but Windows does not let Estiba write to the folder it runs from, so it cannot replace itself. Download it from the release page."
+            UpdateState::Blocked { version } => tf!(
+                "{} is out, but Windows does not let Estiba write to the folder it runs from, so it cannot replace itself. Download it from the release page.",
+                version
             ),
             UpdateState::Failed { message } => message.to_string(),
-            UpdateState::Idle if updates.checking => "Checking\u{2026}".to_string(),
+            UpdateState::Idle if updates.checking => t("Checking\u{2026}").to_string(),
             UpdateState::Idle => match (&updates.check_error, updates.checked) {
-                (Some(error), _) => format!("Could not check. {error}"),
+                (Some(error), _) => tf!("Could not check. {}", error),
                 (None, Some(checked)) => {
-                    format!("Up to date. Checked at {}.", files::format_clock(checked))
+                    tf!("Up to date. Checked at {}.", files::format_clock(checked))
                 }
-                (None, None) => "Not checked yet.".to_string(),
+                (None, None) => t("Not checked yet.").to_string(),
             },
         }
     }
@@ -5116,9 +5132,11 @@ impl Estiba {
                 if let Some(entry) = self.disk_node().and_then(|node| self.node_entry(node)) {
                     if entry.is_dir && self.scan_is_live() {
                         self.notice = Some(
-                            "This folder is still being measured. Delete it when the scan is \
-                             done, or mark it with M."
-                                .into(),
+                            t(
+                                "This folder is still being measured. Delete it when the scan is \
+                               done, or mark it with M.",
+                            )
+                            .into(),
                         );
                     } else if shift {
                         self.ask_permanent_delete(vec![entry.path], entry.size);
@@ -5323,10 +5341,10 @@ pub fn read_error(error: &std::io::Error) -> String {
         // What an archive says of itself is a sentence already.
         std::io::ErrorKind::InvalidData => error.to_string(),
         std::io::ErrorKind::PermissionDenied => {
-            "Windows keeps this folder closed to your account.".to_string()
+            t("Windows keeps this folder closed to your account.").to_string()
         }
-        std::io::ErrorKind::NotFound => "This folder no longer exists.".to_string(),
-        _ => format!("This folder could not be read: {error}"),
+        std::io::ErrorKind::NotFound => t("This folder no longer exists.").to_string(),
+        _ => tf!("This folder could not be read: {}", error),
     }
 }
 
@@ -5397,11 +5415,11 @@ fn undo_step(step: Undo) -> (Change, String) {
                     renamed: vec![(to, back.clone())],
                     select: Some(back),
                 },
-                format!("Renamed back to {}.", name(&from)),
+                tf!("Renamed back to {}.", name(&from)),
             ),
             Err(error) => (
                 Change::default(),
-                format!("Could not rename {} back: {error}", name(&to)),
+                tf!("Could not rename {} back: {}", name(&to), error),
             ),
         },
         Undo::Renames(pairs) => {
@@ -5410,14 +5428,13 @@ fn undo_step(step: Undo) -> (Change, String) {
                 .map(|(from, to)| (to.clone(), name(from)))
                 .collect();
             let (done, failures) = ops::rename_all(&back);
-            let mut message = format!(
-                "Gave {} back.",
-                files::plural(done.len() as u64, "name", "names")
-            );
+            let mut message = tn!(done.len(), "Gave {} name back.", "Gave {} names back.");
             if !failures.is_empty() {
-                message.push_str(&format!(
-                    " {} could not be renamed back.",
-                    files::plural(failures.len() as u64, "item", "items")
+                message.push(' ');
+                message.push_str(&tn!(
+                    failures.len(),
+                    "{} item could not be renamed back.",
+                    "{} items could not be renamed back."
                 ));
             }
             (
@@ -5436,11 +5453,11 @@ fn undo_step(step: Undo) -> (Change, String) {
                     gone: vec![path.clone()],
                     ..Change::default()
                 },
-                format!("Removed {}.", name(&path)),
+                tf!("Removed {}.", name(&path)),
             ),
             Err(_) => (
                 Change::default(),
-                format!("{} is not empty any more, so it stays.", name(&path)),
+                tf!("{} is not empty any more, so it stays.", name(&path)),
             ),
         },
         Undo::Transfer {
@@ -5455,11 +5472,12 @@ fn undo_step(step: Undo) -> (Change, String) {
             let failures = delete_paths(&copies, false);
             let gone: Vec<PathBuf> = copies.into_iter().filter(|copy| !copy.exists()).collect();
             let notice = match failures.first() {
-                Some((_, reason)) => format!("Could not take every copy back: {reason}"),
+                Some((_, reason)) => tf!("Could not take every copy back: {}", reason),
                 None => pack::undone(kind, gone.len() as u64).unwrap_or_else(|| {
-                    format!(
-                        "Undid the copy: moved {} to the Recycle Bin.",
-                        files::plural(gone.len() as u64, "copy", "copies")
+                    tn!(
+                        gone.len(),
+                        "Undid the copy: moved {} copy to the Recycle Bin.",
+                        "Undid the copy: moved {} copies to the Recycle Bin."
                     )
                 }),
             };
@@ -5476,7 +5494,7 @@ fn undo_step(step: Undo) -> (Change, String) {
             pairs,
         } => {
             let mut change = Change::default();
-            let mut stuck = 0;
+            let mut stuck = 0u64;
             for (from, to) in pairs {
                 let back = fs::symlink_metadata(&from).is_err()
                     && (fs::rename(&to, &from).is_ok()
@@ -5504,14 +5522,16 @@ fn undo_step(step: Undo) -> (Change, String) {
                 }
             }
             let notice = if stuck == 0 {
-                format!(
-                    "Moved {} back.",
-                    files::plural(change.appeared.len() as u64, "item", "items")
+                tn!(
+                    change.appeared.len(),
+                    "Moved {} item back.",
+                    "Moved {} items back."
                 )
             } else {
-                format!(
-                    "{} could not go back: the place is taken or the item is gone.",
-                    files::plural(stuck, "item", "items")
+                tn!(
+                    stuck,
+                    "{} item could not go back: the place is taken or the item is gone.",
+                    "{} items could not go back: the place is taken or the item is gone."
                 )
             };
             (change, notice)
@@ -5542,12 +5562,13 @@ fn undo_step(step: Undo) -> (Change, String) {
             let restored = trash::os_limited::restore_all(found.into_values());
             let back: Vec<PathBuf> = paths.into_iter().filter(|path| path.exists()).collect();
             let notice = match restored {
-                Ok(()) if !back.is_empty() => format!(
-                    "Restored {} from the Recycle Bin.",
-                    files::plural(back.len() as u64, "item", "items")
+                Ok(()) if !back.is_empty() => tn!(
+                    back.len(),
+                    "Restored {} item from the Recycle Bin.",
+                    "Restored {} items from the Recycle Bin."
                 ),
-                Ok(()) => "Nothing to restore: the Recycle Bin no longer has it.".to_string(),
-                Err(error) => format!("Could not restore from the Recycle Bin: {error}"),
+                Ok(()) => t("Nothing to restore: the Recycle Bin no longer has it.").to_string(),
+                Err(error) => tf!("Could not restore from the Recycle Bin: {}", error),
             };
             (
                 Change {
@@ -5600,17 +5621,19 @@ fn measure_changes(mut paths: Vec<(PathBuf, bool)>) -> Vec<(PathBuf, Option<Scan
 fn scan_from_table(root: &Path, progress: &Progress) -> (Option<Scan>, Option<SharedString>) {
     match mft::scan(root, progress) {
         Ok(scan) => (scan, None),
-        Err(mft::Failed::Declined) => {
-            (None, Some("A fast scan needs administrator rights.".into()))
-        }
+        Err(mft::Failed::Declined) => (
+            None,
+            Some(t("A fast scan needs administrator rights.").into()),
+        ),
         Err(mft::Failed::Unreadable(error)) => {
             progress.files.store(0, Ordering::Relaxed);
             progress.bytes.store(0, Ordering::Relaxed);
             let scan = scan::scan(root, progress);
             let notice = scan.is_some().then(|| {
-                format!(
-                    "Scanned folder by folder: the file table of {} could not be read ({error}).",
-                    files::place_name(root)
+                tf!(
+                    "Scanned folder by folder: the file table of {} could not be read ({}).",
+                    files::place_name(root),
+                    error
                 )
                 .into()
             });
@@ -5636,7 +5659,7 @@ fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> 
     };
     for path in paths {
         let result = if lost.contains(path) {
-            Err("There is no Recycle Bin there.".to_string())
+            Err(t("There is no Recycle Bin there.").to_string())
         } else if !permanently {
             trash::delete(path).map_err(|error| error.to_string())
         } else if path.is_dir() {

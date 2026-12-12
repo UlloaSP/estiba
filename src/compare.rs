@@ -19,7 +19,8 @@ use rayon::prelude::*;
 
 use crate::{
     app::{Estiba, Mode},
-    files::{self, Entry},
+    files::Entry,
+    lang::{t, tn},
     ops,
     theme::Category,
 };
@@ -94,9 +95,9 @@ impl Way {
 
     pub fn label(self) -> &'static str {
         match self {
-            Way::Both => "Both ways",
-            Way::ToRight => "To the right",
-            Way::ToLeft => "To the left",
+            Way::Both => t("Both ways"),
+            Way::ToRight => t("To the right"),
+            Way::ToLeft => t("To the left"),
         }
     }
 }
@@ -288,9 +289,13 @@ pub fn compare(left: &Path, right: &Path, progress: &Progress) -> Compared {
 /// Why two folders cannot be compared, or `None` when they can.
 pub fn problem(left: &Path, right: &Path) -> Option<&'static str> {
     if left == right {
-        Some("Both panes show the same folder. Open another one in one of them to compare.")
+        Some(t(
+            "Both panes show the same folder. Open another one in one of them to compare.",
+        ))
     } else if left.starts_with(right) || right.starts_with(left) {
-        Some("One of the folders is inside the other, so there is nothing to compare.")
+        Some(t(
+            "One of the folders is inside the other, so there is nothing to compare.",
+        ))
     } else {
         None
     }
@@ -416,11 +421,11 @@ impl Estiba {
         }
         let Some((left, right)) = self.panes_to_compare() else {
             self.notice =
-                Some("Open a second pane with F3: the folders of the two are compared.".into());
+                Some(t("Open a second pane with F3: the folders of the two are compared.").into());
             return;
         };
         if crate::special::is_bin(&left) || crate::special::is_bin(&right) {
-            self.notice = Some("The Recycle Bin is not a folder to compare with.".into());
+            self.notice = Some(t("The Recycle Bin is not a folder to compare with.").into());
             return;
         }
         if let Some(problem) = problem(&left, &right) {
@@ -544,7 +549,7 @@ impl Estiba {
             );
         }
         if queued == 0 {
-            self.notice = Some("There was nothing to copy.".into());
+            self.notice = Some(t("There was nothing to copy.").into());
             self.compare = Some(comparison);
         }
     }
@@ -587,11 +592,12 @@ impl Estiba {
         let count = entries.len() as u64;
         self.toggle_marks(entries, cx);
         self.notice = Some(if count == 0 {
-            "They are on the deletion list already.".into()
+            t("They are on the deletion list already.").into()
         } else {
-            format!(
-                "{} on the deletion list. Nothing is deleted until you review it there.",
-                files::plural(count, "item", "items")
+            tn!(
+                count,
+                "{} item on the deletion list. Nothing is deleted until you review it there.",
+                "{} items on the deletion list. Nothing is deleted until you review it there."
             )
             .into()
         });

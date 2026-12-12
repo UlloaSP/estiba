@@ -14,6 +14,7 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
+use crate::lang::{t, tf};
 use crate::scan::{self, RawDir, RawFile, Scan};
 
 const COLUMNS: &str = "File Name,Size,Allocated,Modified,Attributes,Files,Folders";
@@ -159,7 +160,7 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
         match input.read_until(b'\n', &mut bytes) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(error) => return Err(format!("The file could not be read: {error}.")),
+            Err(error) => return Err(tf!("The file could not be read: {}.", error)),
         }
         let text = String::from_utf8_lossy(&bytes);
         let line = text
@@ -208,7 +209,7 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
                 };
                 places.push((name.clone(), tree));
             } else if places.is_empty() {
-                return Err("The first row has to be the folder that was scanned.".into());
+                return Err(t("The first row has to be the folder that was scanned.").into());
             }
             continue;
         };
@@ -237,7 +238,7 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
     }
 
     if columns.is_none() {
-        return Err("This is not a scan: the line that names the columns is missing.".into());
+        return Err(t("This is not a scan: the line that names the columns is missing.").into());
     }
     // "C:\" stays as it is. Anything longer loses the backslash that marks it
     // as a folder.
@@ -262,7 +263,7 @@ pub fn read_csv(mut input: impl BufRead, written: SystemTime) -> Result<Scan, St
         scan::assemble(PathBuf::new(), several, files)
     } else {
         let Some((root, tree)) = places.pop() else {
-            return Err("This scan has no rows.".into());
+            return Err(t("This scan has no rows.").into());
         };
         let root = named(&root);
         scan::assemble(PathBuf::from(&root), tree.into_raw(root.into()), files)

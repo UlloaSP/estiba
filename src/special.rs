@@ -19,6 +19,7 @@ use crate::{
     app::{Action, Estiba, Preview, TEXT_PREVIEW_BYTES, Tab, has_extension, is_previewable_image},
     archive, deleted,
     files::{self, Entry},
+    lang::{t, tf, tn},
     listing::NOT_ON_THIS_DISK,
     ops, recycle,
     theme::Category,
@@ -38,7 +39,7 @@ pub fn is_bin(path: &Path) -> bool {
 
 /// What a tab and a crumb call a place that is not a folder on disk.
 pub fn name(path: &Path) -> Option<&'static str> {
-    is_bin(path).then_some("Recycle Bin")
+    is_bin(path).then_some(t("Recycle Bin"))
 }
 
 /// The folder above, for the places that have one.
@@ -372,9 +373,13 @@ impl Estiba {
     /// it is not a folder on disk.
     pub fn place_refuses(&self) -> Option<&'static str> {
         if self.in_bin() {
-            Some("Nothing can be put into the Recycle Bin from here. Delete it where it is.")
+            Some(t(
+                "Nothing can be put into the Recycle Bin from here. Delete it where it is.",
+            ))
         } else if self.in_archive() {
-            Some("An archive is only read here. Nothing in it can be changed.")
+            Some(t(
+                "An archive is only read here. Nothing in it can be changed.",
+            ))
         } else {
             None
         }
@@ -384,7 +389,7 @@ impl Estiba {
     /// has a say in it.
     pub fn place_note(&self) -> Option<&'static str> {
         self.in_archive()
-            .then_some("In an archive. Extract it to open this file.")
+            .then_some(t("In an archive. Extract it to open this file."))
     }
 
     /// Whether what is selected, or else what is under the cursor, can be
@@ -420,22 +425,23 @@ impl Estiba {
             return;
         }
         let dir = &self.tab().dir;
-        let folder = if self.in_archive() {
-            let root = self.special.archives.root_of(dir);
-            root.and_then(Path::parent).map(Path::to_path_buf)
-        } else if targets.iter().any(|entry| entry.cloud) {
-            self.notice = Some(
-                "An archive in the cloud is not extracted: Estiba does not download it. Open \
-                 it or copy it, and it comes down."
-                    .into(),
+        let folder =
+            if self.in_archive() {
+                let root = self.special.archives.root_of(dir);
+                root.and_then(Path::parent).map(Path::to_path_buf)
+            } else if targets.iter().any(|entry| entry.cloud) {
+                self.notice = Some(
+                t("An archive in the cloud is not extracted: Estiba does not download it. Open \
+                   it or copy it, and it comes down.")
+                .into(),
             );
-            return;
-        } else if !self.can_extract() {
-            self.notice = Some("Only a zip, a 7z or a tar can be extracted.".into());
-            return;
-        } else {
-            Some(dir.clone())
-        };
+                return;
+            } else if !self.can_extract() {
+                self.notice = Some(t("Only a zip, a 7z or a tar can be extracted.").into());
+                return;
+            } else {
+                Some(dir.clone())
+            };
         let Some(folder) = folder else {
             return;
         };
@@ -447,13 +453,12 @@ impl Estiba {
     /// Whether the pane with the keys is somewhere with no folders to look
     /// below, which it then says.
     pub fn nothing_below(&mut self) -> bool {
-        let place = name(&self.tab().dir);
-        if let Some(place) = place {
-            self.notice = Some(format!("The {place} has no folders to look below.").into());
+        if self.in_bin() {
+            self.notice = Some(t("The Recycle Bin has no folders to look below.").into());
         } else if self.in_archive() {
-            self.notice = Some("Estiba does not look below a folder of an archive.".into());
+            self.notice = Some(t("Estiba does not look below a folder of an archive.").into());
         }
-        place.is_some() || self.in_archive()
+        self.in_bin() || self.in_archive()
     }
 
     /// Whether `action` can run where the pane with the keys is, for the
@@ -498,17 +503,17 @@ impl Estiba {
     pub fn empty_message(&self, tab: &Tab) -> String {
         let bin = &self.special.bin;
         if !tab.filter.is_empty() {
-            format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
+            tf!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
         } else if self.special.archives.reading(&tab.dir) {
-            "Reading the archive\u{2026}".to_string()
+            t("Reading the archive\u{2026}").to_string()
         } else if !is_bin(&tab.dir) {
-            "This folder is empty.".to_string()
+            t("This folder is empty.").to_string()
         } else if let Some(error) = &bin.error {
-            format!("The Recycle Bin could not be read: {error}")
+            tf!("The Recycle Bin could not be read: {}", error)
         } else if bin.read {
-            "The Recycle Bin is empty.".to_string()
+            t("The Recycle Bin is empty.").to_string()
         } else {
-            "Reading the Recycle Bin\u{2026}".to_string()
+            t("Reading the Recycle Bin\u{2026}").to_string()
         }
     }
 
@@ -766,7 +771,7 @@ impl Estiba {
             return;
         }
         self.special.bin.busy = true;
-        self.notice = Some("Restoring\u{2026}".into());
+        self.notice = Some(t("Restoring\u{2026}").into());
         cx.spawn(async move |this, cx| {
             let restored = cx
                 .background_spawn(async move { recycle::restore(&items) })
@@ -794,7 +799,7 @@ impl Estiba {
         }
         self.release_media();
         self.deleting = true;
-        self.notice = Some("Deleting\u{2026}".into());
+        self.notice = Some(t("Deleting\u{2026}").into());
         let started = SystemTime::now();
         cx.spawn(async move |this, cx| {
             let (items, gone, failure) = cx
@@ -819,16 +824,19 @@ impl Estiba {
                 this.notice = Some(
                     match failure {
                         Some(reason) if gone.is_empty() => {
-                            format!("Nothing was deleted: {reason}")
+                            tf!("Nothing was deleted: {}", reason)
                         }
-                        Some(reason) => format!(
-                            "Deleted {} of {}. The rest stayed: {reason}",
+                        Some(reason) => tn!(
+                            items.len(),
+                            "Deleted {1} of {0} item. The rest stayed: {2}",
+                            "Deleted {1} of {0} items. The rest stayed: {2}",
                             gone.len(),
-                            files::plural(items.len() as u64, "item", "items")
+                            reason
                         ),
-                        None => format!(
-                            "Deleted {}, {}, for good.",
-                            files::plural(gone.len() as u64, "item", "items"),
+                        None => tn!(
+                            gone.len(),
+                            "Deleted {} item, {}, for good.",
+                            "Deleted {} items, {}, for good.",
                             files::format_size(freed)
                         ),
                     }
@@ -849,50 +857,39 @@ pub(crate) fn list_archive(archive: &Path) -> Result<Vec<archive::Item>, String>
     let in_cloud =
         fs::metadata(archive).is_ok_and(|meta| meta.file_attributes() & NOT_ON_THIS_DISK != 0);
     if in_cloud {
-        return Err(
+        return Err(t(
             "This archive is in the cloud, not on this disk. Estiba does not download it to \
-             look inside: open it, or copy it, and it comes down."
-                .to_string(),
-        );
+             look inside: open it, or copy it, and it comes down.",
+        )
+        .to_string());
     }
-    archive::list(archive).map_err(|error| format!("This archive could not be read: {error}"))
+    archive::list(archive).map_err(|error| tf!("This archive could not be read: {}", error))
 }
 
 fn restore_notice(restored: &recycle::Restored) -> String {
     let mut parts = Vec::new();
     let back = restored.back.len() as u64;
     if back > 0 {
-        parts.push(format!(
-            "Restored {}.",
-            files::plural(back, "item", "items")
-        ));
+        parts.push(tn!(back, "Restored {} item.", "Restored {} items."));
     }
     if restored.taken > 0 {
-        parts.push(format!(
-            "{} stayed in the Recycle Bin: something has {} where {}.",
-            files::plural(restored.taken as u64, "item", "items"),
-            if restored.taken == 1 {
-                "its name"
-            } else {
-                "their names"
-            },
-            if restored.taken == 1 {
-                "it was"
-            } else {
-                "they were"
-            },
+        parts.push(tn!(
+            restored.taken,
+            "{} item stayed in the Recycle Bin: something has its name where it was.",
+            "{} items stayed in the Recycle Bin: something has their names where they were."
         ));
     }
     match restored.failures.as_slice() {
         [] => {}
-        [(name, reason)] => parts.push(format!("{name} could not go back: {reason}")),
-        [(_, reason), ..] => parts.push(format!(
-            "{} items could not go back. First problem: {reason}",
-            restored.failures.len()
+        [(name, reason)] => parts.push(tf!("{} could not go back: {}", name, reason)),
+        [(_, reason), ..] => parts.push(tf!(
+            "{} items could not go back. First problem: {}",
+            restored.failures.len(),
+            reason
         )),
     }
     if parts.is_empty() {
-        parts.push("Nothing was restored.".to_string());
+        parts.push(t("Nothing was restored.").to_string());
     }
     parts.join(" ")
 }

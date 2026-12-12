@@ -15,6 +15,8 @@ use std::{
 
 use chrono::TimeZone;
 
+use crate::lang::{en, t};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Zip,
@@ -44,7 +46,7 @@ fn kind_of_file(archive: &Path) -> Result<Kind, String> {
     archive
         .file_name()
         .and_then(|name| kind_of(&name.to_string_lossy()))
-        .ok_or_else(|| "This is not an archive Estiba can read.".to_string())
+        .ok_or_else(|| t("This is not an archive Estiba can read.").to_string())
 }
 
 /// Something in an archive.
@@ -293,7 +295,7 @@ fn each_zip(
             }
         };
         if item.locked {
-            return Err(LOCKED.to_string());
+            return Err(t(LOCKED).to_string());
         }
         let mut entry = zip.by_index(index).map_err(said)?;
         if !take(&item, &mut entry).map_err(said)? {
@@ -438,10 +440,10 @@ fn start_of(data: impl Read, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-const LOCKED: &str = "It is locked with a password, and Estiba does not ask for one.";
+const LOCKED: &str = en!("It is locked with a password, and Estiba does not ask for one.");
 
 fn not_there() -> String {
-    "The archive has no such file.".to_string()
+    t("The archive has no such file.").to_string()
 }
 
 #[cfg(test)]

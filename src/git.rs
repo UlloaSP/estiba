@@ -20,6 +20,7 @@ use gpui::{AppContext, Context};
 use crate::{
     app::{Estiba, Mode},
     files,
+    lang::t,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -57,13 +58,13 @@ impl State {
 
     pub fn words(self) -> &'static str {
         match self {
-            State::Inside => "Changes inside",
-            State::Modified => "Modified",
-            State::Staged => "Modified, staged",
-            State::Added => "Added",
-            State::Untracked => "Not tracked",
-            State::Conflict => "In conflict",
-            State::Ignored => "Ignored",
+            State::Inside => t("Changes inside"),
+            State::Modified => t("Modified"),
+            State::Staged => t("Modified, staged"),
+            State::Added => t("Added"),
+            State::Untracked => t("Not tracked"),
+            State::Conflict => t("In conflict"),
+            State::Ignored => t("Ignored"),
         }
     }
 }

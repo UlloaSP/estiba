@@ -13,6 +13,8 @@ use windows::{
     core::PCWSTR,
 };
 
+use crate::lang::t;
+
 /// Something in the Recycle Bin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -125,7 +127,7 @@ pub fn restore(items: &[Item]) -> Restored {
             }
             Ok(()) => restored
                 .failures
-                .push((item.name.clone(), "Windows did not put it back.".into())),
+                .push((item.name.clone(), t("Windows did not put it back.").into())),
             Err(error) => restored
                 .failures
                 .push((item.name.clone(), error.to_string())),

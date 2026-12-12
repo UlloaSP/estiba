@@ -54,6 +54,9 @@ pub struct Choices {
     pub space: OnSpace,
     pub theme: Look,
     pub text_size: TextSize,
+    /// The language, by the code `lang.rs` has for it. `None` is the one
+    /// Windows is in.
+    pub language: Option<String>,
 }
 
 /// What a start opens.
@@ -283,6 +286,7 @@ mod tests {
                 space: OnSpace::Look,
                 theme: Look::Windows,
                 text_size: TextSize::Larger,
+                language: Some("es".to_string()),
             },
         };
         write(&path, &settings).unwrap();

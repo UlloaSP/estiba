@@ -26,6 +26,7 @@ use windows::{
 
 use crate::{
     files::format_size,
+    lang::t,
     scan::Scan,
     theme::{self, GROUP_1, GROUP_2, HOLD, LINE_2, TEXT, TEXT_2, TILE_TEXT, Theme},
     treemap::{FREE_SPACE, Rect, Tile, TileKind},
@@ -335,7 +336,7 @@ fn draw_in(
                 if rect.w >= 58. && rect.h >= 34. {
                     let width = rect.w - 10.;
                     canvas.text(
-                        "Free space",
+                        t("Free space"),
                         rect.x + 5.,
                         rect.y + 3.,
                         width,

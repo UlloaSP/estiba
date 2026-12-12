@@ -29,11 +29,13 @@ use windows::{
     core::{GUID, HSTRING, IUnknown, Interface, PWSTR},
 };
 
-pub const UNREADABLE: &str = "Windows could not read the text of this document.";
-pub const LOCKED: &str = "This document asks for a password.";
-pub const WORDLESS: &str = "This document has no text.";
+use crate::lang::en;
+
+pub const UNREADABLE: &str = en!("Windows could not read the text of this document.");
+pub const LOCKED: &str = en!("This document asks for a password.");
+pub const WORDLESS: &str = en!("This document has no text.");
 /// What a read that was told to stop comes back with. Nobody shows it.
-pub const STOPPED: &str = "Stopped.";
+pub const STOPPED: &str = en!("Stopped.");
 
 /// The most text taken from a document. A longer one shows its start.
 const MOST_LETTERS: usize = 200_000;

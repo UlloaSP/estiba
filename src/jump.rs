@@ -11,6 +11,7 @@ use gpui::{AppContext as _, Context, ScrollStrategy, UniformListScrollHandle};
 
 use crate::{
     app::{Estiba, Mode},
+    lang::{t, tf},
     places::{self, Visited},
     settings::Settings,
     special,
@@ -196,8 +197,8 @@ impl Estiba {
     /// Keeps the open folder in the rail, or takes it out again.
     pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
         let folder = self.tab().dir.clone();
-        if let Some(place) = special::name(&folder) {
-            self.notice = Some(format!("The {place} is always in the rail.").into());
+        if special::is_bin(&folder) {
+            self.notice = Some(t("The Recycle Bin is always in the rail.").into());
             return;
         }
         if let Some(fixed) = self
@@ -205,7 +206,7 @@ impl Estiba {
             .iter()
             .find(|bookmark| places::same(&bookmark.path, &folder))
         {
-            self.notice = Some(format!("{} is always in the rail.", fixed.label).into());
+            self.notice = Some(tf!("{} is always in the rail.", t(fixed.label)).into());
             return;
         }
         let name = places::name_of(&folder);
@@ -217,11 +218,11 @@ impl Estiba {
         self.notice = Some(match at {
             Some(index) => {
                 self.places.own.remove(index);
-                format!("{name} is no longer a bookmark.").into()
+                tf!("{} is no longer a bookmark.", name).into()
             }
             None => {
                 self.places.own.push(folder);
-                format!("{name} is now a bookmark.").into()
+                tf!("{} is now a bookmark.", name).into()
             }
         });
         self.keep_bookmarks(cx);
@@ -252,7 +253,7 @@ impl Estiba {
                 .iter()
                 .find(|bookmark| places::same(&bookmark.path, &path))
         {
-            self.notice = Some(format!("{} is always in the rail.", fixed.label).into());
+            self.notice = Some(tf!("{} is always in the rail.", t(fixed.label)).into());
             return;
         }
         let name = places::name_of(&path);
@@ -265,11 +266,11 @@ impl Estiba {
         self.notice = Some(match at {
             Some(index) => {
                 kept.remove(index);
-                format!("{name} is no longer in the rail.").into()
+                tf!("{} is no longer in the rail.", name).into()
             }
             None => {
                 kept.push(path);
-                format!("{name} is now in the rail.").into()
+                tf!("{} is now in the rail.", name).into()
             }
         });
         self.keep_bookmarks(cx);
@@ -310,7 +311,7 @@ impl Estiba {
             self.show_hidden = false;
             self.reload_tab(None);
         }
-        self.notice = Some(format!("{} is no longer there.", places::name_of(&file)).into());
+        self.notice = Some(tf!("{} is no longer there.", places::name_of(&file)).into());
     }
 
     pub fn remove_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -334,7 +335,7 @@ impl Estiba {
     fn fixed_places(&self) -> impl Iterator<Item = Place> {
         self.bookmarks.iter().map(|bookmark| Place {
             path: bookmark.path.clone(),
-            label: bookmark.label.to_string(),
+            label: t(bookmark.label).to_string(),
             icon: bookmark.icon,
             kind: PlaceKind::Fixed,
         })
@@ -483,7 +484,7 @@ impl Estiba {
                 self.keep_bookmarks(cx);
             }
             PlaceKind::Fixed => {
-                self.notice = Some(format!("{} is always in the rail.", place.label).into());
+                self.notice = Some(tf!("{} is always in the rail.", place.label).into());
                 return;
             }
         }

@@ -972,7 +972,7 @@ impl Estiba {
                                 let (label, bytes, files, color, only) = if by_age {
                                     let band = &ages[index];
                                     (
-                                        band.label.to_string(),
+                                        crate::lang::t(band.label).to_string(),
                                         band.bytes,
                                         band.files,
                                         None,

@@ -27,6 +27,7 @@ use windows::{
 
 use crate::{
     files::{from_wide, wide},
+    lang::{en, t, tf},
     scan::{self, Scan},
 };
 
@@ -65,26 +66,26 @@ impl Kind {
 
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Temp => "Temporary files",
-            Kind::Cache => "Caches",
-            Kind::Download => "Old downloads",
-            Kind::Installer => "Installers already installed",
-            Kind::Empty => "Empty folders",
-            Kind::Build => "Build output and dependencies",
-            Kind::Packages => "Package caches",
+            Kind::Temp => t("Temporary files"),
+            Kind::Cache => t("Caches"),
+            Kind::Download => t("Old downloads"),
+            Kind::Installer => t("Installers already installed"),
+            Kind::Empty => t("Empty folders"),
+            Kind::Build => t("Build output and dependencies"),
+            Kind::Packages => t("Package caches"),
         }
     }
 
     /// What the group holds and what deleting it costs, in one sentence.
     pub fn about(self) -> &'static str {
         match self {
-            Kind::Temp => "In a temp folder and not touched for a week.",
-            Kind::Cache => "Programs fill these again as you use them.",
-            Kind::Download => "In Downloads and not touched for six months.",
-            Kind::Installer => "The program each one installs is on this computer.",
-            Kind::Empty => "No file anywhere inside.",
-            Kind::Build => "A project's tools make these again.",
-            Kind::Packages => "Downloaded again the next time a build needs them.",
+            Kind::Temp => t("In a temp folder and not touched for a week."),
+            Kind::Cache => t("Programs fill these again as you use them."),
+            Kind::Download => t("In Downloads and not touched for six months."),
+            Kind::Installer => t("The program each one installs is on this computer."),
+            Kind::Empty => t("No file anywhere inside."),
+            Kind::Build => t("A project's tools make these again."),
+            Kind::Packages => t("Downloaded again the next time a build needs them."),
         }
     }
 }
@@ -190,7 +191,7 @@ const LEFTOVERS: &[Leftover] = &[
     Leftover {
         names: &["node_modules"],
         proof: NODE_PROJECT,
-        why: "Node packages. npm install brings them back",
+        why: en!("Node packages. npm install brings them back"),
     },
     Leftover {
         names: &[
@@ -202,22 +203,22 @@ const LEFTOVERS: &[Leftover] = &[
             ".angular",
         ],
         proof: NODE_PROJECT,
-        why: "Build cache of a web project",
+        why: en!("Build cache of a web project"),
     },
     Leftover {
         names: &["target"],
         proof: Proof::Beside(&["cargo.toml"]),
-        why: "Rust build output. cargo build makes it again",
+        why: en!("Rust build output. cargo build makes it again"),
     },
     Leftover {
         names: &["target"],
         proof: Proof::Inside(&["cachedir.tag", ".rustc_info.json"]),
-        why: "Rust build output. cargo build makes it again",
+        why: en!("Rust build output. cargo build makes it again"),
     },
     Leftover {
         names: &[".venv", "venv"],
         proof: Proof::Inside(&["pyvenv.cfg"]),
-        why: "Python environment. Make it again and reinstall its packages",
+        why: en!("Python environment. Make it again and reinstall its packages"),
     },
     Leftover {
         names: &[
@@ -228,7 +229,7 @@ const LEFTOVERS: &[Leftover] = &[
             ".tox",
         ],
         proof: Proof::None,
-        why: "Python tool cache",
+        why: en!("Python tool cache"),
     },
     Leftover {
         names: &[".gradle", "build"],
@@ -238,44 +239,44 @@ const LEFTOVERS: &[Leftover] = &[
             "settings.gradle",
             "settings.gradle.kts",
         ]),
-        why: "Gradle build output",
+        why: en!("Gradle build output"),
     },
     Leftover {
         names: &["bin", "obj"],
         proof: Proof::BesideWithExtension(&["csproj", "fsproj", "vbproj"]),
-        why: ".NET build output. dotnet build makes it again",
+        why: en!(".NET build output. dotnet build makes it again"),
     },
     Leftover {
         names: &[".dart_tool"],
         proof: Proof::Beside(&["pubspec.yaml"]),
-        why: "Dart tool cache",
+        why: en!("Dart tool cache"),
     },
     Leftover {
         names: &[".zig-cache", "zig-cache", "zig-out"],
         proof: Proof::Beside(&["build.zig"]),
-        why: "Zig build output",
+        why: en!("Zig build output"),
     },
 ];
 
 /// Where package managers keep what they downloaded: the last folders of the
 /// path, and whose it is.
 const PACKAGE_CACHES: &[(&[&str], &str)] = &[
-    (&[".cargo", "registry"], "Crates downloaded by cargo"),
-    (&[".cargo", "git"], "Git checkouts of cargo"),
-    (&[".npm", "_cacache"], "npm cache"),
-    (&["npm-cache"], "npm cache"),
-    (&["pnpm", "store"], "pnpm store"),
-    (&["pnpm-cache"], "pnpm cache"),
-    (&["yarn", "cache"], "Yarn cache"),
-    (&["pip", "cache"], "pip cache"),
-    (&["uv", "cache"], "uv cache"),
-    (&["pypoetry", "cache"], "Poetry cache"),
-    (&[".gradle", "caches"], "Gradle cache"),
-    (&[".m2", "repository"], "Maven repository"),
-    (&[".nuget", "packages"], "NuGet packages"),
-    (&["nuget", "v3-cache"], "NuGet cache"),
-    (&["go", "pkg", "mod"], "Go modules"),
-    (&["go-build"], "Go build cache"),
+    (&[".cargo", "registry"], en!("Crates downloaded by cargo")),
+    (&[".cargo", "git"], en!("Git checkouts of cargo")),
+    (&[".npm", "_cacache"], en!("npm cache")),
+    (&["npm-cache"], en!("npm cache")),
+    (&["pnpm", "store"], en!("pnpm store")),
+    (&["pnpm-cache"], en!("pnpm cache")),
+    (&["yarn", "cache"], en!("Yarn cache")),
+    (&["pip", "cache"], en!("pip cache")),
+    (&["uv", "cache"], en!("uv cache")),
+    (&["pypoetry", "cache"], en!("Poetry cache")),
+    (&[".gradle", "caches"], en!("Gradle cache")),
+    (&[".m2", "repository"], en!("Maven repository")),
+    (&[".nuget", "packages"], en!("NuGet packages")),
+    (&["nuget", "v3-cache"], en!("NuGet cache")),
+    (&["go", "pkg", "mod"], en!("Go modules")),
+    (&["go-build"], en!("Go build cache")),
 ];
 
 /// Folders of a profile that programs use as a cache.
@@ -379,7 +380,7 @@ pub fn find(scan: &Scan, env: &Env, now: SystemTime) -> Vec<Suggestion> {
                 found.push(suggestion(
                     Kind::Temp,
                     child,
-                    format!("Not touched for {}", age_text(age)),
+                    tf!("Not touched for {}", age_text(age)),
                 ));
             }
         }
@@ -402,7 +403,7 @@ pub fn find(scan: &Scan, env: &Env, now: SystemTime) -> Vec<Suggestion> {
                     found.push(suggestion(
                         Kind::Installer,
                         child,
-                        format!("{} is installed", program.name),
+                        tf!("{} is installed", program.name),
                     ));
                 }
             }
@@ -418,7 +419,7 @@ pub fn find(scan: &Scan, env: &Env, now: SystemTime) -> Vec<Suggestion> {
                 found.push(suggestion(
                     Kind::Download,
                     child,
-                    format!("Not touched for {}", age_text(age)),
+                    tf!("Not touched for {}", age_text(age)),
                 ));
             }
         }
@@ -481,23 +482,23 @@ impl Walk<'_> {
             if info.files == 0 {
                 if !in_profile_data && (self.env.truly_empty)(&scan.path_of(child)) {
                     self.found
-                        .push((Kind::Empty, child, "Nothing inside".to_string()));
+                        .push((Kind::Empty, child, t("Nothing inside").to_string()));
                 }
                 continue;
             }
             if let Some(why) = self.package_cache(&name) {
-                self.found.push((Kind::Packages, child, why.to_string()));
+                self.found.push((Kind::Packages, child, t(why).to_string()));
                 continue;
             }
             if !in_profile_data && let Some(why) = self.leftover(node, child, &name) {
-                self.found.push((Kind::Build, child, why.to_string()));
+                self.found.push((Kind::Build, child, t(why).to_string()));
                 continue;
             }
             if in_profile_data && CACHE_NAMES.contains(&name.as_str()) {
                 if info.size >= CACHE_WORTH_A_ROW {
                     let why = match self.program() {
-                        Some(program) => format!("Cache of {program}"),
-                        None => "Cache".to_string(),
+                        Some(program) => tf!("Cache of {}", program),
+                        None => t("Cache").to_string(),
                     };
                     self.found.push((Kind::Cache, child, why));
                 }
@@ -526,7 +527,7 @@ impl Walk<'_> {
 
     fn leftover(&self, parent: u32, node: u32, name: &str) -> Option<&'static str> {
         if name.starts_with("cmake-build-") {
-            return Some("CMake build output");
+            return Some(en!("CMake build output"));
         }
         let scan = self.scan;
         let has_file = |folder: u32, fits: &dyn Fn(&str) -> bool| {
@@ -631,10 +632,10 @@ fn product_words(text: &str) -> Vec<String> {
 pub fn age_text(age: Duration) -> String {
     let days = age.as_secs() / DAY;
     let (count, one, many) = match days {
-        0..=13 => (days, "day", "days"),
-        14..=59 => (days / 7, "week", "weeks"),
-        60..=729 => (days / 30, "month", "months"),
-        _ => (days / 365, "year", "years"),
+        0..=13 => (days, en!("day"), en!("days")),
+        14..=59 => (days / 7, en!("week"), en!("weeks")),
+        60..=729 => (days / 30, en!("month"), en!("months")),
+        _ => (days / 365, en!("year"), en!("years")),
     };
     crate::files::plural(count, one, many)
 }

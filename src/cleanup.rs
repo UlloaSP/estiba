@@ -20,6 +20,7 @@ use crate::{
     deleted::{self, Entry},
     duplicates, files,
     held::{self, Held},
+    lang::{en, t, tf, tn},
     ops,
     scan::Scan,
     settings,
@@ -82,7 +83,7 @@ impl Estiba {
                 match (items.as_slice(), warned.first()) {
                     ([only], Some((_, caution))) => {
                         this.notice = Some(
-                            format!(
+                            tf!(
                                 "Marked {}, with a warning: {}.",
                                 name_of(only),
                                 lower_first(&caution.note())
@@ -92,13 +93,10 @@ impl Estiba {
                     }
                     ([_, ..], _) => {
                         this.notice = Some(
-                            format!(
-                                "{} a warning. The deletion list says why.",
-                                files::plural(
-                                    items.len() as u64,
-                                    "marked item carries",
-                                    "marked items carry"
-                                )
+                            tn!(
+                                items.len(),
+                                "{} marked item carries a warning. The deletion list says why.",
+                                "{} marked items carry a warning. The deletion list says why."
                             )
                             .into(),
                         );
@@ -147,7 +145,7 @@ impl Estiba {
             return;
         }
         self.deleting = true;
-        self.notice = Some("Looking at what is in use\u{2026}".into());
+        self.notice = Some(t("Looking at what is in use\u{2026}").into());
         cx.spawn(async move |this, cx| {
             let targets = paths.clone();
             let (found, no_bin, total) = cx
@@ -237,11 +235,11 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Page::Marked => "Marked",
-            Page::Suggestions => "Suggestions",
-            Page::Duplicates => "Duplicates",
-            Page::Windows => "Held by Windows",
-            Page::Log => "Log",
+            Page::Marked => t("Marked"),
+            Page::Suggestions => t("Suggestions"),
+            Page::Duplicates => t("Duplicates"),
+            Page::Windows => t("Held by Windows"),
+            Page::Log => t("Log"),
         }
     }
 }
@@ -602,8 +600,11 @@ impl Estiba {
             held::Action::Copy(command) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
                 self.notice = Some(
-                    format!("Copied {command}. Paste it in a terminal opened as administrator.")
-                        .into(),
+                    tf!(
+                        "Copied {}. Paste it in a terminal opened as administrator.",
+                        command
+                    )
+                    .into(),
                 );
             }
             held::Action::Open(page) => cx.open_url(page),
@@ -619,7 +620,7 @@ impl Estiba {
                         .await;
                     if started.is_none() {
                         let _ = this.update(cx, |this, cx| {
-                            this.notice = Some(format!("Could not open {program}.").into());
+                            this.notice = Some(tf!("Could not open {}.", program).into());
                             cx.notify();
                         });
                     }
@@ -869,44 +870,48 @@ impl Estiba {
     pub fn cleanup_hints(&self) -> &'static [(&'static str, &'static str)] {
         match self.cleanup.page {
             Page::Marked => &[
-                ("Space", "Keep or skip"),
-                ("Del", "Remove from list"),
-                ("Enter", "Move to Recycle Bin"),
-                ("Shift+Del", "Delete permanently"),
-                ("Tab", "Suggestions"),
+                ("Space", en!("Keep or skip")),
+                ("Del", en!("Remove from list")),
+                ("Enter", en!("Move to Recycle Bin")),
+                ("Shift+Del", en!("Delete permanently")),
+                ("Tab", en!("Suggestions")),
             ],
             Page::Suggestions => &[
-                ("M", "Add to the list"),
-                ("A", "Add the group"),
-                ("Enter", "Show in browse"),
-                ("Tab", "Duplicates"),
+                ("M", en!("Add to the list")),
+                ("A", en!("Add the group")),
+                ("Enter", en!("Show in browse")),
+                ("Tab", en!("Duplicates")),
             ],
             Page::Duplicates => self.dupes_hints(),
             Page::Windows => {
                 let held = &self.cleanup.held;
                 match held.items.get(held.cursor).map(|item| item.kind.action()) {
                     Some(held::Action::Copy(_)) => &[
-                        ("Enter", "Copy the command"),
-                        ("F5", "Look again"),
-                        ("Tab", "Log"),
+                        ("Enter", en!("Copy the command")),
+                        ("F5", en!("Look again")),
+                        ("Tab", en!("Log")),
                     ],
                     Some(held::Action::Open(_)) => &[
-                        ("Enter", "Open Storage settings"),
-                        ("F5", "Look again"),
-                        ("Tab", "Log"),
+                        ("Enter", en!("Open Storage settings")),
+                        ("F5", en!("Look again")),
+                        ("Tab", en!("Log")),
                     ],
                     Some(held::Action::Run(_)) => &[
-                        ("Enter", "Open the setting"),
-                        ("F5", "Look again"),
-                        ("Tab", "Log"),
+                        ("Enter", en!("Open the setting")),
+                        ("F5", en!("Look again")),
+                        ("Tab", en!("Log")),
                     ],
-                    None => &[("F5", "Look again"), ("Tab", "Log")],
+                    None => &[("F5", en!("Look again")), ("Tab", en!("Log"))],
                 }
             }
             Page::Log => match self.cleanup.log.rows.get(self.cleanup.log.cursor) {
-                Some(LogRow::Item(..)) => &[("Enter", "Show where it was"), ("Tab", "Marked")],
-                Some(LogRow::Entry(_)) => &[("Enter", "Show what it took"), ("Tab", "Marked")],
-                _ => &[("Tab", "Marked")],
+                Some(LogRow::Item(..)) => {
+                    &[("Enter", en!("Show where it was")), ("Tab", en!("Marked"))]
+                }
+                Some(LogRow::Entry(_)) => {
+                    &[("Enter", en!("Show what it took")), ("Tab", en!("Marked"))]
+                }
+                _ => &[("Tab", en!("Marked"))],
             },
         }
     }
@@ -928,7 +933,7 @@ impl Estiba {
                 if count == 0 {
                     return String::new();
                 }
-                format!(
+                tf!(
                     "{}, {} in extra copies",
                     files::plural(count as u64, "group", "groups"),
                     files::format_size(extra)
@@ -939,16 +944,13 @@ impl Estiba {
                 if held.items.is_empty() {
                     return String::new();
                 }
-                format!(
-                    "{}, {}{}",
-                    files::plural(held.items.len() as u64, "item", "items"),
-                    files::format_size(self.held_total()),
-                    if held.looking {
-                        ", still measuring"
-                    } else {
-                        ""
-                    }
-                )
+                let items = files::plural(held.items.len() as u64, "item", "items");
+                let size = files::format_size(self.held_total());
+                if held.looking {
+                    tf!("{}, {}, still measuring", items, size)
+                } else {
+                    format!("{items}, {size}")
+                }
             }
             Page::Log => {
                 let totals = self.log_totals();
@@ -1346,7 +1348,7 @@ impl Estiba {
             return true;
         }
         if self.is_on_the_list(&copy.path) {
-            self.notice = Some("It is inside a folder that is on the list.".into());
+            self.notice = Some(t("It is inside a folder that is on the list.").into());
             return false;
         }
         let others_staying = group
@@ -1355,7 +1357,8 @@ impl Estiba {
             .filter(|other| other.node != copy.node && !self.is_on_the_list(&other.path))
             .count();
         if others_staying == 0 {
-            self.notice = Some("One copy has to stay. Take another one off the list first.".into());
+            self.notice =
+                Some(t("One copy has to stay. Take another one off the list first.").into());
             return false;
         }
         let mark = Self::mark_of_copy(group, copy);
@@ -1469,41 +1472,43 @@ impl Estiba {
         let running = dupes.search == Search::Running;
         match dupes.rows.get(dupes.cursor) {
             Some(DupeRow::Copy(..)) if running => &[
-                ("Esc", "Stop"),
-                ("M", "Add to the list"),
-                ("A", "All but one"),
-                ("Tab", "Held by Windows"),
+                ("Esc", en!("Stop")),
+                ("M", en!("Add to the list")),
+                ("A", en!("All but one")),
+                ("Tab", en!("Held by Windows")),
             ],
             Some(DupeRow::Group(_)) if running => &[
-                ("Esc", "Stop"),
-                ("M", "All but one"),
-                ("Enter", "Open or close"),
-                ("Tab", "Held by Windows"),
+                ("Esc", en!("Stop")),
+                ("M", en!("All but one")),
+                ("Enter", en!("Open or close")),
+                ("Tab", en!("Held by Windows")),
             ],
             Some(DupeRow::Copy(..)) => &[
-                ("M", "Add to the list"),
-                ("A", "All but one"),
-                ("Enter", "Show in browse"),
-                ("F5", "Look again"),
-                ("Tab", "Held by Windows"),
+                ("M", en!("Add to the list")),
+                ("A", en!("All but one")),
+                ("Enter", en!("Show in browse")),
+                ("F5", en!("Look again")),
+                ("Tab", en!("Held by Windows")),
             ],
             Some(DupeRow::Group(_)) => &[
-                ("M", "All but one"),
-                ("Enter", "Open or close"),
-                ("F5", "Look again"),
-                ("Tab", "Held by Windows"),
+                ("M", en!("All but one")),
+                ("Enter", en!("Open or close")),
+                ("F5", en!("Look again")),
+                ("Tab", en!("Held by Windows")),
             ],
-            None if running => &[("Esc", "Stop"), ("Tab", "Held by Windows")],
-            None if self.scan.is_none() && self.scanning.is_none() => {
-                &[("Enter", "Go to disk usage"), ("Tab", "Held by Windows")]
-            }
-            None if self.dupes_scan().is_none() => &[("Tab", "Held by Windows")],
+            None if running => &[("Esc", en!("Stop")), ("Tab", en!("Held by Windows"))],
+            None if self.scan.is_none() && self.scanning.is_none() => &[
+                ("Enter", en!("Go to disk usage")),
+                ("Tab", en!("Held by Windows")),
+            ],
+            None if self.dupes_scan().is_none() => &[("Tab", en!("Held by Windows"))],
             None => match (dupes.search, dupes.candidates) {
-                (Search::NotRun, Some((0, _))) => &[("Tab", "Held by Windows")],
-                (Search::NotRun, _) => {
-                    &[("Enter", "Look for duplicates"), ("Tab", "Held by Windows")]
-                }
-                _ => &[("F5", "Look again"), ("Tab", "Held by Windows")],
+                (Search::NotRun, Some((0, _))) => &[("Tab", en!("Held by Windows"))],
+                (Search::NotRun, _) => &[
+                    ("Enter", en!("Look for duplicates")),
+                    ("Tab", en!("Held by Windows")),
+                ],
+                _ => &[("F5", en!("Look again")), ("Tab", en!("Held by Windows"))],
             },
         }
     }
@@ -1689,7 +1694,7 @@ impl Estiba {
         };
         let path = &self.cleanup.log.entries[entry].items[item].path;
         let Some(place) = path.ancestors().skip(1).find(|above| above.is_dir()) else {
-            self.notice = Some("The folder it was in is gone too.".into());
+            self.notice = Some(t("The folder it was in is gone too.").into());
             return;
         };
         let place = place.to_path_buf();
