@@ -17,6 +17,7 @@ mod far;
 mod files;
 mod find;
 mod font;
+mod git;
 mod held;
 mod hex;
 mod instance;

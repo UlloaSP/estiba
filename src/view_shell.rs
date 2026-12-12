@@ -36,6 +36,7 @@ impl Render for Estiba {
         self.sync_watches(cx);
         self.sync_sizes(cx);
         self.sync_far(cx);
+        self.sync_git(cx);
         self.sync_session(cx);
         self.sync_visits(cx);
         self.sync_find(cx);
