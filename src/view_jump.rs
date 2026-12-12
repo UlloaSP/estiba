@@ -10,7 +10,7 @@ use crate::{
     jump::PlaceKind,
     places,
     theme::*,
-    ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker},
+    ui::{PICKER_ROWS, PICKER_W, clipped, icon, list_item, picker, rows_shown},
 };
 
 const NAME_W: f32 = 240.;
@@ -21,6 +21,7 @@ impl Estiba {
             return div().into_any_element();
         };
         let window_width = f32::from(window.viewport_size().width);
+        let fit = rows_shown(f32::from(window.viewport_size().height), PICKER_ROWS);
         let count = list.places.len();
 
         let rows = uniform_list(
@@ -52,7 +53,7 @@ impl Estiba {
                             div()
                                 .id(("place", index))
                                 .group(group.clone())
-                                .h(px(ROW_H))
+                                .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
@@ -74,11 +75,11 @@ impl Estiba {
                                     16.,
                                     if on_cursor { ON_BONE } else { TEXT_2 },
                                 ))
-                                .child(clipped(name).flex_none().max_w(px(NAME_W)))
+                                .child(clipped(name).flex_none().max_w(scaled(NAME_W)))
                                 .child(
                                     div().flex_1().min_w_0().flex().justify_end().child(
                                         clipped(places::tail(&inside, room))
-                                            .text_size(px(12.))
+                                            .text_size(scaled(12.))
                                             .text_color(c(if on_cursor {
                                                 ON_BONE_2
                                             } else {
@@ -89,7 +90,7 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("forget", index))
-                                        .size(px(18.))
+                                        .size(scaled(18.))
                                         .flex()
                                         .flex_none()
                                         .items_center()
@@ -124,7 +125,7 @@ impl Estiba {
         )
         .track_scroll(&list.scroll)
         .w_full()
-        .h(px(count.min(PICKER_ROWS) as f32 * ROW_H));
+        .h(px(count.min(fit) as f32 * row_h()));
 
         picker(
             "places",

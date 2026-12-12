@@ -35,7 +35,9 @@ use crate::{
 };
 
 /// The height of a line of bytes, the same as a line of code.
-pub const HEX_LINE_H: f32 = 18.;
+pub fn hex_line_h() -> f32 {
+    18. * crate::theme::text_scale()
+}
 /// The pieces of a file kept in memory: those on show and their neighbours.
 const PIECES_KEPT: usize = 24;
 /// The longest side of a picture Windows decodes for the preview. The whole
@@ -371,7 +373,7 @@ impl Hex {
 
     /// How many whole lines fit.
     pub fn lines_shown(&self) -> u64 {
-        ((self.room.get().height / HEX_LINE_H) as u64).max(1)
+        ((self.room.get().height / hex_line_h()) as u64).max(1)
     }
 
     fn lines(&self) -> u64 {
@@ -983,8 +985,8 @@ impl Estiba {
 
     pub fn hex_wheel(&mut self, delta: ScrollDelta) {
         if let Some(hex) = &mut self.previews.hex {
-            let down: Pixels = delta.pixel_delta(px(HEX_LINE_H)).y;
-            hex.turned -= f32::from(down) / HEX_LINE_H;
+            let down: Pixels = delta.pixel_delta(px(hex_line_h())).y;
+            hex.turned -= f32::from(down) / hex_line_h();
             let lines = hex.turned.trunc();
             hex.turned -= lines;
             hex.scroll(lines as i64);

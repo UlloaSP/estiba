@@ -28,7 +28,7 @@ use crate::{
 fn panel_title(label: &'static str) -> gpui::Div {
     div()
         .px(px(12.))
-        .h(px(32.))
+        .h(scaled(32.))
         .flex()
         .flex_none()
         .items_center()
@@ -38,7 +38,7 @@ fn panel_title(label: &'static str) -> gpui::Div {
 
 fn column_label(label: &'static str, width: f32) -> gpui::Div {
     div()
-        .w(px(width))
+        .w(scaled(width))
         .flex_none()
         .flex()
         .justify_end()
@@ -47,12 +47,12 @@ fn column_label(label: &'static str, width: f32) -> gpui::Div {
 
 fn small_cell(text: impl Into<SharedString>, width: f32, color: u32) -> gpui::Div {
     div()
-        .w(px(width))
+        .w(scaled(width))
         .flex_none()
         .flex()
         .justify_end()
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(scaled(12.))
+        .line_height(scaled(16.))
         .text_color(c(color))
         .child(text.into())
 }
@@ -77,9 +77,9 @@ fn found_so_far(scanning: &crate::app::Scanning) -> String {
 
 impl Estiba {
     pub fn render_disk(&self, width: f32, short: bool, cx: &mut Context<Self>) -> AnyElement {
-        let narrow = width < 1200.;
+        let narrow = narrow(width);
         // Wide enough for the tree to give a column to the space on disk.
-        let roomy = width >= 1440.;
+        let roomy = unscaled(width) >= 1440.;
         let live = match &self.scanning {
             Some(scanning) if scanning.before.is_none() => {
                 return self.render_scanning(scanning, cx).into_any_element();
@@ -166,7 +166,7 @@ impl Estiba {
         }
         let comparing = earlier.is_some();
         let scan_row = div()
-            .h(px(40.))
+            .h(scaled(40.))
             .px(px(12.))
             .flex()
             .flex_none()
@@ -187,7 +187,7 @@ impl Estiba {
                         ButtonKind::Plain,
                         false,
                     )
-                    .h(px(26.))
+                    .h(scaled(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.toggle_compare(true, cx);
                         cx.notify();
@@ -205,7 +205,7 @@ impl Estiba {
                     ButtonKind::Plain,
                     false,
                 )
-                .h(px(26.))
+                .h(scaled(26.))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.toggle_compare(false, cx);
                     cx.notify();
@@ -214,7 +214,7 @@ impl Estiba {
             .when(!comparing, |row| {
                 row.child(
                     button("export-scan", "Export CSV", ButtonKind::Plain, false)
-                        .h(px(26.))
+                        .h(scaled(26.))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.export_scan(cx);
                             cx.notify();
@@ -222,7 +222,7 @@ impl Estiba {
                 )
                 .child(
                     button("save-map", "Save picture", ButtonKind::Plain, false)
-                        .h(px(26.))
+                        .h(scaled(26.))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.save_map_picture(cx);
                             cx.notify();
@@ -231,7 +231,7 @@ impl Estiba {
             })
             .child(
                 button("rescan", "Rescan", ButtonKind::Plain, false)
-                    .h(px(26.))
+                    .h(scaled(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.rescan(cx);
                         cx.notify();
@@ -248,7 +248,7 @@ impl Estiba {
                     ButtonKind::Plain,
                     false,
                 )
-                .h(px(26.))
+                .h(scaled(26.))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.close_scan();
                     cx.notify();
@@ -290,7 +290,7 @@ impl Estiba {
                             } else {
                                 self.render_treemap(&scan, cx).into_any_element()
                             })
-                            .child(self.render_readout(&scan))
+                            .child(self.render_readout(&scan, tight(width)))
                             .child(
                                 div()
                                     .h(px(bottom_height))
@@ -298,7 +298,7 @@ impl Estiba {
                                     .flex_none()
                                     .border_t_1()
                                     .border_color(c(LINE))
-                                    .child(self.render_file_types(&scan, cx))
+                                    .child(self.render_file_types(&scan, tight(width), cx))
                                     .child(self.render_files(&scan, cx)),
                             ),
                     ),
@@ -315,7 +315,7 @@ impl Estiba {
     ) -> impl IntoElement {
         let comparing = self.compared_with().is_some();
         let header = div()
-            .h(px(28.))
+            .h(scaled(28.))
             .pl(px(12.))
             .pr(px(14.))
             .flex()
@@ -324,8 +324,8 @@ impl Estiba {
             .gap(px(6.))
             .border_b_1()
             .border_color(c(LINE))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
             .text_color(c(TEXT_3))
             .child(div().flex_1().child("Name"))
             .child(column_label(
@@ -370,7 +370,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("tree-row", position))
-                                .h(px(TREE_ROW_H))
+                                .h(px(tree_row_h()))
                                 .mx(px(4.))
                                 .pl(px(4. + 14. * depth as f32))
                                 .pr(px(10.))
@@ -396,7 +396,7 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("twist", position))
-                                        .size(px(14.))
+                                        .size(scaled(14.))
                                         .flex_none()
                                         .when(has_children, |twist| {
                                             twist
@@ -527,7 +527,7 @@ impl Estiba {
         .min_h_0();
 
         div()
-            .w(px(if narrow {
+            .w(scaled(if narrow {
                 340.
             } else if roomy {
                 590.
@@ -629,7 +629,13 @@ impl Estiba {
                                 };
                                 *cache = TileCache {
                                     key,
-                                    tiles: Rc::new(treemap::layout(&scan, zoom, area, free)),
+                                    tiles: Rc::new(treemap::layout(
+                                        &scan,
+                                        zoom,
+                                        area,
+                                        free,
+                                        text_scale(),
+                                    )),
                                     origin: cache.origin,
                                 };
                             }
@@ -667,7 +673,7 @@ impl Estiba {
                 let on = filter == only;
                 div()
                     .id(("legend", index))
-                    .h(px(22.))
+                    .h(scaled(22.))
                     .px(px(6.))
                     .flex()
                     .flex_none()
@@ -686,14 +692,14 @@ impl Estiba {
             })
             .collect::<Vec<_>>();
         div()
-            .h(px(34.))
+            .h(scaled(34.))
             .px(px(6.))
             .flex()
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
             .text_color(c(TEXT_2))
             .child(
                 div()
@@ -709,8 +715,8 @@ impl Estiba {
                 legend.child(
                     div()
                         .id("clear-scan-filter")
-                        .max_w(px(220.))
-                        .h(px(22.))
+                        .max_w(scaled(220.))
+                        .h(scaled(22.))
                         .pl(px(8.))
                         .pr(px(5.))
                         .flex()
@@ -737,7 +743,7 @@ impl Estiba {
                         div()
                             .id("toggle-free-space")
                             .px(px(8.))
-                            .h(px(22.))
+                            .h(scaled(22.))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -796,9 +802,9 @@ impl Estiba {
             .flat_map(|(index, (label, node))| {
                 let crumb = div()
                     .id(("zoom-crumb", index))
-                    .max_w(px(180.))
+                    .max_w(scaled(180.))
                     .px(px(6.))
-                    .h(px(22.))
+                    .h(scaled(22.))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -819,20 +825,22 @@ impl Estiba {
             .collect::<Vec<_>>();
         Some(
             div()
-                .h(px(26.))
+                .h(scaled(26.))
                 .px(px(6.))
                 .pb(px(4.))
                 .flex()
                 .flex_none()
                 .items_center()
                 .overflow_hidden()
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(scaled(12.))
+                .line_height(scaled(16.))
                 .children(crumbs),
         )
     }
 
-    fn render_readout(&self, scan: &Arc<Scan>) -> impl IntoElement {
+    /// What the tile under the pointer or the cursor is. `tight` leaves the
+    /// space on disk and the count of files to the tree, so the path has room.
+    fn render_readout(&self, scan: &Arc<Scan>, tight: bool) -> impl IntoElement {
         let node = self.hover_node.or(self.focus_node());
         let (path, facts) = match node {
             Some(FREE_SPACE) => ("Free space".to_string(), vec![format_size(self.scan_free)]),
@@ -847,13 +855,14 @@ impl Estiba {
                 let mut facts = if info.linked {
                     vec!["Hard link to a file counted under another name".to_string()]
                 } else {
-                    vec![
-                        format_size(info.size),
-                        format!("{} on disk", format_size(info.allocated)),
-                        format!("{share:.1}% of the whole"),
-                    ]
+                    let mut facts = vec![format_size(info.size)];
+                    if !tight {
+                        facts.push(format!("{} on disk", format_size(info.allocated)));
+                    }
+                    facts.push(format!("{share:.1}% of the whole"));
+                    facts
                 };
-                if info.is_dir {
+                if info.is_dir && !tight {
                     facts.push(files::plural(info.files, "file", "files"));
                 }
                 if let Some(sizes) = self.changes() {
@@ -874,14 +883,14 @@ impl Estiba {
             None => (String::new(), Vec::new()),
         };
         div()
-            .h(px(30.))
+            .h(scaled(30.))
             .px(px(12.))
             .flex()
             .flex_none()
             .items_center()
             .gap(px(16.))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
             .text_color(c(TEXT_2))
             .child(
                 div()
@@ -896,7 +905,14 @@ impl Estiba {
             .children(facts.into_iter().map(|fact| div().flex_none().child(fact)))
     }
 
-    fn render_file_types(&self, scan: &Arc<Scan>, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `tight` leaves a row its name and its size: the meter and the count
+    /// of files would take the room of the name.
+    fn render_file_types(
+        &self,
+        scan: &Arc<Scan>,
+        tight: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let total = scan.total().max(1);
         let scan = scan.clone();
         let by_age = self.disk.by_age;
@@ -910,7 +926,7 @@ impl Estiba {
             let on = by_age == ages;
             div()
                 .id(id)
-                .h(px(22.))
+                .h(scaled(22.))
                 .px(px(6.))
                 .flex()
                 .items_center()
@@ -928,7 +944,7 @@ impl Estiba {
         };
         let title = div()
             .px(px(6.))
-            .h(px(32.))
+            .h(scaled(32.))
             .flex()
             .flex_none()
             .items_center()
@@ -979,7 +995,7 @@ impl Estiba {
                                 list_item(
                                     div()
                                         .id(("file-type", index))
-                                        .h(px(24.))
+                                        .h(scaled(24.))
                                         .mx(px(4.))
                                         .px(px(8.))
                                         .flex()
@@ -1004,31 +1020,35 @@ impl Estiba {
                                                 .bg(c(color))
                                         }))
                                         .child(clipped(label).flex_1())
-                                        .child(meter(
-                                            bytes as f32 / total as f32,
-                                            56.,
-                                            4.,
-                                            if on_bone {
-                                                ON_BONE_2
-                                            } else {
-                                                color.unwrap_or(FOLDER_METER)
-                                            },
-                                            if on_bone {
-                                                METER_TRACK_ON_BONE
-                                            } else {
-                                                METER_TRACK
-                                            },
-                                        ))
+                                        .when(!tight, |row| {
+                                            row.child(meter(
+                                                bytes as f32 / total as f32,
+                                                56.,
+                                                4.,
+                                                if on_bone {
+                                                    ON_BONE_2
+                                                } else {
+                                                    color.unwrap_or(FOLDER_METER)
+                                                },
+                                                if on_bone {
+                                                    METER_TRACK_ON_BONE
+                                                } else {
+                                                    METER_TRACK
+                                                },
+                                            ))
+                                        })
                                         .child(small_cell(
                                             format_size(bytes),
                                             64.,
                                             if on_bone { ON_BONE_2 } else { TEXT_2 },
                                         ))
-                                        .child(small_cell(
-                                            format_count(files),
-                                            64.,
-                                            if on_bone { ON_BONE_2 } else { TEXT_3 },
-                                        )),
+                                        .when(!tight, |row| {
+                                            row.child(small_cell(
+                                                format_count(files),
+                                                64.,
+                                                if on_bone { ON_BONE_2 } else { TEXT_3 },
+                                            ))
+                                        }),
                                 )
                             })
                             .collect::<Vec<_>>()
@@ -1056,7 +1076,7 @@ impl Estiba {
                         .flex()
                         .justify_end()
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(TEXT_3))
                         .child(format!(
                             "The largest {} of {}",
@@ -1085,7 +1105,7 @@ impl Estiba {
                                 list_item(
                                     div()
                                         .id(("file-by-size", index))
-                                        .h(px(36.))
+                                        .h(scaled(36.))
                                         .mx(px(4.))
                                         .px(px(8.))
                                         .flex()
@@ -1121,12 +1141,12 @@ impl Estiba {
                                                 .flex_col()
                                                 .child(
                                                     clipped(info.name.to_string())
-                                                        .line_height(px(16.)),
+                                                        .line_height(scaled(16.)),
                                                 )
                                                 .child(
                                                     clipped(folder)
-                                                        .text_size(px(11.))
-                                                        .line_height(px(14.))
+                                                        .text_size(scaled(11.))
+                                                        .line_height(scaled(14.))
                                                         .text_color(c(if on_bone {
                                                             ON_BONE_2
                                                         } else {
@@ -1172,7 +1192,7 @@ impl Estiba {
             .map(|expected| (bytes as f32 / expected as f32).min(1.));
         let place = files::place_name(&scanning.root);
         div()
-            .h(px(40.))
+            .h(scaled(40.))
             .px(px(12.))
             .flex()
             .flex_none()
@@ -1190,7 +1210,7 @@ impl Estiba {
             })
             .child(
                 button("stop-scan", "Stop", ButtonKind::Plain, false)
-                    .h(px(26.))
+                    .h(scaled(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.stop_scan();
                         cx.notify();
@@ -1224,8 +1244,8 @@ impl Estiba {
             .gap(px(14.))
             .child(
                 div()
-                    .text_size(px(18.))
-                    .line_height(px(24.))
+                    .text_size(scaled(18.))
+                    .line_height(scaled(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if scanning.root.as_os_str().is_empty() {
                         "Scanning all drives".to_string()
@@ -1239,11 +1259,11 @@ impl Estiba {
             })
             .child(
                 div()
-                    .w(px(560.))
+                    .w(scaled(560.))
                     .flex()
                     .justify_center()
                     .font_family(MONO_FONT)
-                    .text_size(px(12.))
+                    .text_size(scaled(12.))
                     .text_color(c(TEXT_3))
                     .child(clipped(current)),
             )
@@ -1269,7 +1289,7 @@ impl Estiba {
                 0.
             };
             div()
-                .h(px(56.))
+                .h(scaled(56.))
                 .px(px(14.))
                 .flex()
                 .items_center()
@@ -1298,8 +1318,8 @@ impl Estiba {
                                 format_size(drive.used()),
                                 format_size(drive.total)
                             ))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(scaled(12.))
+                            .line_height(scaled(16.))
                             .text_color(c(TEXT_2)),
                         ),
                 )
@@ -1344,7 +1364,7 @@ impl Estiba {
             .justify_center()
             .child(
                 div()
-                    .w(px(560.))
+                    .w(scaled(560.))
                     .flex()
                     .flex_col()
                     .gap(px(16.))
@@ -1355,8 +1375,8 @@ impl Estiba {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(18.))
-                                    .line_height(px(24.))
+                                    .text_size(scaled(18.))
+                                    .line_height(scaled(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Choose a drive to scan"),
                             )
@@ -1412,7 +1432,7 @@ impl Estiba {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis_start()
-                                    .text_size(px(12.))
+                                    .text_size(scaled(12.))
                                     .text_color(c(TEXT_3))
                                     .child(folder_text),
                             )
@@ -1554,6 +1574,9 @@ fn paint_treemap(
     cx: &mut App,
 ) {
     let origin = bounds.origin;
+    // The names are text, and so is what decides whether one fits.
+    let text = text_scale();
+    let small = 11. * text;
     window.paint_quad(fill(bounds, c(HOLD)));
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for tile in tiles {
@@ -1571,7 +1594,7 @@ fn paint_treemap(
                             rect.origin.x + px(4.),
                             rect.origin.y + px(1.),
                             width - 8.,
-                            11.,
+                            small,
                             FontWeight::NORMAL,
                             c(TEXT_2),
                             window,
@@ -1588,13 +1611,13 @@ fn paint_treemap(
                         c(LINE_2),
                         gpui::BorderStyle::default(),
                     ));
-                    if width >= 58. && height >= 34. {
+                    if width >= 58. * text && height >= 34. * text {
                         paint_label(
                             "Free space",
                             rect.origin.x + px(5.),
                             rect.origin.y + px(3.),
                             width - 10.,
-                            11.,
+                            small,
                             FontWeight::SEMIBOLD,
                             c(TEXT_2),
                             window,
@@ -1603,9 +1626,9 @@ fn paint_treemap(
                         paint_label(
                             &format_size(highlights.free),
                             rect.origin.x + px(5.),
-                            rect.origin.y + px(16.),
+                            rect.origin.y + px(3. + 13. * text),
                             width - 10.,
-                            11.,
+                            small,
                             FontWeight::NORMAL,
                             c(TEXT_2),
                             window,
@@ -1636,7 +1659,7 @@ fn paint_treemap(
                     if marked {
                         paint_hatch(face, window);
                     }
-                    if width >= 58. && height >= 17. {
+                    if width >= 58. * text && height >= 17. * text {
                         if marked {
                             // The label sits on a patch of the tile's own
                             // colour so the hatching does not cross it.
@@ -1644,8 +1667,8 @@ fn paint_treemap(
                                 rect.origin,
                                 size(
                                     px((width - 1.)
-                                        .min(info.name.chars().count() as f32 * 6.6 + 10.)),
-                                    px(if height >= 30. { 30. } else { 16. }),
+                                        .min(info.name.chars().count() as f32 * 6.6 * text + 10.)),
+                                    scaled(if height >= 30. * text { 30. } else { 16. }),
                                 ),
                             );
                             window.paint_quad(fill(chip, tile_color(info.category)));
@@ -1655,19 +1678,19 @@ fn paint_treemap(
                             rect.origin.x + px(4.),
                             rect.origin.y + px(2.),
                             width - 9.,
-                            11.,
+                            small,
                             FontWeight::SEMIBOLD,
                             c(TILE_TEXT),
                             window,
                             cx,
                         );
-                        if height >= 30. {
+                        if height >= 30. * text {
                             paint_label(
                                 &format_size(info.size),
                                 rect.origin.x + px(4.),
-                                rect.origin.y + px(15.),
+                                rect.origin.y + px(2. + 13. * text),
                                 width - 9.,
-                                11.,
+                                small,
                                 FontWeight::NORMAL,
                                 c(TILE_TEXT),
                                 window,

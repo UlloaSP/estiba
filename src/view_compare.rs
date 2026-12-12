@@ -50,13 +50,14 @@ impl Estiba {
         };
         let viewport = window.viewport_size();
         let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let width = WIDTH.min(window_width - 32.);
-        let top = TITLE_BAR_H + TOOLBAR_H + 8.;
-        let room = ((window_height - top - STATUS_H - 150.) / ROW_H).max(4.) as usize;
+        let width = (WIDTH * text_scale()).min(window_width - 32.);
+        let top = title_bar_h() + toolbar_h() + 8.;
+        let around = 150. * text_scale();
+        let room = ((window_height - top - status_h() - around) / row_h()).max(4.) as usize;
         let count = comparison.items().len();
         let shown = count.min(room).min(ROWS_MOST);
         // The path gets what the two sides and the arrow leave of the row.
-        let path_room = ((width - 2. * SIDE_W - ACT_W - 300.) / 6.6).max(12.) as usize;
+        let path_room = ((unscaled(width) - 2. * SIDE_W - ACT_W - 300.) / 6.6).max(12.) as usize;
 
         let rows = uniform_list(
             "compared",
@@ -95,13 +96,13 @@ impl Estiba {
                         };
                         let side = |seen: Option<Seen>, is_left: bool| {
                             let cell = div()
-                                .w(px(SIDE_W))
+                                .w(scaled(SIDE_W))
                                 .flex()
                                 .flex_none()
                                 .items_center()
                                 .gap(px(10.))
-                                .text_size(px(12.))
-                                .line_height(px(16.));
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.));
                             let Some(seen) = seen else {
                                 return cell;
                             };
@@ -112,7 +113,7 @@ impl Estiba {
                             };
                             cell.child(
                                 div()
-                                    .w(px(64.))
+                                    .w(scaled(64.))
                                     .flex()
                                     .flex_none()
                                     .justify_end()
@@ -148,7 +149,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("compared", index))
-                                .h(px(ROW_H))
+                                .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
@@ -169,13 +170,13 @@ impl Estiba {
                                         path_room.max(name.chars().count()),
                                     ))
                                     .flex_none()
-                                    .max_w(px(width - 2. * SIDE_W - ACT_W - 110.)),
+                                    .max_w(px(width - (2. * SIDE_W + ACT_W) * text_scale() - 110.)),
                                 )
                                 .child(div().flex_1().min_w_0().flex().justify_end().children(
                                     note(comparison, index).map(|note| {
                                         clipped(note)
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
+                                            .text_size(scaled(12.))
+                                            .line_height(scaled(16.))
                                             .text_color(c(faint))
                                     }),
                                 ))
@@ -183,8 +184,8 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("compare-act", index))
-                                        .w(px(ACT_W))
-                                        .h(px(22.))
+                                        .w(scaled(ACT_W))
+                                        .h(scaled(22.))
                                         .flex()
                                         .flex_none()
                                         .items_center()
@@ -210,7 +211,7 @@ impl Estiba {
         )
         .track_scroll(&comparison.scroll)
         .w_full()
-        .h(px(shown as f32 * ROW_H));
+        .h(px(shown as f32 * row_h()));
 
         let ways = div()
             .flex()
@@ -221,14 +222,14 @@ impl Estiba {
                 let on = way == comparison.way;
                 div()
                     .id(("compare-way", index))
-                    .h(px(22.))
+                    .h(scaled(22.))
                     .px(px(8.))
                     .flex()
                     .items_center()
                     .rounded(px(3.))
                     .cursor_pointer()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
                     .text_color(c(if on { TEXT } else { TEXT_3 }))
                     .when(on, |label| label.bg(c(RAISED)))
                     .hover(|style| style.text_color(c(TEXT)))
@@ -339,7 +340,7 @@ impl Estiba {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .h(px(30.))
+                            .h(scaled(30.))
                             .px(px(8.))
                             .flex()
                             .flex_none()
@@ -350,8 +351,8 @@ impl Estiba {
                             .child(
                                 div().flex_1().min_w_0().flex().justify_end().child(
                                     clipped(said)
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
+                                        .text_size(scaled(12.))
+                                        .line_height(scaled(16.))
                                         .text_color(c(TEXT_3)),
                                 ),
                             ),
@@ -359,7 +360,7 @@ impl Estiba {
                     .when(count > 0, |panel| {
                         let over = |path: &std::path::Path| {
                             div()
-                                .w(px(SIDE_W))
+                                .w(scaled(SIDE_W))
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -370,7 +371,7 @@ impl Estiba {
                         panel
                             .child(
                                 div()
-                                    .h(px(24.))
+                                    .h(scaled(24.))
                                     .px(px(8.))
                                     .flex()
                                     .flex_none()
@@ -378,12 +379,12 @@ impl Estiba {
                                     .gap(px(8.))
                                     .border_b_1()
                                     .border_color(c(LINE))
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(scaled(12.))
+                                    .line_height(scaled(16.))
                                     .text_color(c(TEXT_3))
                                     .child(div().flex_1())
                                     .child(over(&comparison.left))
-                                    .child(div().w(px(ACT_W)).flex_none())
+                                    .child(div().w(scaled(ACT_W)).flex_none())
                                     .child(over(&comparison.right)),
                             )
                             .child(div().pt(px(4.)).child(rows))
@@ -416,8 +417,8 @@ impl Estiba {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
+                                        .text_size(scaled(12.))
+                                        .line_height(scaled(16.))
                                         .text_color(c(TEXT_2))
                                         .when(over_newer > 0, |line| {
                                             line.child(icon("icons/triangle-alert.svg", 14., TEXT))

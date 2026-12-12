@@ -8,7 +8,7 @@ use gpui::{
 use crate::{
     app::Estiba,
     theme::*,
-    ui::{PICKER_ROWS, clipped, icon, list_item, picker},
+    ui::{PICKER_ROWS, clipped, icon, list_item, picker, rows_shown},
 };
 
 impl Estiba {
@@ -17,6 +17,7 @@ impl Estiba {
             return div().into_any_element();
         };
         let window_width = f32::from(window.viewport_size().width);
+        let fit = rows_shown(f32::from(window.viewport_size().height), PICKER_ROWS);
         let count = palette.rows.len();
 
         let rows = uniform_list(
@@ -41,7 +42,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("command", index))
-                                .h(px(ROW_H))
+                                .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
@@ -59,8 +60,8 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("command-keys", index))
-                                        .h(px(18.))
-                                        .min_w(px(18.))
+                                        .h(scaled(18.))
+                                        .min_w(scaled(18.))
                                         .px(px(4.))
                                         .flex()
                                         .flex_none()
@@ -68,7 +69,7 @@ impl Estiba {
                                         .justify_end()
                                         .rounded(px(3.))
                                         .font_family(MONO_FONT)
-                                        .text_size(px(11.))
+                                        .text_size(scaled(11.))
                                         .text_color(c(if asking { ON_BONE } else { quiet }))
                                         .when(!on_cursor, |keys| {
                                             keys.hover(|style| style.bg(c(RAISED)))
@@ -85,7 +86,7 @@ impl Estiba {
                                 .child(
                                     div()
                                         .id(("command-own-keys", index))
-                                        .size(px(18.))
+                                        .size(scaled(18.))
                                         .flex()
                                         .flex_none()
                                         .items_center()
@@ -113,7 +114,7 @@ impl Estiba {
         )
         .track_scroll(&palette.scroll)
         .w_full()
-        .h(px(count.min(PICKER_ROWS) as f32 * ROW_H));
+        .h(px(count.min(fit) as f32 * row_h()));
 
         let says: Option<SharedString> = if palette.asking {
             Some(

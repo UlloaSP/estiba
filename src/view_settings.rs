@@ -2,7 +2,7 @@
 
 use gpui::{
     ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -15,8 +15,13 @@ use crate::{
 impl Estiba {
     /// One row for each setting, with the values to choose from on its
     /// right. Opened with Ctrl+comma or from the cog in the title bar.
-    pub fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = rows(&self.choices);
+        // A row is as tall as drawn unless the window is too short for all
+        // of them: the title, the explanation and the keys take the rest.
+        let around = 76. * text_scale() + 92.;
+        let room = f32::from(window.viewport_size().height) - around;
+        let line = (40. * text_scale()).min(room / rows.len() as f32);
         let cursor = self.settings_dialog.unwrap_or(0).min(rows.len() - 1);
         let choose = |row: Row, value: usize| {
             cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -55,7 +60,7 @@ impl Estiba {
                                     .whitespace_nowrap()
                                     .text_color(c(TEXT_2))
                                     .when(row == Row::StartFolder, |note| {
-                                        note.font_family(MONO_FONT).text_size(px(12.))
+                                        note.font_family(MONO_FONT).text_size(scaled(12.))
                                     })
                                     .child(note),
                             ),
@@ -80,7 +85,7 @@ impl Estiba {
                         let on = value == now;
                         div()
                             .id((row.label(), value))
-                            .h(px(24.))
+                            .h(scaled(24.))
                             .px(px(10.))
                             .flex()
                             .items_center()
@@ -103,7 +108,7 @@ impl Estiba {
             };
             div()
                 .id(("setting", index))
-                .h(px(40.))
+                .h(px(line))
                 .px(px(10.))
                 .flex()
                 .flex_none()
@@ -144,7 +149,7 @@ impl Estiba {
                 div()
                     .id("settings")
                     .occlude()
-                    .w(px(520.))
+                    .w(scaled(520.))
                     .px(px(10.))
                     .py(px(20.))
                     .flex()
@@ -158,8 +163,8 @@ impl Estiba {
                     .child(
                         div()
                             .px(px(10.))
-                            .text_size(px(17.))
-                            .line_height(px(22.))
+                            .text_size(scaled(17.))
+                            .line_height(scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Settings"),
                     )
@@ -168,7 +173,7 @@ impl Estiba {
                         // Two lines, so that the dialog keeps its height from
                         // one row to the next.
                         div()
-                            .h(px(36.))
+                            .h(scaled(36.))
                             .px(px(10.))
                             .text_color(c(TEXT_2))
                             .child(explanation),
@@ -180,7 +185,7 @@ impl Estiba {
                             .flex()
                             .items_center()
                             .gap(px(14.))
-                            .text_size(px(12.))
+                            .text_size(scaled(12.))
                             .child(hint("\u{2191} \u{2193}", "Setting"))
                             .child(hint("\u{2190} \u{2192}", "Change"))
                             .child(hint("Esc", "Close")),

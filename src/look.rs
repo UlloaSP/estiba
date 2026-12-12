@@ -83,6 +83,16 @@ impl Estiba {
             cx.refresh_windows();
         }
     }
+
+    /// Puts the chosen text size in force, and draws the window again when
+    /// that is another than before. The map is laid out again too: the
+    /// strip with a folder's name is as tall as its text.
+    pub fn wear_text_size(&mut self, cx: &mut Context<Self>) {
+        if theme::set_text_size(self.choices.text_size.percent()) {
+            self.disk.revision += 1;
+            cx.refresh_windows();
+        }
+    }
 }
 
 #[cfg(test)]

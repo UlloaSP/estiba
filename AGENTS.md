@@ -52,6 +52,7 @@ The most common defect here is a change that works in the view you tested and is
 - **Window sizes.** The window goes down to 960×600. Below 1200 wide, the rail shrinks to icons and the toolbar and legend shorten. Look at a small window and at a large one.
 - **After a deletion.** The tree, the treemap, the totals and the lists update without a new scan. Anything new that is computed from a scan has to do the same.
 - **Themes.** Dark, light and high contrast, chosen in the settings. Look at a change in all three.
+- **Text size.** 100, 115 and 130 %, chosen in the settings. Look at a change at 130 % in the small window, where the least fits.
 - **Awkward content.** Long names, deep paths, empty folders, folders Windows will not open, and a real drive. A demo folder hides what a drive with 400,000 files shows.
 - **Docs.** Check whether the change makes the README or the roadmap wrong. Follow [Documentation](#documentation).
 
@@ -117,7 +118,7 @@ Most changes need no new documentation. The code can be read.
 
 - State and behaviour live in `src/app.rs`. Views read the state and draw it.
 - Keys go through the one handler, `Estiba::on_key`. Do not add a second way to bind them. A key that is not a dialog's or a field's has a row in `src/commands.rs`: the list of commands shows that table and nothing else, and only a key in it can be changed by the user. A text that names a key asks `Estiba::key_now` or `Estiba::first_key` for it, since the user may have changed it.
-- Colours and sizes are constants in `src/theme.rs`. A view does not invent its own. The colour constants are the dark theme, and `c` gives what one is in the theme in force: a colour that does not go through `c` stays dark in a light window. A new colour needs a row in `SHADES` there, and a place in the test that checks every colour has one.
+- Colours and sizes are constants in `src/theme.rs`. A view does not invent its own. The colour constants are the dark theme, and `c` gives what one is in the theme in force: a colour that does not go through `c` stays dark in a light window. A new colour needs a row in `SHADES` there, and a place in the test that checks every colour has one. A size that holds text goes through `scaled`, or through one of the functions there such as `row_h`: a literal `px` stays the same when the user asks for larger text, which is right for spacing and wrong for a row.
 - A text the user reads is written in English and goes through `lang::t`, `tf!` or `tn!`, and has a line in each file of `assets/lang`: a test fails when one is missing. A sentence is translated whole, never glued from pieces, since another language orders and inflects them its own way. [CONTRIBUTING.md](CONTRIBUTING.md#languages) has the rest.
 - A row in a `uniform_list` goes through `ui::list_item`. Without it, the row shrinks to its content.
 - Text that can grow gets a width and an ellipsis. A path keeps its end, since the end is what tells two paths apart.

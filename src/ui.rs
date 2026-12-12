@@ -11,7 +11,7 @@ use crate::theme::*;
 pub fn icon(path: &'static str, size: f32, color: u32) -> Svg {
     svg()
         .path(path)
-        .size(px(size))
+        .size(scaled(size))
         .flex_none()
         .text_color(c(color))
 }
@@ -37,7 +37,7 @@ pub fn meter(fraction: f32, width: f32, height: f32, fill: u32, track: u32) -> D
 pub fn keycap(label: impl Into<SharedString>) -> Div {
     div()
         .px(px(4.))
-        .h(px(16.))
+        .h(scaled(16.))
         .flex()
         .flex_none()
         .items_center()
@@ -46,8 +46,8 @@ pub fn keycap(label: impl Into<SharedString>) -> Div {
         .border_color(c(LINE_2))
         .font_family(MONO_FONT)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.))
-        .line_height(px(14.))
+        .text_size(scaled(11.))
+        .line_height(scaled(14.))
         .text_color(c(TEXT_2))
         .child(label.into())
 }
@@ -81,7 +81,7 @@ pub fn button(
 ) -> Stateful<Div> {
     let base = div()
         .id(id)
-        .h(px(30.))
+        .h(scaled(30.))
         .px(px(12.))
         .flex()
         .flex_none()
@@ -123,7 +123,7 @@ pub fn button(
 pub fn icon_button(id: &'static str, icon_path: &'static str, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(scaled(28.))
         .flex()
         .flex_none()
         .items_center()
@@ -203,7 +203,7 @@ pub fn editing(text: &str, caret: usize, selection: Option<std::ops::Range<usize
                         .child(before.to_string()),
                 ),
         )
-        .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+        .child(div().w(px(1.)).h(scaled(16.)).flex_none().bg(c(BONE)))
         .child(
             div()
                 .min_w_0()
@@ -219,9 +219,21 @@ pub fn list_item(row: impl gpui::IntoElement) -> Div {
     div().w_full().child(row)
 }
 
+/// How wide a picker is with text at 100 %.
 pub const PICKER_W: f32 = 560.;
+
 /// How many rows of a picker show before it scrolls.
 pub const PICKER_ROWS: usize = 12;
+
+/// How many rows of a list that opens under the toolbar show before it
+/// scrolls: `most`, or as many as a short window has room for above the
+/// status bar. The smallest window has room for fifteen at 100 %.
+pub fn rows_shown(window_height: f32, most: usize) -> usize {
+    // The field, the line under it and the room around the list.
+    let around = 62. * text_scale() + 32.;
+    let room = window_height - title_bar_h() - toolbar_h() - status_h() - around;
+    ((room / row_h()) as usize).clamp(3, most)
+}
 
 /// A list that opens over the window, centred under the toolbar, with a
 /// field at its top that narrows it. `nothing` is the line it shows under the
@@ -237,7 +249,7 @@ pub fn picker(
     close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let field = div()
-        .h(px(30.))
+        .h(scaled(30.))
         .mb(px(6.))
         .px(px(8.))
         .flex()
@@ -255,11 +267,12 @@ pub fn picker(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(BONE)))
+                .child(div().w(px(1.)).h(scaled(16.)).flex_none().bg(c(BONE)))
                 .child(clipped(hint).text_color(c(TEXT_3)))
         } else {
             editing(query, query.len(), None)
         });
+    let width = (PICKER_W * text_scale()).min(window_width - 16.);
     div()
         .id(id)
         .occlude()
@@ -271,9 +284,9 @@ pub fn picker(
                 .id((id, 1usize))
                 .occlude()
                 .absolute()
-                .top(px(TITLE_BAR_H + TOOLBAR_H + 8.))
-                .left(px(((window_width - PICKER_W) / 2.).max(8.)))
-                .w(px(PICKER_W))
+                .top(px(title_bar_h() + toolbar_h() + 8.))
+                .left(px(((window_width - width) / 2.).max(8.)))
+                .w(px(width))
                 .p(px(8.))
                 .flex()
                 .flex_col()

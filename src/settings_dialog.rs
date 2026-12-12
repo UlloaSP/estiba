@@ -8,7 +8,7 @@ use gpui::{AppContext as _, Context};
 use crate::{
     app::{Action, Estiba, is_previewable_image},
     lang::{self, en, t, tf},
-    settings::{Choices, Look, OnEnter, OnSpace, Settings, Start},
+    settings::{Choices, Look, OnEnter, OnSpace, Settings, Start, TextSize},
     shell,
 };
 
@@ -22,6 +22,7 @@ pub enum Row {
     Enter,
     Space,
     Theme,
+    TextSize,
     Language,
     /// "Open in Estiba" in the menu of a folder in Explorer.
     Menu,
@@ -37,6 +38,7 @@ impl Row {
             Row::Enter => t("Enter on a picture"),
             Row::Space => t("Space"),
             Row::Theme => t("Theme"),
+            Row::TextSize => t("Text size"),
             Row::Language => t("Language"),
             Row::Menu => t("Explorer's menu"),
             Row::Default => t("Default file manager"),
@@ -60,6 +62,7 @@ impl Row {
                 en!("High contrast"),
                 en!("As Windows"),
             ],
+            Row::TextSize => &["100 %", "115 %", "130 %"],
             // A language keeps the name it gives itself.
             Row::Language => lang::choices(),
             Row::StartFolder | Row::Menu | Row::Default => &[],
@@ -95,6 +98,10 @@ impl Row {
                 "Light or dark as Windows is, and high contrast while Windows is in one of \
                  its contrast themes."
             ),
+            (Row::TextSize, 0) => en!("Text is the size Estiba was drawn with."),
+            (Row::TextSize, _) => en!(
+                "Text is larger, and so are the rows, the buttons and the icons that go with it."
+            ),
             (Row::Language, 0) => en!("Estiba speaks English, which it was written in."),
             (Row::Language, chosen) if chosen <= lang::LANGUAGES.len() => {
                 en!("Estiba speaks this language. What it has no words for yet stays in English.")
@@ -125,6 +132,9 @@ impl Row {
 /// The values of `Row::Theme`, in the order it names them.
 const THEMES: [Look; 4] = [Look::Dark, Look::Light, Look::Contrast, Look::Windows];
 
+/// The values of `Row::TextSize`, in the order it names them.
+const TEXT_SIZES: [TextSize; 3] = [TextSize::Normal, TextSize::Large, TextSize::Larger];
+
 /// The rows these choices leave: the start folder has one only while a start
 /// opens it.
 pub fn rows(choices: &Choices) -> Vec<Row> {
@@ -136,6 +146,7 @@ pub fn rows(choices: &Choices) -> Vec<Row> {
         Row::Enter,
         Row::Space,
         Row::Theme,
+        Row::TextSize,
         Row::Language,
         Row::Menu,
         Row::Default,
@@ -153,6 +164,10 @@ pub fn chosen(choices: &Choices, row: Row) -> usize {
         Row::Theme => THEMES
             .iter()
             .position(|&look| look == choices.theme)
+            .unwrap_or(0),
+        Row::TextSize => TEXT_SIZES
+            .iter()
+            .position(|&size| size == choices.text_size)
             .unwrap_or(0),
         Row::Language => lang::choice_of(choices.language.as_deref()),
     }
@@ -179,6 +194,7 @@ pub fn choose(choices: &mut Choices, row: Row, value: usize, open: &Path) {
         Row::Space if value == 0 => choices.space = OnSpace::Select,
         Row::Space => choices.space = OnSpace::Look,
         Row::Theme => choices.theme = THEMES[value.min(THEMES.len() - 1)],
+        Row::TextSize => choices.text_size = TEXT_SIZES[value.min(TEXT_SIZES.len() - 1)],
         Row::Language => choices.language = lang::code_of(value),
         // These two are kept by Windows, not in the settings.
         Row::Menu | Row::Default => {}
@@ -306,6 +322,7 @@ impl Estiba {
             return;
         }
         self.wear_theme(cx);
+        self.wear_text_size(cx);
         if lang::speak(self.choices.language.as_deref()) {
             cx.refresh_windows();
         }
@@ -370,6 +387,7 @@ mod tests {
             Row::Enter,
             Row::Space,
             Row::Theme,
+            Row::TextSize,
             Row::Language,
         ] {
             // The language starts as the one Windows is in, which is last.
@@ -396,6 +414,7 @@ mod tests {
                 Row::Enter,
                 Row::Space,
                 Row::Theme,
+                Row::TextSize,
                 Row::Language,
                 Row::Menu,
                 Row::Default

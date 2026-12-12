@@ -2,10 +2,14 @@
 //!
 //! The colour constants are the dark theme, and they are the names the views
 //! use in every theme: `c` gives the colour a name has in the theme in force.
+//!
+//! The sizes written here and in the views are the ones of text at 100 %.
+//! What holds text goes through `scaled`, or through one of the functions
+//! below it, and grows with the text size the user chose.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::{Hsla, Rgba, rgb, rgba};
+use gpui::{Hsla, Pixels, Rgba, px, rgb, rgba};
 
 use crate::lang::{en, t};
 
@@ -61,14 +65,100 @@ pub const ON_DANGER: u32 = 0xFFFFFF;
 /// one: this, `tile_hover` and `hatch`.
 pub const TILE_CURSOR: u32 = 0xF4F7F5;
 
-pub const TITLE_BAR_H: f32 = 36.;
-pub const TOOLBAR_H: f32 = 44.;
-pub const STATUS_H: f32 = 28.;
-pub const VIEWER_BAR_H: f32 = 40.;
-pub const ROW_H: f32 = 26.;
-pub const COLUMN_HEAD_H: f32 = 26.;
-pub const TREE_ROW_H: f32 = 24.;
-pub const RAIL_W: f32 = 216.;
+/// The size of text in force, in hundredths of the size Estiba was drawn
+/// with.
+static TEXT_SIZE: AtomicU8 = AtomicU8::new(100);
+
+/// How much larger than drawn the text is: 1.0 unless the user chose more.
+pub fn text_scale() -> f32 {
+    f32::from(TEXT_SIZE.load(Ordering::Relaxed)) / 100.
+}
+
+/// Puts a text size in force for everything drawn from now on. True when it
+/// is another than before, which is when the window has to be drawn again.
+pub fn set_text_size(percent: u8) -> bool {
+    TEXT_SIZE.swap(percent, Ordering::Relaxed) != percent
+}
+
+/// A size of text, or of something that holds text and has to grow with it:
+/// a line, a row, a button, an icon beside a name, a column of dates.
+/// Spacing, lines, corners, meters and pictures do not go through here.
+pub fn scaled(size: f32) -> Pixels {
+    px(size * text_scale())
+}
+
+/// A width or height of the window as it would measure were the text at
+/// 100 %. What decides whether something still fits asks with this, and
+/// keeps the numbers it was drawn with.
+pub fn unscaled(size: f32) -> f32 {
+    size / text_scale()
+}
+
+pub fn title_bar_h() -> f32 {
+    36. * text_scale()
+}
+
+pub fn toolbar_h() -> f32 {
+    44. * text_scale()
+}
+
+pub fn status_h() -> f32 {
+    28. * text_scale()
+}
+
+pub fn viewer_bar_h() -> f32 {
+    40. * text_scale()
+}
+
+pub fn row_h() -> f32 {
+    26. * text_scale()
+}
+
+pub fn column_head_h() -> f32 {
+    26. * text_scale()
+}
+
+pub fn tree_row_h() -> f32 {
+    24. * text_scale()
+}
+
+pub fn rail_w() -> f32 {
+    216. * text_scale()
+}
+
+/// The rail when the window is too narrow for its names.
+pub const RAIL_NARROW_W: f32 = 52.;
+
+/// Whether a window this wide is narrow: the rail shrinks to icons, and the
+/// toolbar, the legend and the status bar shorten.
+pub fn narrow(width: f32) -> bool {
+    unscaled(width) < 1200.
+}
+
+/// Whether a window this wide has no room for the names of the three views
+/// in the toolbar. No window is at 100 %: this is the smallest one with
+/// larger text.
+pub fn tight(width: f32) -> bool {
+    unscaled(width) < 900.
+}
+
+/// The panel beside the deletion list and beside the log. It grows with the
+/// text, except in the smallest window, where the list needs the room more.
+pub fn summary_w(width: f32) -> f32 {
+    if tight(width) {
+        340.
+    } else {
+        340. * text_scale()
+    }
+}
+
+pub fn rail_width(width: f32) -> f32 {
+    if narrow(width) {
+        RAIL_NARROW_W
+    } else {
+        rail_w()
+    }
+}
 /// The parent column takes this share of the width of Browse.
 pub const PARENT_SHARE: f32 = 0.2;
 pub const PARENT_MIN_W: f32 = 150.;
@@ -81,19 +171,41 @@ pub const LIST_SHARE: f32 = 0.36;
 pub const PREVIEW_MIN_W: f32 = 280.;
 /// The share of the preview beside two panes that are not both in columns.
 pub const SPLIT_PREVIEW_SHARE: f32 = 0.25;
+
 /// The date and type columns of the details layout, and the narrowest pane
 /// that still has room for each.
-pub const DETAIL_DATE_W: f32 = 124.;
-pub const DETAIL_TYPE_W: f32 = 96.;
+pub fn detail_date_w() -> f32 {
+    124. * text_scale()
+}
+
+pub fn detail_type_w() -> f32 {
+    96. * text_scale()
+}
+
 /// The size meter, the gap after it and the size.
-pub const DETAIL_SIZE_W: f32 = 104.;
-pub const DETAIL_DATE_FROM: f32 = 460.;
-pub const DETAIL_TYPE_FROM: f32 = 560.;
+pub fn detail_size_w() -> f32 {
+    40. + 64. * text_scale()
+}
+
+pub fn detail_date_from() -> f32 {
+    460. * text_scale()
+}
+
+pub fn detail_type_from() -> f32 {
+    560. * text_scale()
+}
+
 /// A thumbnail is at least this wide; a line of them shares out what is left.
 pub const GRID_TILE_W: f32 = 116.;
-pub const GRID_ROW_H: f32 = 120.;
 pub const GRID_THUMB_H: f32 = 84.;
 pub const GRID_PAD: f32 = 6.;
+/// The line of the name under a thumbnail.
+pub const GRID_NAME_H: f32 = 18.;
+
+/// A thumbnail, its name and the room around them.
+pub fn grid_row_h() -> f32 {
+    GRID_THUMB_H + 18. + GRID_NAME_H * text_scale()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]

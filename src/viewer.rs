@@ -19,7 +19,7 @@ use crate::{
     lang::t,
     photo::{self, UNDECODABLE, UNREADABLE},
     settings::OnSpace,
-    theme::{STATUS_H, TITLE_BAR_H, VIEWER_BAR_H},
+    theme::{status_h, title_bar_h, viewer_bar_h},
 };
 
 /// How long the slideshow stays on a picture.
@@ -298,7 +298,7 @@ impl Estiba {
         viewer.scale = window.scale_factor();
         viewer.area = (
             f32::from(viewport.width).max(1.),
-            (f32::from(viewport.height) - TITLE_BAR_H - VIEWER_BAR_H - STATUS_H).max(1.),
+            (f32::from(viewport.height) - title_bar_h() - viewer_bar_h() - status_h()).max(1.),
         );
         if viewer.path != path {
             viewer.path = path;
@@ -428,7 +428,7 @@ impl Estiba {
         let area = self.viewer.as_ref().map_or((0., 0.), |viewer| viewer.area);
         (
             x - area.0 / 2.,
-            y - TITLE_BAR_H - VIEWER_BAR_H - area.1 / 2.,
+            y - title_bar_h() - viewer_bar_h() - area.1 / 2.,
         )
     }
 

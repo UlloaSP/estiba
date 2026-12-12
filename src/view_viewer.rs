@@ -18,14 +18,14 @@ use crate::{
 fn word_button(id: &'static str, label: &'static str, on: bool) -> Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(28.))
+        .h(scaled(28.))
         .px(px(8.))
         .flex()
         .flex_none()
         .items_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(scaled(12.))
         .text_color(c(if on { TEXT } else { TEXT_2 }))
         .when(on, |button| button.bg(c(RAISED)))
         .hover(|style| style.bg(c(RAISED)))
@@ -35,7 +35,7 @@ fn word_button(id: &'static str, label: &'static str, on: bool) -> Stateful<gpui
 fn divider() -> gpui::Div {
     div()
         .w(px(1.))
-        .h(px(16.))
+        .h(scaled(16.))
         .mx(px(4.))
         .flex_none()
         .bg(c(LINE_2))
@@ -80,7 +80,7 @@ impl Estiba {
         };
 
         let bar = div()
-            .h(px(VIEWER_BAR_H))
+            .h(px(viewer_bar_h()))
             .px(px(12.))
             .flex()
             .flex_none()
@@ -100,7 +100,7 @@ impl Estiba {
                 div()
                     .ml(px(10.))
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(scaled(12.))
                     .text_color(c(TEXT_2))
                     .child(format!("{at} of {count}")),
             )
@@ -112,7 +112,7 @@ impl Estiba {
                         .flex_none()
                         .items_center()
                         .gap(px(4.))
-                        .text_size(px(12.))
+                        .text_size(scaled(12.))
                         .text_color(c(DANGER))
                         .child(icon("icons/trash-2.svg", 12., DANGER))
                         .child("Marked"),
@@ -140,9 +140,9 @@ impl Estiba {
             ))
             .child(
                 div()
-                    .w(px(44.))
+                    .w(scaled(44.))
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(scaled(12.))
                     .text_color(c(TEXT_2))
                     .text_center()
                     .child(zoom),

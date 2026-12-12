@@ -408,7 +408,7 @@ mod tests {
             w: 200.,
             h: 100.,
         };
-        let tiles = treemap::layout(&scan, scan::ROOT, area, 0);
+        let tiles = treemap::layout(&scan, scan::ROOT, area, 0, 1.);
         let drawn =
             |worn: Theme| draw_in(worn, &scan, &tiles, 200., 100., 2., 0, "film", "9 KB").unwrap();
         let picture = drawn(Theme::Dark);
