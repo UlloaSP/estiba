@@ -1027,6 +1027,9 @@ impl Estiba {
                 ("Ctrl+P", "Find"),
                 ("Ctrl+D", "Bookmark"),
                 ("Ctrl+2", "Disk usage"),
+                ("Alt+Enter", "Properties"),
+                ("Y", "Copy path"),
+                ("Ctrl+Shift+T", "Terminal"),
             ],
             Mode::Disk if self.choosing_scan() => &[
                 ("Enter", "Scan the open folder"),
@@ -1232,10 +1235,16 @@ impl Estiba {
         let size = window.viewport_size();
         let left = menu.x.min(f32::from(size.width) - WIDTH - 8.).max(8.);
         let top = menu.y.min(f32::from(size.height) - height - 8.).max(8.);
+        let room = f32::from(size.height) - 16.;
 
         let rows = menu.items.iter().enumerate().map(|(index, item)| {
             let Some(action) = *item else {
-                return div().my(px(4.)).h(px(1.)).bg(c(LINE)).into_any_element();
+                return div()
+                    .my(px(4.))
+                    .h(px(1.))
+                    .flex_none()
+                    .bg(c(LINE))
+                    .into_any_element();
             };
             let enabled = self.action_enabled(action);
             let focused = index == menu.focused && enabled;
@@ -1249,6 +1258,7 @@ impl Estiba {
             div()
                 .id(("menu-item", index))
                 .h(px(ROW_H))
+                .flex_none()
                 .mx(px(4.))
                 .px(px(8.))
                 .flex()
@@ -1306,6 +1316,9 @@ impl Estiba {
                     .left(px(left))
                     .top(px(top))
                     .w(px(WIDTH))
+                    .max_h(px(room))
+                    .overflow_y_scroll()
+                    .track_scroll(&menu.scroll)
                     .py(px(4.))
                     .flex()
                     .flex_col()
