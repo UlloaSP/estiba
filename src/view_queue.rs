@@ -12,7 +12,8 @@ use gpui::{
 use crate::{
     app::{CLASH_ANSWERS, Estiba, Job},
     cleanup::name_of,
-    files::{self, format_size},
+    files::format_size,
+    lang::{en, t, tf, tn},
     ops,
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, meter},
@@ -23,11 +24,7 @@ const JOBS_SHOWN: usize = 6;
 
 /// "Copying 3 items" or "Moving 1 item".
 fn what(job: &Job) -> String {
-    format!(
-        "{} {}",
-        job.kind.doing(),
-        files::plural(job.count as u64, "item", "items")
-    )
+    job.kind.doing(job.count as u64)
 }
 
 /// How far a copy has got, from 0 to 1, and the same in words.
@@ -37,7 +34,7 @@ fn progress(job: &Job) -> (f32, Option<String>) {
     if total > 0 {
         (
             done as f32 / total as f32,
-            Some(format!("{} of {}", format_size(done), format_size(total))),
+            Some(tf!("{} of {}", format_size(done), format_size(total))),
         )
     } else {
         (0., None)
@@ -101,14 +98,15 @@ impl Estiba {
         let job = &self.jobs[index];
         let (fraction, amount) = progress(job);
         let mut line = match (job.paused, amount) {
-            (true, Some(amount)) => format!("Paused: {amount}"),
-            (true, None) => format!("Paused: {}", what(job).to_lowercase()),
+            (true, Some(amount)) => tf!("Paused: {}", amount),
+            (true, None) => tf!("Paused: {}", what(job).to_lowercase()),
             (false, Some(amount)) => format!("{}: {amount}", what(job)),
             (false, None) => format!("{}\u{2026}", what(job)),
         };
         let others = self.jobs.len() - 1;
         if others > 0 {
-            line.push_str(&format!(". {others} more in the list."));
+            line.push_str(". ");
+            line.push_str(&tf!("{} more in the list.", others));
         }
         div()
             .flex_1()
@@ -157,11 +155,11 @@ impl Estiba {
             .map(|(index, job)| {
                 let (fraction, amount) = progress(job);
                 let state = if job.paused {
-                    "Paused".to_string()
+                    t("Paused").to_string()
                 } else if Some(index) != runner {
-                    "Waiting".to_string()
+                    t("Waiting").to_string()
                 } else {
-                    amount.unwrap_or_else(|| "Starting".to_string())
+                    amount.unwrap_or_else(|| t("Starting").to_string())
                 };
                 div()
                     .id(("job", index))
@@ -182,8 +180,7 @@ impl Estiba {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                clipped(format!("{} to {}", what(job), name_of(&job.folder)))
-                                    .flex_1(),
+                                clipped(tf!("{} to {}", what(job), name_of(&job.folder))).flex_1(),
                             )
                             .child(
                                 div()
@@ -256,7 +253,7 @@ impl Estiba {
                             .pt(px(4.))
                             .pb(px(6.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Copies and moves"),
+                            .child(t("Copies and moves")),
                     )
                     .when(self.jobs.is_empty(), |panel| {
                         panel.child(
@@ -264,7 +261,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .pb(px(8.))
                                 .text_color(c(TEXT_2))
-                                .child("Nothing is being copied or moved."),
+                                .child(t("Nothing is being copied or moved.")),
                         )
                     })
                     .children(rows)
@@ -274,7 +271,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .text_size(scaled(12.))
                                 .text_color(c(TEXT_3))
-                                .child(format!(
+                                .child(tf!(
                                     "{} of {} shown",
                                     JOBS_SHOWN.min(self.jobs.len()),
                                     self.jobs.len()
@@ -291,9 +288,9 @@ impl Estiba {
                                 .gap(px(14.))
                                 .text_size(scaled(12.))
                                 .text_color(c(TEXT_2))
-                                .child(key("Space", "Pause or go on"))
-                                .child(key("Del", "Stop"))
-                                .child(key("Esc", "Close")),
+                                .child(key("Space", t("Pause or go on")))
+                                .child(key("Del", t("Stop")))
+                                .child(key("Esc", t("Close"))),
                         )
                     }),
             )
@@ -316,10 +313,10 @@ impl Estiba {
         });
         let others = ask.count.saturating_sub(taken);
         const LABELS: [(&str, &str); 4] = [
-            ("clash-cancel", "Cancel"),
-            ("clash-skip", "Skip"),
-            ("clash-replace", "Replace"),
-            ("clash-keep", "Keep both"),
+            ("clash-cancel", en!("Cancel")),
+            ("clash-skip", en!("Skip")),
+            ("clash-replace", en!("Replace")),
+            ("clash-keep", en!("Keep both")),
         ];
         let buttons = LABELS.iter().enumerate().map(|(index, &(id, label))| {
             let kind = if CLASH_ANSWERS[index] == Some(ops::Clash::KeepBoth) {
@@ -327,7 +324,7 @@ impl Estiba {
             } else {
                 ButtonKind::Plain
             };
-            button(id, label, kind, ask.focused == index).on_click(cx.listener(
+            button(id, t(label), kind, ask.focused == index).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
                     this.answer_clash(index, cx);
                     cx.notify();
@@ -366,9 +363,10 @@ impl Estiba {
                     .border_color(c(LINE_2))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        clipped(format!(
-                            "{} taken in {}",
-                            files::plural(taken as u64, "name is", "names are"),
+                        clipped(tn!(
+                            taken as u64,
+                            "{} name is taken in {}",
+                            "{} names are taken in {}",
                             name_of(&ask.folder)
                         ))
                         .text_size(scaled(17.))
@@ -377,16 +375,16 @@ impl Estiba {
                     )
                     .child(div().text_color(c(TEXT_2)).child(match ask.kind {
                         ops::Kind::Move => {
-                            "Keep both gives what you move a number. Replace sends what is there to the Recycle Bin. Skip leaves both where they are."
+                            t("Keep both gives what you move a number. Replace sends what is there to the Recycle Bin. Skip leaves both where they are.")
                         }
                         ops::Kind::Copy => {
-                            "Keep both gives the copy a number. Replace sends what is there to the Recycle Bin. Skip copies nothing over it."
+                            t("Keep both gives the copy a number. Replace sends what is there to the Recycle Bin. Skip copies nothing over it.")
                         }
                         ops::Kind::Compress => {
-                            "Keep both gives the new zip a number. Replace sends what is there to the Recycle Bin. Skip makes no zip."
+                            t("Keep both gives the new zip a number. Replace sends what is there to the Recycle Bin. Skip makes no zip.")
                         }
                         ops::Kind::Extract => {
-                            "Keep both gives what comes out a number. Replace sends what is there to the Recycle Bin. Skip leaves it in the archive."
+                            t("Keep both gives what comes out a number. Replace sends what is there to the Recycle Bin. Skip leaves it in the archive.")
                         }
                     }))
                     .child(
@@ -402,7 +400,7 @@ impl Estiba {
                                     div()
                                         .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
-                                        .child(format!("and {} more", taken - 5)),
+                                        .child(tf!("and {} more", taken - 5)),
                                 )
                             }),
                     )
@@ -412,18 +410,23 @@ impl Estiba {
                                 .text_size(scaled(12.))
                                 .line_height(scaled(16.))
                                 .text_color(c(TEXT_3))
-                                .child(format!(
-                                    "The other {} {} either way.",
-                                    others,
-                                    match (others == 1, ask.kind) {
-                                        (true, ops::Kind::Move) => "is moved",
-                                        (false, ops::Kind::Move) => "are moved",
-                                        (true, ops::Kind::Extract) => "is extracted",
-                                        (false, ops::Kind::Extract) => "are extracted",
-                                        (true, _) => "is copied",
-                                        (false, _) => "are copied",
-                                    }
-                                )),
+                                .child(match ask.kind {
+                                    ops::Kind::Move => tn!(
+                                        others,
+                                        "The other {} is moved either way.",
+                                        "The other {} are moved either way."
+                                    ),
+                                    ops::Kind::Extract => tn!(
+                                        others,
+                                        "The other {} is extracted either way.",
+                                        "The other {} are extracted either way."
+                                    ),
+                                    _ => tn!(
+                                        others,
+                                        "The other {} is copied either way.",
+                                        "The other {} are copied either way."
+                                    ),
+                                }),
                         )
                     })
                     .child(

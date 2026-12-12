@@ -9,7 +9,8 @@ use crate::{
     app::{Checked, Estiba},
     caution::Caution,
     cleanup::{Page, name_of},
-    files::{self, format_size, format_time},
+    files::{format_size, format_time},
+    lang::{t, tf, tn},
     theme::*,
     ui::{ButtonKind, button, clipped, icon, keycap, list_item},
 };
@@ -48,28 +49,16 @@ impl Estiba {
                         .text_size(scaled(18.))
                         .line_height(scaled(24.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Nothing is marked for deletion"),
+                        .child(t("Nothing is marked for deletion")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_color(c(TEXT_2))
-                        .child("Press")
-                        .children(self.first_key("browse.mark").map(keycap))
-                        .child("on any file or folder to add it here."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_color(c(TEXT_2))
-                        .child("Press")
-                        .children(self.first_key("list.next-page").map(keycap))
-                        .child("to see what a scan suggests clearing."),
-                )
+                .child(with_key(
+                    t("Press {} on any file or folder to add it here."),
+                    self.first_key("browse.mark"),
+                ))
+                .child(with_key(
+                    t("Press {} to see what a scan suggests clearing."),
+                    self.first_key("list.next-page"),
+                ))
                 .into_any_element();
         }
 
@@ -89,9 +78,9 @@ impl Estiba {
             .line_height(scaled(16.))
             .text_color(c(TEXT_3))
             .child(div().w(scaled(16.)).flex_none())
-            .child(div().flex_1().child("Name"))
+            .child(div().flex_1().child(t("Name")))
             .when(dated, |header| {
-                header.child(div().w(scaled(140.)).flex_none().child("Modified"))
+                header.child(div().w(scaled(140.)).flex_none().child(t("Modified")))
             })
             .child(
                 div()
@@ -99,7 +88,7 @@ impl Estiba {
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .child("Size"),
+                    .child(t("Size")),
             )
             .child(div().w(scaled(22.)).flex_none());
 
@@ -118,11 +107,10 @@ impl Estiba {
                             .unwrap_or_default();
                         let note = if mark.is_dir {
                             match mark.size {
-                                Some(_) => format!(
-                                    "Folder, {}",
-                                    files::plural(mark.files, "file", "files")
-                                ),
-                                None => "Folder, measuring\u{2026}".to_string(),
+                                Some(_) => {
+                                    tn!(mark.files, "Folder, {} file", "Folder, {} files")
+                                }
+                                None => t("Folder, measuring\u{2026}").to_string(),
                             }
                         } else {
                             String::new()
@@ -380,12 +368,13 @@ impl Estiba {
                             .child(format_size(total)),
                     )
                     .child(div().text_color(c(TEXT_2)).child(if measuring {
-                        format!(
-                            "to free in {}, still measuring",
-                            files::plural(kept as u64, "item", "items")
+                        tn!(
+                            kept as u64,
+                            "to free in {} item, still measuring",
+                            "to free in {} items, still measuring"
                         )
                     } else {
-                        format!("to free in {}", files::plural(kept as u64, "item", "items"))
+                        tn!(kept as u64, "to free in {} item", "to free in {} items")
                     })),
             )
             .when_some(drive, |panel, drive| {
@@ -422,12 +411,12 @@ impl Estiba {
                             .flex_col()
                             .gap(px(4.))
                             .child(fact(
-                                "Used now",
-                                format!("{} on {}:", format_size(used), drive.letter),
+                                t("Used now"),
+                                tf!("{} on {}:", format_size(used), drive.letter),
                             ))
-                            .child(fact("Free now", format_size(drive.free)))
+                            .child(fact(t("Free now"), format_size(drive.free)))
                             .child(fact(
-                                "Free after deleting",
+                                t("Free after deleting"),
                                 format_size(drive.free + marked),
                             )),
                     )
@@ -442,9 +431,10 @@ impl Estiba {
                                 .pt(px(2.))
                                 .child(icon("icons/triangle-alert.svg", 14., TEXT)),
                         )
-                        .child(div().flex_1().min_w_0().child(format!(
-                            "{} a warning. The note under each name says why.",
-                            files::plural(warned as u64, "item carries", "items carry")
+                        .child(div().flex_1().min_w_0().child(tn!(
+                            warned as u64,
+                            "{} item carries a warning. The note under each name says why.",
+                            "{} items carry a warning. The note under each name says why."
                         ))),
                 )
             })
@@ -455,18 +445,25 @@ impl Estiba {
                     .flex_col()
                     .gap(px(8.))
                     .child(
-                        button("recycle", "Move to Recycle Bin", ButtonKind::Primary, false)
-                            .w_full()
-                            .when(busy, |button| button.opacity(0.45))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        button(
+                            "recycle",
+                            t("Move to Recycle Bin"),
+                            ButtonKind::Primary,
+                            false,
+                        )
+                        .w_full()
+                        .when(busy, |button| button.opacity(0.45))
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
                                 this.recycle_list(cx);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         button(
                             "delete-permanently",
-                            "Delete permanently",
+                            t("Delete permanently"),
                             ButtonKind::DangerOutline,
                             false,
                         )
@@ -485,9 +482,9 @@ impl Estiba {
                     .text_size(scaled(12.))
                     .line_height(scaled(16.))
                     .text_color(c(TEXT_3))
-                    .child(
+                    .child(t(
                         "Moving to the Recycle Bin frees the space only after you empty the bin.",
-                    ),
+                    )),
             )
     }
 
@@ -498,37 +495,49 @@ impl Estiba {
             return div().into_any_element();
         };
         let count = confirm.paths.len();
-        let items = files::plural(count as u64, "item", "items");
         let bin = &self.special.bin;
         let (title, explanation, proceed, kind) = if confirm.permanently {
             (
-                format!("Delete {items} permanently?"),
+                tn!(
+                    count as u64,
+                    "Delete {} item permanently?",
+                    "Delete {} items permanently?"
+                ),
                 match &confirm.no_bin {
                     Some(place) => {
-                        format!("{place} has no Recycle Bin. These files cannot be restored.")
+                        tf!(
+                            "{} has no Recycle Bin. These files cannot be restored.",
+                            place
+                        )
                     }
                     None if bin.holds(&confirm.paths) => {
-                        "These files leave the Recycle Bin and cannot be restored.".to_string()
+                        t("These files leave the Recycle Bin and cannot be restored.").to_string()
                     }
-                    None => "These files skip the Recycle Bin and cannot be restored.".to_string(),
+                    None => {
+                        t("These files skip the Recycle Bin and cannot be restored.").to_string()
+                    }
                 },
                 if confirm.total > 0 {
-                    format!("Delete {} permanently", format_size(confirm.total))
+                    tf!("Delete {} permanently", format_size(confirm.total))
                 } else {
-                    "Delete permanently".to_string()
+                    t("Delete permanently").to_string()
                 },
                 ButtonKind::DangerFill,
             )
         } else {
             (
-                format!("Move {items} to the Recycle Bin?"),
+                tn!(
+                    count as u64,
+                    "Move {} item to the Recycle Bin?",
+                    "Move {} items to the Recycle Bin?"
+                ),
                 if count == 1 {
-                    "It carries a warning. You can restore it from the Recycle Bin.".to_string()
+                    t("It carries a warning. You can restore it from the Recycle Bin.").to_string()
                 } else {
-                    "Some of them carry a warning. You can restore them from the Recycle Bin."
+                    t("Some of them carry a warning. You can restore them from the Recycle Bin.")
                         .to_string()
                 },
-                "Move to Recycle Bin".to_string(),
+                t("Move to Recycle Bin").to_string(),
                 ButtonKind::Primary,
             )
         };
@@ -607,7 +616,7 @@ impl Estiba {
                                     div()
                                         .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
-                                        .child(format!("and {} more", count - 5)),
+                                        .child(tf!("and {} more", count - 5)),
                                 )
                             }),
                     )
@@ -620,7 +629,7 @@ impl Estiba {
                                         .pl(px(22.))
                                         .text_size(scaled(12.))
                                         .text_color(c(TEXT_3))
-                                        .child(format!("and {more_warnings} more with a warning")),
+                                        .child(tf!("and {} more with a warning", more_warnings)),
                                 )
                             },
                         ))
@@ -631,7 +640,7 @@ impl Estiba {
                                 .text_size(scaled(12.))
                                 .line_height(scaled(16.))
                                 .text_color(c(TEXT_3))
-                                .child("Looking for files in use\u{2026}"),
+                                .child(t("Looking for files in use\u{2026}")),
                         )
                     })
                     .child(
@@ -643,7 +652,7 @@ impl Estiba {
                             .child(
                                 button(
                                     "confirm-cancel",
-                                    "Cancel",
+                                    t("Cancel"),
                                     ButtonKind::Plain,
                                     !confirm.on_delete_button,
                                 )
@@ -665,4 +674,17 @@ impl Estiba {
             )
             .into_any_element()
     }
+}
+
+/// A sentence with a key drawn where it has `{}`.
+fn with_key(sentence: &'static str, key: Option<String>) -> gpui::Div {
+    let (before, after) = sentence.split_once("{}").unwrap_or((sentence, ""));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_color(c(TEXT_2))
+        .child(before.trim_end())
+        .children(key.map(keycap))
+        .child(after.trim_start())
 }

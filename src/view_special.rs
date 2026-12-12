@@ -9,6 +9,7 @@ use gpui::{
 use crate::{
     app::{Estiba, Mode},
     files::{self, SortKey, format_size, format_time},
+    lang::{t, tc},
     special,
     theme::*,
     ui::{clipped, icon},
@@ -54,7 +55,7 @@ impl Estiba {
             }))
             .child(icon("icons/trash-2.svg", 16., TEXT_2))
             .when(!narrow, |row| {
-                row.child(clipped("Recycle Bin").flex_1())
+                row.child(clipped(tc!("Recycle Bin", "the rail")).flex_1())
                     .when_some(held, |row, (bytes, _)| {
                         row.child(
                             div()
@@ -79,23 +80,23 @@ impl Estiba {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .child(self.sort_head(SortKey::Name, "Name", cx))
+                    .child(self.sort_head(SortKey::Name, t("Name"), cx))
                     .child(div().flex_1())
                     .child(buttons),
             )
             .when(width >= detail_type_from(), |head| {
-                head.child(div().flex_1().min_w_0().pl(px(6.)).child("Deleted from"))
+                head.child(div().flex_1().min_w_0().pl(px(6.)).child(t("Deleted from")))
             })
             .when(width >= detail_date_from(), |head| {
                 head.child(over(detail_date_w()).child(self.sort_head(
                     SortKey::Date,
-                    "Deleted",
+                    t("Deleted"),
                     cx,
                 )))
             })
             .child(over(detail_size_w()).justify_end().child(self.sort_head(
                 SortKey::Size,
-                "Size",
+                t("Size"),
                 cx,
             )))
     }
@@ -228,8 +229,8 @@ impl Estiba {
             return Vec::new();
         };
         vec![
-            ("Deleted from", item.from.display().to_string()),
-            ("Deleted", files::format_time(Some(item.deleted))),
+            (t("Deleted from"), item.from.display().to_string()),
+            (t("Deleted"), files::format_time(Some(item.deleted))),
         ]
     }
 }

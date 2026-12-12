@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::{
     app::Estiba,
+    lang::t,
     settings_dialog::{Row, rows},
     theme::*,
     ui::{ButtonKind, button, hint},
@@ -166,7 +167,7 @@ impl Estiba {
                             .text_size(scaled(17.))
                             .line_height(scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
+                            .child(t("Settings")),
                     )
                     .child(div().flex().flex_col().children(lines))
                     .child(
@@ -186,9 +187,9 @@ impl Estiba {
                             .items_center()
                             .gap(px(14.))
                             .text_size(scaled(12.))
-                            .child(hint("\u{2191} \u{2193}", "Setting"))
-                            .child(hint("\u{2190} \u{2192}", "Change"))
-                            .child(hint("Esc", "Close")),
+                            .child(hint("\u{2191} \u{2193}", t("Setting")))
+                            .child(hint("\u{2190} \u{2192}", t("Change")))
+                            .child(hint("Esc", t("Close"))),
                     ),
             )
     }

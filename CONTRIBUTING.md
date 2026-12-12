@@ -149,6 +149,7 @@ In the code, a text the user reads goes through `src/lang.rs`:
 - `tf!("Renamed {}.", name)` for a sentence with values. A translation moves them where it needs them: `{}` takes the next one, and `{0}`, `{1}` take them by their place.
 - `tn!(count, "{} file stayed.", "{} files stayed.")` for a sentence that counts something, written once for one and once for more. `files::plural(count, "file", "files")` does the same for a bare `3 files`.
 - `en!("Later")` for a text kept in a table or a struct and handed to `t` where it is drawn.
+- `tc!("Marked", "one picture")` for a text that says something else in another place, where one translation cannot serve both. The note tells them apart: a language file has the line `"Marked|one picture"`, and English draws `Marked`. It is also the way to a shorter translation where a button or a narrow column has no room for the usual one.
 
 Keys, file names, paths, sizes and the digits of dates are not translated.
 

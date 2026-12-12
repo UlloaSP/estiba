@@ -14,6 +14,7 @@ use crate::{
     commands,
     files::{self, Layout, format_size},
     jump::RECENT_IN_RAIL,
+    lang::{en, t, tf},
     places,
     preview::{Sum, SumState},
     settings::OnSpace,
@@ -288,9 +289,9 @@ impl Estiba {
             .as_ref()
             .filter(|input| matches!(input.kind, InputKind::Filter | InputKind::ScanFilter));
         let (filter, filter_hint) = if self.mode == Mode::Disk && self.scan.is_some() {
-            (self.disk.filter.as_str(), "Filter the scan")
+            (self.disk.filter.as_str(), t("Filter the scan"))
         } else {
-            (tab.filter.as_str(), "Filter this folder")
+            (tab.filter.as_str(), t("Filter this folder"))
         };
 
         let path_field = match editing_path {
@@ -531,20 +532,20 @@ impl Estiba {
                     .child(segment(
                         "mode-browse",
                         "icons/columns-3.svg",
-                        "Browse",
+                        t("Browse"),
                         Mode::Browse,
                     ))
                     .child(segment(
                         "mode-disk",
                         "icons/layout-dashboard.svg",
-                        "Disk usage",
+                        t("Disk usage"),
                         Mode::Disk,
                     ))
                     .child(
                         segment(
                             "mode-deletion",
                             "icons/list-x.svg",
-                            "Deletion list",
+                            t("Deletion list"),
                             Mode::Deletion,
                         )
                         .when(!self.marks.is_empty(), |segment| {
@@ -624,7 +625,7 @@ impl Estiba {
                             .gap(px(3.))
                             .child(clipped(drive.display_name()))
                             .child(
-                                clipped(format!(
+                                clipped(tf!(
                                     "{} free of {}",
                                     format_size(drive.free),
                                     format_size(drive.total)
@@ -796,10 +797,10 @@ impl Estiba {
             .border_r_1()
             .border_color(c(LINE))
             .overflow_y_scroll()
-            .when(!narrow, |rail| rail.child(heading("Drives")))
+            .when(!narrow, |rail| rail.child(heading(t("Drives"))))
             .when(narrow, |rail| rail.pt(px(8.)))
             .children(drives)
-            .when(!narrow, |rail| rail.child(heading("Bookmarks")))
+            .when(!narrow, |rail| rail.child(heading(t("Bookmarks"))))
             .when(narrow, |rail| {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))
             })
@@ -809,7 +810,7 @@ impl Estiba {
             .children(own)
             .children(files)
             .when(!recent.is_empty(), |rail| {
-                rail.child(heading("Recent")).children(recent)
+                rail.child(heading(t("Recent"))).children(recent)
             })
     }
 
@@ -819,19 +820,20 @@ impl Estiba {
         match self.mode {
             Mode::Browse if self.viewer.is_some() => {
                 let pixels = self.viewer.as_ref().and_then(|viewer| viewer.pixels());
-                left.extend(pixels.map(|(width, height)| format!("{width} × {height} pixels")));
+                left.extend(pixels.map(|(width, height)| tf!("{} × {} pixels", width, height)));
                 left.extend(tab.current().map(|entry| format_size(entry.size)));
             }
             Mode::Browse => {
-                let mut summary = files::plural(tab.view.len() as u64, "item", "items");
-                if tab.folder_total > 0 {
-                    summary.push_str(&format!(", {}", format_size(tab.folder_total)));
+                let items = files::plural(tab.view.len() as u64, "item", "items");
+                let total = format_size(tab.folder_total);
+                left.push(if tab.folder_total == 0 {
+                    items
+                } else if self.measuring(tab) {
                     // The folders still being measured are not in it yet.
-                    if self.measuring(tab) {
-                        summary.push_str(" so far");
-                    }
-                }
-                left.push(summary);
+                    tf!("{}, {} so far", items, total)
+                } else {
+                    format!("{items}, {total}")
+                });
                 if !tab.selected.is_empty() {
                     let size: u64 = tab
                         .entries
@@ -840,7 +842,7 @@ impl Estiba {
                         .filter(|(entry, _)| tab.selected.contains(&entry.path))
                         .filter_map(|(_, size)| *size)
                         .sum();
-                    left.push(format!(
+                    left.push(tf!(
                         "{} selected, {}",
                         tab.selected.len(),
                         format_size(size)
@@ -849,7 +851,7 @@ impl Estiba {
             }
             Mode::Disk => {
                 if let Some(scan) = &self.scan {
-                    left.push(format!(
+                    left.push(tf!(
                         "{} in {}",
                         format_size(scan.total()),
                         files::plural(scan.node(crate::scan::ROOT).files, "file", "files")
@@ -867,123 +869,127 @@ impl Estiba {
         let on_archive = !tab.packed && tab.current().is_some() && self.can_extract();
         let hints: &[(&str, &str)] = match self.mode {
             _ if self.places.list.is_some() => &[
-                ("Enter", "Go there"),
-                ("Delete", "Forget it"),
-                ("Esc", "Close"),
+                ("Enter", en!("Go there")),
+                ("Delete", en!("Forget it")),
+                ("Esc", en!("Close")),
             ],
             _ if self.tags.list.is_some() => {
                 match self.tags.list.as_ref().map(|list| &list.showing) {
-                    Some(Showing::Give(_)) => {
-                        &[("Enter", "Put it on, or take it off"), ("Esc", "Close")]
-                    }
-                    Some(Showing::Of(_)) => &[
-                        ("Enter", "Show in its folder"),
-                        ("Delete", "Take the tag off"),
-                        ("Backspace", "Every tag"),
-                        ("Esc", "Close"),
+                    Some(Showing::Give(_)) => &[
+                        ("Enter", en!("Put it on, or take it off")),
+                        ("Esc", en!("Close")),
                     ],
-                    _ => &[("Enter", "The files that have it"), ("Esc", "Close")],
+                    Some(Showing::Of(_)) => &[
+                        ("Enter", en!("Show in its folder")),
+                        ("Delete", en!("Take the tag off")),
+                        ("Backspace", en!("Every tag")),
+                        ("Esc", en!("Close")),
+                    ],
+                    _ => &[
+                        ("Enter", en!("The files that have it")),
+                        ("Esc", en!("Close")),
+                    ],
                 }
             }
             _ if self.compare.is_some() => &[
-                ("Enter", "Copy"),
-                ("Tab", "Which way"),
-                ("Space", "Leave out"),
-                ("M", "Mark what is extra"),
-                ("F5", "Compare again"),
-                ("Esc", "Close"),
+                ("Enter", en!("Copy")),
+                ("Tab", en!("Which way")),
+                ("Space", en!("Leave out")),
+                ("M", en!("Mark what is extra")),
+                ("F5", en!("Compare again")),
+                ("Esc", en!("Close")),
             ],
             _ if self.find.is_some() && self.choosing_scan() => {
-                &[("Enter", "Scan the drive"), ("Esc", "Close")]
+                &[("Enter", en!("Scan the drive")), ("Esc", en!("Close"))]
             }
             _ if self.find.is_some() => &[
-                ("Enter", "Show in its folder"),
-                ("↑ ↓", "Move"),
-                ("Esc", "Close"),
+                ("Enter", en!("Show in its folder")),
+                ("↑ ↓", en!("Move")),
+                ("Esc", en!("Close")),
             ],
             _ if self.palette.as_ref().is_some_and(|palette| palette.asking) => {
-                &[("Esc", "Leave its keys as they are")]
+                &[("Esc", en!("Leave its keys as they are"))]
             }
             _ if self.palette.is_some() => &[
-                ("Enter", "Run it"),
-                ("F2", "Change its keys"),
-                ("Delete", "Its own keys again"),
-                ("Esc", "Close"),
+                ("Enter", en!("Run it")),
+                ("F2", en!("Change its keys")),
+                ("Delete", en!("Its own keys again")),
+                ("Esc", en!("Close")),
             ],
             Mode::Browse if self.viewer.is_some() => &[
-                ("← →", "Previous, next"),
-                ("Esc", "Close"),
-                ("+ -", "Zoom"),
-                ("0", "Fit"),
-                ("1", "Real size"),
-                ("R", "Turn"),
+                ("← →", en!("Previous, next")),
+                ("Esc", en!("Close")),
+                ("+ -", en!("Zoom")),
+                ("0", en!("Fit")),
+                ("1", en!("Real size")),
+                ("R", en!("Turn")),
                 (
                     "P",
                     if self.viewer.as_ref().is_some_and(|viewer| viewer.playing) {
-                        "Stop the slideshow"
+                        en!("Stop the slideshow")
                     } else {
-                        "Slideshow"
+                        en!("Slideshow")
                     },
                 ),
-                ("M", "Mark for deletion"),
+                ("M", en!("Mark for deletion")),
             ],
             Mode::Browse if self.in_archive() => &[
-                ("Enter", "Open the folder"),
-                ("E", "Extract"),
-                ("Backspace", "Back"),
-                ("Space", "Select"),
-                ("/", "Filter"),
-                ("V", "Layout"),
+                ("Enter", en!("Open the folder")),
+                ("E", en!("Extract")),
+                ("Backspace", en!("Back")),
+                ("Space", en!("Select")),
+                ("/", en!("Filter")),
+                ("V", en!("Layout")),
             ],
             Mode::Browse if self.in_bin() => &[
-                ("R", "Restore"),
-                ("Del", "Delete for good"),
-                ("Space", "Select"),
-                ("Ctrl+A", "Select all"),
-                ("/", "Filter"),
-                ("Ctrl+B", "Back"),
+                ("R", en!("Restore")),
+                ("Del", en!("Delete for good")),
+                ("Space", en!("Select")),
+                ("Ctrl+A", en!("Select all")),
+                ("/", en!("Filter")),
+                ("Ctrl+B", en!("Back")),
             ],
             Mode::Browse if self.typing_search() => &[
-                ("Enter", "Search"),
-                ("Tab", "Names or contents"),
-                ("Esc", "Cancel"),
+                ("Enter", en!("Search")),
+                ("Tab", en!("Names or contents")),
+                ("Esc", en!("Cancel")),
             ],
             Mode::Browse if tab.sweep.is_some() && self.jobs.is_empty() => &[
-                ("Ctrl+Enter", "Show in its folder"),
-                ("Esc", "Back to the folder"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("/", "Filter"),
-                ("F5", "Look again"),
+                ("Ctrl+Enter", en!("Show in its folder")),
+                ("Esc", en!("Back to the folder")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("/", en!("Filter")),
+                ("F5", en!("Look again")),
             ],
             Mode::Browse if !self.jobs.is_empty() => &[
-                ("Esc", "Stop"),
-                ("Ctrl+J", "Copies"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("/", "Filter"),
+                ("Esc", en!("Stop")),
+                ("Ctrl+J", en!("Copies")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.media.as_ref().is_some_and(|media| media.state.loaded) => &[
                 (
                     "P",
                     if self.media.as_ref().is_some_and(|media| media.state.playing) {
-                        "Pause"
+                        en!("Pause")
                     } else {
-                        "Play"
+                        en!("Play")
                     },
                 ),
-                (", .", "Back, forward 10 s"),
-                ("- +", "Volume"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("/", "Filter"),
+                (", .", en!("Back, forward 10 s")),
+                ("- +", en!("Volume")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.pdf.as_ref().is_some_and(|pdf| pdf.pages > 1) => &[
-                (", .", "Previous, next page"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                (", .", en!("Previous, next page")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.previews.sums.is_some() => &[
                 (
@@ -994,146 +1000,146 @@ impl Estiba {
                         .as_ref()
                         .map(|sums| (&sums.state, sums.next))
                     {
-                        Some((SumState::Done(_), Sum::Sha256)) => "Copy SHA-256",
-                        Some((SumState::Done(_), Sum::Md5)) => "Copy MD5",
-                        _ => "Checksums",
+                        Some((SumState::Done(_), Sum::Sha256)) => en!("Copy SHA-256"),
+                        Some((SumState::Done(_), Sum::Md5)) => en!("Copy MD5"),
+                        _ => en!("Checksums"),
                     },
                 ),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if on_archive && tab.selected.is_empty() && !own_clip => &[
-                ("Enter", "Look inside"),
-                ("E", "Extract here"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                ("Enter", en!("Look inside")),
+                ("E", en!("Extract here")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
-                (", .", "Back, forward in the bytes"),
-                ("#", "Checksums"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                (", .", en!("Back, forward in the bytes")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.previews.page_scrolls() => &[
-                (", .", "Back, forward in the document"),
-                ("#", "Checksums"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                (", .", en!("Back, forward in the document")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if self.tab().other.is_some() && !own_clip => &[
-                ("Tab", "Other pane"),
-                ("Ctrl+Shift+C", "Copy across"),
-                ("Ctrl+Shift+X", "Move across"),
-                ("F3", "Close the other pane"),
-                ("M", "Mark for deletion"),
-                ("/", "Filter"),
+                ("Tab", en!("Other pane")),
+                ("Ctrl+Shift+C", en!("Copy across")),
+                ("Ctrl+Shift+X", en!("Move across")),
+                ("F3", en!("Close the other pane")),
+                ("M", en!("Mark for deletion")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if own_clip => &[
-                ("Ctrl+V", "Paste"),
-                ("Esc", "Forget"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                ("Ctrl+V", en!("Paste")),
+                ("Esc", en!("Forget")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if !tab.selected.is_empty() => &[
-                ("Ctrl+A", "Select all"),
-                ("Ctrl+I", "Invert"),
-                ("Esc", "Select nothing"),
-                ("M", "Mark for deletion"),
-                ("Ctrl+C", "Copy"),
-                ("Z", "Compress to zip"),
-                ("F2", "Rename"),
+                ("Ctrl+A", en!("Select all")),
+                ("Ctrl+I", en!("Invert")),
+                ("Esc", en!("Select nothing")),
+                ("M", en!("Mark for deletion")),
+                ("Ctrl+C", en!("Copy")),
+                ("Z", en!("Compress to zip")),
+                ("F2", en!("Rename")),
             ],
             Mode::Browse if on_picture && self.enter_fills() => &[
-                ("Enter", "Fill the window"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("V", "Layout"),
-                ("/", "Filter"),
+                ("Enter", en!("Fill the window")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("V", en!("Layout")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if on_picture => &[
-                ("F", "Fill the window"),
-                ("Enter", "Open"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("V", "Layout"),
-                ("/", "Filter"),
+                ("F", en!("Fill the window")),
+                ("Enter", en!("Open")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("V", en!("Layout")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse if tab.layout == Layout::Grid => &[
-                ("Enter", "Open"),
-                ("Backspace", "Up a folder"),
-                ("V", "Layout"),
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("F2", "Rename"),
-                ("/", "Filter"),
+                ("Enter", en!("Open")),
+                ("Backspace", en!("Up a folder")),
+                ("V", en!("Layout")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
             ],
             Mode::Browse => &[
-                ("M", "Mark for deletion"),
-                ("Space", "Select"),
-                ("Ctrl+C", "Copy"),
-                ("F2", "Rename"),
-                ("Z", "Compress to zip"),
-                ("F3", "Second pane"),
-                ("V", "Layout"),
-                ("/", "Filter"),
-                ("Ctrl+F", "Search"),
-                ("#", "Checksums"),
-                ("T", "Tag"),
-                ("Ctrl+G", "Go to"),
-                ("Ctrl+P", "Find"),
-                ("Ctrl+D", "Bookmark"),
-                ("Ctrl+2", "Disk usage"),
-                ("Alt+Enter", "Properties"),
-                ("Y", "Copy path"),
-                ("Ctrl+Shift+T", "Terminal"),
-                ("B", "Pin"),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("Ctrl+C", en!("Copy")),
+                ("F2", en!("Rename")),
+                ("Z", en!("Compress to zip")),
+                ("F3", en!("Second pane")),
+                ("V", en!("Layout")),
+                ("/", en!("Filter")),
+                ("Ctrl+F", en!("Search")),
+                ("#", en!("Checksums")),
+                ("T", en!("Tag")),
+                ("Ctrl+G", en!("Go to")),
+                ("Ctrl+P", en!("Find")),
+                ("Ctrl+D", en!("Bookmark")),
+                ("Ctrl+2", en!("Disk usage")),
+                ("Alt+Enter", en!("Properties")),
+                ("Y", en!("Copy path")),
+                ("Ctrl+Shift+T", en!("Terminal")),
+                ("B", en!("Pin")),
             ],
             Mode::Disk if self.choosing_scan() => &[
-                ("Enter", "Scan the open folder"),
-                ("C", "Scan the drive with that letter"),
-                ("Shift+C", "Fast scan, as administrator"),
-                ("Ctrl+A", "Scan every drive"),
-                ("Ctrl+O", "Open a saved scan"),
+                ("Enter", en!("Scan the open folder")),
+                ("C", en!("Scan the drive with that letter")),
+                ("Shift+C", en!("Fast scan, as administrator")),
+                ("Ctrl+A", en!("Scan every drive")),
+                ("Ctrl+O", en!("Open a saved scan")),
             ],
             Mode::Disk if self.scanning.is_some() => &[
-                ("Esc", "Stop the scan"),
-                ("M", "Mark for deletion"),
-                ("Z", "Zoom the map"),
-                ("/", "Filter"),
-                ("Tab", "Next list"),
-                ("Enter", "Show in browse"),
+                ("Esc", en!("Stop the scan")),
+                ("M", en!("Mark for deletion")),
+                ("Z", en!("Zoom the map")),
+                ("/", en!("Filter")),
+                ("Tab", en!("Next list")),
+                ("Enter", en!("Show in browse")),
             ],
             Mode::Disk if self.compared_with().is_some() => &[
-                ("C", "Stop comparing"),
-                ("Shift+C", "Compare with another scan"),
-                ("M", "Mark for deletion"),
-                ("Z", "Zoom the map"),
-                ("/", "Filter"),
-                ("Tab", "Next list"),
-                ("Enter", "Show in browse"),
-                ("F5", "Rescan"),
+                ("C", en!("Stop comparing")),
+                ("Shift+C", en!("Compare with another scan")),
+                ("M", en!("Mark for deletion")),
+                ("Z", en!("Zoom the map")),
+                ("/", en!("Filter")),
+                ("Tab", en!("Next list")),
+                ("Enter", en!("Show in browse")),
+                ("F5", en!("Rescan")),
             ],
             Mode::Disk => &[
-                ("M", "Mark for deletion"),
-                ("Z", "Zoom the map"),
-                ("/", "Filter"),
-                ("Tab", "Next list"),
-                ("Enter", "Show in browse"),
-                ("A", "By age"),
-                ("C", "Compare"),
-                ("Ctrl+P", "Find"),
-                ("Ctrl+S", "Export"),
-                ("F5", "Rescan"),
+                ("M", en!("Mark for deletion")),
+                ("Z", en!("Zoom the map")),
+                ("/", en!("Filter")),
+                ("Tab", en!("Next list")),
+                ("Enter", en!("Show in browse")),
+                ("A", en!("By age")),
+                ("C", en!("Compare")),
+                ("Ctrl+P", en!("Find")),
+                ("Ctrl+S", en!("Export")),
+                ("F5", en!("Rescan")),
             ],
             Mode::Deletion => self.cleanup_hints(),
         };
@@ -1142,7 +1148,7 @@ impl Estiba {
             .iter()
             .find(|drive| tab.dir.starts_with(&drive.root))
             .map(|drive| {
-                format!(
+                tf!(
                     "{}: {} free of {}",
                     drive.letter,
                     format_size(drive.free),
@@ -1150,7 +1156,7 @@ impl Estiba {
                 )
             });
         let marked = (!self.marks.is_empty()).then(|| {
-            format!(
+            tf!(
                 "{} marked, {}",
                 self.marks.len(),
                 format_size(self.marked_total())
@@ -1185,7 +1191,7 @@ impl Estiba {
             .filter_map(|&hinted| {
                 // Space that looks leaves selecting to Insert.
                 let (key, label) = match hinted {
-                    ("Space", "Select") if looks => ("Insert", "Select"),
+                    ("Space", "Select") if looks => ("Insert", en!("Select")),
                     other => other,
                 };
                 let key = if listing {
@@ -1212,7 +1218,7 @@ impl Estiba {
             - if listing {
                 0.
             } else {
-                hint_width(&commands_key, "Commands")
+                hint_width(&commands_key, t("Commands"))
             }
             - if marked.is_some() { 17. } else { 0. }
             - if self.shown_job().is_some() {
@@ -1221,7 +1227,7 @@ impl Estiba {
                 0.
             }
             - if update_hint {
-                hint_width(&update_key, "Update")
+                hint_width(&update_key, t("Update"))
             } else {
                 0.
             };
@@ -1273,7 +1279,7 @@ impl Estiba {
             .when_some(drive, |bar, drive| {
                 bar.child(div().flex_none().child(drive))
             })
-            .when(update_hint, |bar| bar.child(hint(update_key, "Update")))
+            .when(update_hint, |bar| bar.child(hint(update_key, t("Update"))))
             .children(
                 hints
                     .into_iter()
@@ -1282,7 +1288,7 @@ impl Estiba {
             )
             .when(!listing, |bar| {
                 bar.child(
-                    hint(commands_key, "Commands")
+                    hint(commands_key, t("Commands"))
                         .id("show-commands")
                         .cursor_pointer()
                         .hover(|style| style.text_color(c(TEXT)))
@@ -1350,7 +1356,7 @@ impl Estiba {
                     cx.notify();
                 }))
                 .child(if action == Action::Pin && self.current_is_pinned() {
-                    "Take out of the rail"
+                    t("Take out of the rail")
                 } else {
                     action.label()
                 })
@@ -1422,26 +1428,28 @@ impl Estiba {
                 };
                 (
                     "icons/download.svg",
-                    format!("Downloading update {:.0}%", fraction * 100.),
+                    tf!("Downloading update {}%", format!("{:.0}", fraction * 100.)),
                     Some(fraction),
                 )
             }
             UpdateState::Ready { .. } => (
                 "icons/refresh-cw.svg",
-                "Restart to update".to_string(),
+                t("Restart to update").to_string(),
                 None,
             ),
-            UpdateState::Blocked { .. } => {
-                ("icons/download.svg", "Update available".to_string(), None)
-            }
+            UpdateState::Blocked { .. } => (
+                "icons/download.svg",
+                t("Update available").to_string(),
+                None,
+            ),
             UpdateState::Failed { .. } => (
                 "icons/triangle-alert.svg",
-                "Update failed".to_string(),
+                t("Update failed").to_string(),
                 None,
             ),
             UpdateState::Restarting => (
                 "icons/refresh-cw.svg",
-                "Restarting\u{2026}".to_string(),
+                t("Restarting\u{2026}").to_string(),
                 None,
             ),
         };
@@ -1606,7 +1614,7 @@ impl Estiba {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(div().text_color(c(TEXT_2)).child("Updates"))
+                                .child(div().text_color(c(TEXT_2)).child(t("Updates")))
                                 .child(
                                     div()
                                         .p(px(2.))
@@ -1649,16 +1657,16 @@ impl Estiba {
                                     button(
                                         "about-main",
                                         match action {
-                                            UpdateAction::Restart => "Restart to update",
-                                            _ if self.updates.checking => "Checking\u{2026}",
+                                            UpdateAction::Restart => t("Restart to update"),
+                                            _ if self.updates.checking => t("Checking\u{2026}"),
                                             _ if matches!(
                                                 self.updates.state,
                                                 UpdateState::Failed { .. }
                                             ) =>
                                             {
-                                                "Try again"
+                                                t("Try again")
                                             }
-                                            _ => "Check for updates",
+                                            _ => t("Check for updates"),
                                         },
                                         if restart {
                                             ButtonKind::Primary
@@ -1673,7 +1681,7 @@ impl Estiba {
                             .child(
                                 button(
                                     "about-releases",
-                                    "Release page",
+                                    t("Release page"),
                                     if blocked {
                                         ButtonKind::Primary
                                     } else {

@@ -9,7 +9,8 @@ use gpui::{
 use crate::{
     app::Estiba,
     compare::{Act, Comparison, MOST, Seen, Verdict, Way},
-    files::{self, format_count, format_size, format_time},
+    files::{format_count, format_size, format_time},
+    lang::{en, t, tf, tn},
     places,
     theme::*,
     ui::{ButtonKind, button, clipped, icon, list_item},
@@ -31,13 +32,13 @@ fn folder_name(path: &std::path::Path) -> String {
 fn note(comparison: &Comparison, index: usize) -> Option<&'static str> {
     let verdict = comparison.items()[index].verdict;
     if comparison.left_out.contains(&index) {
-        return Some("left out");
+        return Some(t("left out"));
     }
     match (verdict, comparison.way) {
-        (Verdict::Clash, _) => Some("a file on one side, a folder on the other"),
-        (Verdict::Differs, Way::Both) => Some("same date, another size"),
+        (Verdict::Clash, _) => Some(t("a file on one side, a folder on the other")),
+        (Verdict::Differs, Way::Both) => Some(t("same date, another size")),
         (Verdict::OnlyRight, Way::ToRight) | (Verdict::OnlyLeft, Way::ToLeft) => {
-            Some("stays as it is")
+            Some(t("stays as it is"))
         }
         _ => None,
     }
@@ -132,7 +133,7 @@ impl Estiba {
                             .child(
                                 clipped(
                                     if seen.is_dir && item.left.is_some() && item.right.is_some() {
-                                        "Folder".to_string()
+                                        t("Folder").to_string()
                                     } else {
                                         format_time(seen.modified)
                                     },
@@ -241,7 +242,7 @@ impl Estiba {
             }));
 
         let said = match &comparison.compared {
-            None => format!(
+            None => tf!(
                 "Looking through both folders, {} checked",
                 format_count(
                     comparison
@@ -259,13 +260,13 @@ impl Estiba {
                         .count() as u64
                 };
                 let mut parts = Vec::new();
-                let mut say = |count: u64, what: &str| {
+                let mut say = |count: u64, said: &'static str| {
                     if count > 0 {
-                        parts.push(format!("{} {what}", format_count(count)));
+                        parts.push(crate::lang::filled(said, &[&format_count(count)]));
                     }
                 };
-                say(of(&[Verdict::OnlyLeft]), "only on the left");
-                say(of(&[Verdict::OnlyRight]), "only on the right");
+                say(of(&[Verdict::OnlyLeft]), en!("{} only on the left"));
+                say(of(&[Verdict::OnlyRight]), en!("{} only on the right"));
                 say(
                     of(&[
                         Verdict::LeftNewer,
@@ -273,11 +274,11 @@ impl Estiba {
                         Verdict::Differs,
                         Verdict::Clash,
                     ]),
-                    "different",
+                    en!("{} different"),
                 );
-                say(compared.same, "the same");
+                say(compared.same, en!("{} the same"));
                 if compared.cut {
-                    parts.insert(0, format!("The first {}", format_count(MOST as u64)));
+                    parts.insert(0, tf!("The first {}", format_count(MOST as u64)));
                 }
                 parts.join(", ")
             }
@@ -293,17 +294,19 @@ impl Estiba {
             .map_or(0, |compared| compared.links + compared.closed);
         let mut under = Vec::new();
         if going > 0 {
-            under.push("What a copy takes the place of goes to the Recycle Bin.".to_string());
+            under.push(t("What a copy takes the place of goes to the Recycle Bin.").to_string());
         }
         if passed > 0 {
-            under.push(format!(
-                "{} left out: links, and folders that would not open.",
-                files::plural(passed, "place", "places")
+            under.push(tn!(
+                passed,
+                "{} place left out: links, and folders that would not open.",
+                "{} places left out: links, and folders that would not open."
             ));
         }
-        let copy_label = format!(
-            "Copy {}, {}",
-            files::plural(going as u64, "item", "items"),
+        let copy_label = tn!(
+            going as u64,
+            "Copy {} item, {}",
+            "Copy {} items, {}",
             format_size(to_right.1 + to_left.1)
         );
         let done = comparison.compared.is_some();
@@ -395,7 +398,7 @@ impl Estiba {
                                 .px(px(8.))
                                 .py(px(6.))
                                 .text_color(c(TEXT_2))
-                                .child("The two folders hold the same files."),
+                                .child(t("The two folders hold the same files.")),
                         )
                     })
                     .when(done && !alike, |panel| {
@@ -423,21 +426,10 @@ impl Estiba {
                                         .when(over_newer > 0, |line| {
                                             line.child(icon("icons/triangle-alert.svg", 14., TEXT))
                                                 .child(div().flex_none().text_color(c(TEXT)).child(
-                                                    format!(
-                                                        "{} newer than what takes {} place.",
-                                                        if over_newer == 1 {
-                                                            "1 file is".to_string()
-                                                        } else {
-                                                            format!(
-                                                                "{} files are",
-                                                                format_count(over_newer as u64)
-                                                            )
-                                                        },
-                                                        if over_newer == 1 {
-                                                            "its"
-                                                        } else {
-                                                            "their"
-                                                        }
+                                                    tn!(
+                                                        over_newer as u64,
+                                                        "{} file is newer than what takes its place.",
+                                                        "{} files are newer than what takes their place."
                                                     ),
                                                 ))
                                         })
@@ -447,15 +439,17 @@ impl Estiba {
                                     foot.child(
                                         button(
                                             "compare-mark",
-                                            format!(
-                                                "Mark the {} only on the {} for deletion",
-                                                format_count(extras as u64),
-                                                if comparison.way == Way::ToRight {
-                                                    "right"
-                                                } else {
-                                                    "left"
-                                                }
-                                            ),
+                                            if comparison.way == Way::ToRight {
+                                                tf!(
+                                                    "Mark the {} only on the right for deletion",
+                                                    format_count(extras as u64)
+                                                )
+                                            } else {
+                                                tf!(
+                                                    "Mark the {} only on the left for deletion",
+                                                    format_count(extras as u64)
+                                                )
+                                            },
                                             ButtonKind::Plain,
                                             false,
                                         )

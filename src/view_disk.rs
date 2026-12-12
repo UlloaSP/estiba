@@ -18,6 +18,7 @@ use crate::{
     app::{Estiba, TileCache},
     disk::{self, FILES_SHOWN, Pane},
     files::{self, format_count, format_size},
+    lang::{t, tc, tf, tn},
     query::Query,
     scan::{self, Scan},
     theme::*,
@@ -61,13 +62,13 @@ fn found_so_far(scanning: &crate::app::Scanning) -> String {
     let files = scanning.progress.files.load(Ordering::Relaxed);
     let bytes = scanning.progress.bytes.load(Ordering::Relaxed);
     match scanning.expected {
-        Some(expected) => format!(
+        Some(expected) => tf!(
             "{} of {} found in {}",
             format_size(bytes),
             format_size(expected),
             files::plural(files, "file", "files")
         ),
-        None => format!(
+        None => tf!(
             "{} found in {}",
             format_size(bytes),
             files::plural(files, "file", "files")
@@ -96,73 +97,106 @@ impl Estiba {
         let place = files::place_name(&scan.root);
         let nothing = narrowed && scan.node(scan::ROOT).files == 0;
         let mut summary = if nothing {
-            format!(
-                "Nothing matches, out of {} in {place}",
-                format_size(whole.total())
+            tf!(
+                "Nothing matches, out of {} in {}",
+                format_size(whole.total()),
+                place
             )
         } else if narrowed {
-            format!(
-                "{} in {} match, out of {} in {place}",
+            tf!(
+                "{} in {} match, out of {} in {}",
                 format_size(scan.total()),
                 files::plural(scan.node(scan::ROOT).files, "file", "files"),
-                format_size(whole.total())
+                format_size(whole.total()),
+                place
+            )
+        } else if self.scan_free > 0 {
+            tf!(
+                "{} in {}, {} on disk, {} free",
+                format_size(scan.total()),
+                place,
+                format_size(scan.node(scan::ROOT).allocated),
+                format_size(self.scan_free)
             )
         } else {
-            format!(
-                "{} in {place}, {} on disk",
+            tf!(
+                "{} in {}, {} on disk",
                 format_size(scan.total()),
+                place,
                 format_size(scan.node(scan::ROOT).allocated)
             )
         };
-        if self.scan_free > 0 && !narrowed {
-            summary.push_str(&format!(", {} free", format_size(self.scan_free)));
-        }
         let earlier = self.compared_with().filter(|_| !nothing);
-        let how = if scan.from_table {
-            "Read from the file table"
-        } else {
-            "Scanned"
-        };
-        match &self.disk.opened_from {
-            _ if earlier.is_some() => {}
-            Some(file) => summary.push_str(&format!(
-                ". Opened from {}, scanned on {}.",
+        let table = scan.from_table;
+        let how = match &self.disk.opened_from {
+            _ if earlier.is_some() => None,
+            Some(file) => Some(tf!(
+                "Opened from {}, scanned on {}.",
                 file.file_name().unwrap_or_default().to_string_lossy(),
-                DateTime::<Local>::from(scan.finished).format("%Y-%m-%d at %H:%M")
+                DateTime::<Local>::from(scan.finished).format(t("%Y-%m-%d at %H:%M"))
             )),
-            None if self.disk.missed => summary.push_str(&format!(
-                ". {how} at {finished}. Some changes since were missed: rescan to catch up."
+            None if self.disk.missed && table => Some(tf!(
+                "Read from the file table at {}. Some changes since were missed: rescan to catch up.",
+                finished
+            )),
+            None if self.disk.missed => Some(tf!(
+                "Scanned at {}. Some changes since were missed: rescan to catch up.",
+                finished
+            )),
+            None if self.scan_is_followed() && table => Some(tf!(
+                "Read from the file table at {} and kept up to date.",
+                finished
             )),
             None if self.scan_is_followed() => {
-                summary.push_str(&format!(". {how} at {finished} and kept up to date."))
+                Some(tf!("Scanned at {} and kept up to date.", finished))
             }
-            None => summary.push_str(&format!(
-                ". {how} at {finished} in {:.1} s.",
-                scan.elapsed.as_secs_f32()
+            None if table => Some(tf!(
+                "Read from the file table at {} in {} s.",
+                finished,
+                format!("{:.1}", scan.elapsed.as_secs_f32())
             )),
+            None => Some(tf!(
+                "Scanned at {} in {} s.",
+                finished,
+                format!("{:.1}", scan.elapsed.as_secs_f32())
+            )),
+        };
+        if let Some(how) = how {
+            summary.push_str(". ");
+            summary.push_str(&how);
         }
         if scan.unreadable > 0 && earlier.is_none() {
-            summary.push_str(&format!(
-                " {} could not be opened.",
-                files::plural(scan.unreadable, "folder", "folders")
+            summary.push(' ');
+            summary.push_str(&tn!(
+                scan.unreadable,
+                "{} folder could not be opened.",
+                "{} folders could not be opened."
             ));
         }
         if let Some(earlier) = earlier {
             let then = DateTime::<Local>::from(earlier.finished);
             let when = if then.date_naive() == Local::now().date_naive() {
-                then.format("at %H:%M")
+                then.format(t("at %H:%M"))
             } else {
-                then.format("on %Y-%m-%d")
+                then.format(t("on %Y-%m-%d"))
             };
             let was = self.changes().and_then(|sizes| sizes.first().copied());
-            summary.push_str(&match was.map(|was| disk::growth(scan.total(), was)) {
-                None => format!(". Comparing with the scan made {when}."),
-                Some(0) => format!(", the same as {when}."),
-                Some(gained) if gained > 0 => {
-                    format!(", {} more than {when}.", format_size(gained as u64))
+            match was.map(|was| disk::growth(scan.total(), was)) {
+                None => {
+                    summary.push_str(". ");
+                    summary.push_str(&tf!("Comparing with the scan made {}.", when));
                 }
-                Some(lost) => format!(", {} less than {when}.", format_size(lost.unsigned_abs())),
-            });
+                Some(change) => {
+                    summary.push_str(", ");
+                    summary.push_str(&match change {
+                        0 => tf!("the same as {}.", when),
+                        gained if gained > 0 => {
+                            tf!("{} more than {}.", format_size(gained as u64), when)
+                        }
+                        lost => tf!("{} less than {}.", format_size(lost.unsigned_abs()), when),
+                    });
+                }
+            }
         }
         let comparing = earlier.is_some();
         let scan_row = div()
@@ -180,9 +214,9 @@ impl Estiba {
                     button(
                         "compare-other",
                         if narrow {
-                            "Other scan"
+                            t("Other scan")
                         } else {
-                            "Compare with another"
+                            t("Compare with another")
                         },
                         ButtonKind::Plain,
                         false,
@@ -198,9 +232,9 @@ impl Estiba {
                 button(
                     "compare",
                     if comparing {
-                        "Stop comparing"
+                        t("Stop comparing")
                     } else {
-                        "Compare"
+                        t("Compare")
                     },
                     ButtonKind::Plain,
                     false,
@@ -213,7 +247,7 @@ impl Estiba {
             )
             .when(!comparing, |row| {
                 row.child(
-                    button("export-scan", "Export CSV", ButtonKind::Plain, false)
+                    button("export-scan", t("Export CSV"), ButtonKind::Plain, false)
                         .h(scaled(26.))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.export_scan(cx);
@@ -221,7 +255,7 @@ impl Estiba {
                         })),
                 )
                 .child(
-                    button("save-map", "Save picture", ButtonKind::Plain, false)
+                    button("save-map", t("Save picture"), ButtonKind::Plain, false)
                         .h(scaled(26.))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.save_map_picture(cx);
@@ -230,7 +264,7 @@ impl Estiba {
                 )
             })
             .child(
-                button("rescan", "Rescan", ButtonKind::Plain, false)
+                button("rescan", t("Rescan"), ButtonKind::Plain, false)
                     .h(scaled(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.rescan(cx);
@@ -241,9 +275,9 @@ impl Estiba {
                 button(
                     "scan-other",
                     if narrow {
-                        "New scan"
+                        t("New scan")
                     } else {
-                        "Scan something else"
+                        t("Scan something else")
                     },
                     ButtonKind::Plain,
                     false,
@@ -285,7 +319,7 @@ impl Estiba {
                                     .items_center()
                                     .justify_center()
                                     .text_color(c(TEXT_3))
-                                    .child("No file in this scan passes the filter.")
+                                    .child(t("No file in this scan passes the filter."))
                                     .into_any_element()
                             } else {
                                 self.render_treemap(&scan, cx).into_any_element()
@@ -327,14 +361,22 @@ impl Estiba {
             .text_size(scaled(12.))
             .line_height(scaled(16.))
             .text_color(c(TEXT_3))
-            .child(div().flex_1().child("Name"))
+            .child(div().flex_1().child(t("Name")))
             .child(column_label(
-                if comparing { "Change" } else { "Of parent" },
+                if comparing {
+                    tc!("Change", "a column")
+                } else {
+                    t("Of parent")
+                },
                 86.,
             ))
-            .child(column_label("Size", 64.))
-            .when(roomy, |header| header.child(column_label("On disk", 64.)))
-            .when(!narrow, |header| header.child(column_label("Files", 64.)));
+            .child(column_label(t("Size"), 64.))
+            .when(roomy, |header| {
+                header.child(column_label(t("On disk"), 64.))
+            })
+            .when(!narrow, |header| {
+                header.child(column_label(t("Files"), 64.))
+            });
 
         let scan = scan.clone();
         let list = uniform_list(
@@ -756,9 +798,9 @@ impl Estiba {
                                 cx.notify();
                             }))
                             .child(if self.show_free {
-                                "Hide free space"
+                                t("Hide free space")
                             } else {
-                                "Show free space"
+                                t("Show free space")
                             }),
                     )
                 },
@@ -843,7 +885,10 @@ impl Estiba {
     fn render_readout(&self, scan: &Arc<Scan>, tight: bool) -> impl IntoElement {
         let node = self.hover_node.or(self.focus_node());
         let (path, facts) = match node {
-            Some(FREE_SPACE) => ("Free space".to_string(), vec![format_size(self.scan_free)]),
+            Some(FREE_SPACE) => (
+                t("Free space").to_string(),
+                vec![format_size(self.scan_free)],
+            ),
             Some(node) => {
                 let info = scan.node(node);
                 let whole = self.scan.as_ref().map_or(0, |whole| whole.total()) + self.scan_free;
@@ -853,13 +898,13 @@ impl Estiba {
                     0.
                 };
                 let mut facts = if info.linked {
-                    vec!["Hard link to a file counted under another name".to_string()]
+                    vec![t("Hard link to a file counted under another name").to_string()]
                 } else {
                     let mut facts = vec![format_size(info.size)];
                     if !tight {
-                        facts.push(format!("{} on disk", format_size(info.allocated)));
+                        facts.push(tf!("{} on disk", format_size(info.allocated)));
                     }
-                    facts.push(format!("{share:.1}% of the whole"));
+                    facts.push(tf!("{}% of the whole", format!("{share:.1}")));
                     facts
                 };
                 if info.is_dir && !tight {
@@ -868,14 +913,12 @@ impl Estiba {
                 if let Some(sizes) = self.changes() {
                     let was = sizes.get(node as usize).copied().flatten();
                     match (was, disk::growth(info.size, was)) {
-                        (None, _) => facts.push("new".to_string()),
+                        (None, _) => facts.push(t("new").to_string()),
                         (_, 0) => {}
                         (_, gained) if gained > 0 => {
-                            facts.push(format!("{} more", format_size(gained as u64)))
+                            facts.push(tf!("{} more", format_size(gained as u64)))
                         }
-                        (_, lost) => {
-                            facts.push(format!("{} less", format_size(lost.unsigned_abs())))
-                        }
+                        (_, lost) => facts.push(tf!("{} less", format_size(lost.unsigned_abs()))),
                     }
                 }
                 (scan.path_of(node).display().to_string(), facts)
@@ -950,8 +993,8 @@ impl Estiba {
             .items_center()
             .gap(px(2.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(choice("show-types", "File types", false))
-            .child(choice("show-ages", "Last changed", true));
+            .child(choice("show-types", t("File types"), false))
+            .child(choice("show-ages", t("Last changed"), true));
         div()
             .w(gpui::relative(0.5))
             .h_full()
@@ -982,7 +1025,7 @@ impl Estiba {
                                     let stat = &scan.extensions[index];
                                     (
                                         if stat.extension.is_empty() {
-                                            "No extension".to_string()
+                                            t("No extension").to_string()
                                         } else {
                                             format!(".{}", stat.extension)
                                         },
@@ -1069,7 +1112,7 @@ impl Estiba {
             .h_full()
             .flex()
             .flex_col()
-            .child(panel_title("Files by size").when(all > count, |title| {
+            .child(panel_title(t("Files by size")).when(all > count, |title| {
                 title.child(
                     div()
                         .flex_1()
@@ -1078,7 +1121,7 @@ impl Estiba {
                         .font_weight(FontWeight::NORMAL)
                         .text_size(scaled(12.))
                         .text_color(c(TEXT_3))
-                        .child(format!(
+                        .child(tf!(
                             "The largest {} of {}",
                             format_count(count as u64),
                             format_count(all as u64)
@@ -1201,7 +1244,7 @@ impl Estiba {
             .border_b_1()
             .border_color(c(LINE))
             .child(
-                clipped(format!("Scanning {place}. {}.", found_so_far(scanning)))
+                clipped(tf!("Scanning {}. {}.", place, found_so_far(scanning)))
                     .flex_1()
                     .text_color(c(TEXT_2)),
             )
@@ -1209,7 +1252,7 @@ impl Estiba {
                 row.child(meter(fraction, 160., 4., BONE, METER_TRACK))
             })
             .child(
-                button("stop-scan", "Stop", ButtonKind::Plain, false)
+                button("stop-scan", t("Stop"), ButtonKind::Plain, false)
                     .h(scaled(26.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.stop_scan();
@@ -1248,9 +1291,9 @@ impl Estiba {
                     .line_height(scaled(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if scanning.root.as_os_str().is_empty() {
-                        "Scanning all drives".to_string()
+                        t("Scanning all drives").to_string()
                     } else {
-                        format!("Scanning {}", scanning.root.display())
+                        tf!("Scanning {}", scanning.root.display())
                     }),
             )
             .child(div().text_color(c(TEXT_2)).child(found_so_far(scanning)))
@@ -1268,7 +1311,7 @@ impl Estiba {
                     .child(clipped(current)),
             )
             .child(
-                button("stop-scan", "Stop", ButtonKind::Plain, false).on_click(cx.listener(
+                button("stop-scan", t("Stop"), ButtonKind::Plain, false).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         this.stop_scan();
                         cx.notify();
@@ -1312,7 +1355,7 @@ impl Estiba {
                         .flex_col()
                         .child(clipped(drive.display_name()))
                         .child(
-                            clipped(format!(
+                            clipped(tf!(
                                 "{}, {} used of {}",
                                 drive.file_system,
                                 format_size(drive.used()),
@@ -1328,7 +1371,12 @@ impl Estiba {
                     row.child(
                         div()
                             .id(("fast-scan-drive", index))
-                            .child(button("fast-scan", "Fast scan", ButtonKind::Plain, false))
+                            .child(button(
+                                "fast-scan",
+                                t("Fast scan"),
+                                ButtonKind::Plain,
+                                false,
+                            ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.start_fast_scan(fast_root.clone(), cx);
                                 cx.notify();
@@ -1340,7 +1388,7 @@ impl Estiba {
                         .id(("scan-drive", index))
                         .child(button(
                             "scan",
-                            "Scan",
+                            t("Scan"),
                             if is_system {
                                 ButtonKind::Primary
                             } else {
@@ -1378,13 +1426,13 @@ impl Estiba {
                                     .text_size(scaled(18.))
                                     .line_height(scaled(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Choose a drive to scan"),
+                                    .child(t("Choose a drive to scan")),
                             )
                             .when(self.drives.len() > 1, |row| {
                                 row.child(
                                     button(
                                         "scan-all",
-                                        "Scan every drive",
+                                        t("Scan every drive"),
                                         ButtonKind::Plain,
                                         false,
                                     )
@@ -1414,7 +1462,7 @@ impl Estiba {
                             .child(
                                 button(
                                     "scan-folder",
-                                    "Scan the open folder",
+                                    t("Scan the open folder"),
                                     ButtonKind::Plain,
                                     false,
                                 )
@@ -1437,11 +1485,18 @@ impl Estiba {
                                     .child(folder_text),
                             )
                             .child(
-                                button("open-scan", "Open a saved scan", ButtonKind::Plain, false)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                button(
+                                    "open-scan",
+                                    t("Open a saved scan"),
+                                    ButtonKind::Plain,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
                                         this.open_saved_scan(cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -1613,7 +1668,7 @@ fn paint_treemap(
                     ));
                     if width >= 58. * text && height >= 34. * text {
                         paint_label(
-                            "Free space",
+                            t("Free space"),
                             rect.origin.x + px(5.),
                             rect.origin.y + px(3.),
                             width - 10.,

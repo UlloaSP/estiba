@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::{
     app::Estiba,
+    lang::t,
     theme::*,
     ui::{PICKER_ROWS, clipped, icon, list_item, picker, rows_shown},
 };
@@ -34,7 +35,7 @@ impl Estiba {
                         let asking = on_cursor && palette.asking;
                         let changed = this.keys.changed(command);
                         let keys = if asking {
-                            "Press a key".to_string()
+                            t("Press a key").to_string()
                         } else {
                             this.keys_shown(command)
                         };
@@ -116,22 +117,23 @@ impl Estiba {
         .w_full()
         .h(px(count.min(fit) as f32 * row_h()));
 
-        let says: Option<SharedString> = if palette.asking {
-            Some(
-                "Press the key this command should have, or one it has to take that one away. \
-                 Esc leaves its keys as they are."
+        let says: Option<SharedString> =
+            if palette.asking {
+                Some(
+                t("Press the key this command should have, or one it has to take that one away. \
+                 Esc leaves its keys as they are.")
                     .into(),
             )
-        } else if let Some(note) = &palette.note {
-            Some(note.clone().into())
-        } else {
-            (count == 0).then(|| "No command here has that in its name.".into())
-        };
+            } else if let Some(note) = &palette.note {
+                Some(note.clone().into())
+            } else {
+                (count == 0).then(|| t("No command here has that in its name.").into())
+            };
         picker(
             "commands",
             window_width,
             &palette.query,
-            "Run a command: type part of its name or its key",
+            t("Run a command: type part of its name or its key"),
             says,
             rows,
             cx.listener(|this, _, _, cx| {

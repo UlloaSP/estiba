@@ -20,7 +20,9 @@ use gpui::{
 use crate::{
     app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
-    git, places,
+    git,
+    lang::{t, tf, tn},
+    places,
     preview::PackedState,
     search::What,
     special, sweep, syntax,
@@ -487,7 +489,7 @@ impl Estiba {
         let tab = self.tab();
 
         let parent = if tab.parent.is_empty() {
-            message("This is the top of the drive.").into_any_element()
+            message(t("This is the top of the drive.")).into_any_element()
         } else {
             uniform_list(
                 "parent-column",
@@ -602,7 +604,12 @@ impl Estiba {
         let roomy = unscaled(own_width) >= 330.;
         // Only with larger text is a pane too narrow for the four orders:
         // the one in force stays, and the others keep their keys.
-        let cramped = unscaled(own_width) < 240.;
+        // A language with longer words than English is short of room sooner.
+        let letters: usize = SortKey::ALL
+            .into_iter()
+            .map(|key| key.label().chars().count())
+            .sum();
+        let cramped = unscaled(own_width) < 240. + (letters as f32 - 16.) * 7.;
         let buttons = div()
             .flex()
             .flex_none()
@@ -905,19 +912,20 @@ impl Estiba {
                 };
                 let in_cloud = count(&progress.in_cloud);
                 if sweep.running {
-                    format!(
+                    tf!(
                         "Looking, {} checked",
                         files::format_count(count(&progress.looked))
                     )
                 } else if progress.full.load(std::sync::atomic::Ordering::Relaxed) {
-                    format!(
+                    tf!(
                         "The first {}. Narrow it to see the rest.",
                         files::format_count(crate::search::MOST as u64)
                     )
                 } else if in_cloud > 0 {
-                    format!(
-                        "{} in the cloud not read",
-                        files::plural(in_cloud, "file", "files")
+                    tn!(
+                        in_cloud,
+                        "{} file in the cloud not read",
+                        "{} files in the cloud not read"
                     )
                 } else {
                     String::new()
@@ -971,9 +979,9 @@ impl Estiba {
                         .child(div().w(px(1.)).h(scaled(16.)).flex_none().bg(c(BONE)))
                         .child(
                             clipped(if contents {
-                                "Text in the files below this folder"
+                                t("Text in the files below this folder")
                             } else {
-                                "Part of a name below this folder"
+                                t("Part of a name below this folder")
                             })
                             .text_color(c(TEXT_3)),
                         )
@@ -992,7 +1000,7 @@ impl Estiba {
                 }))
                 .child(clipped(text.clone()))
                 .into_any_element(),
-            _ => clipped("Every file below this folder")
+            _ => clipped(t("Every file below this folder"))
                 .flex_1()
                 .into_any_element(),
         };
@@ -1028,8 +1036,8 @@ impl Estiba {
                     )
                 })
                 .when(!flat, |bar| {
-                    bar.child(choice("search-names", "Names", !contents, cx))
-                        .child(choice("search-contents", "Contents", contents, cx))
+                    bar.child(choice("search-names", t("Names"), !contents, cx))
+                        .child(choice("search-contents", t("Contents"), contents, cx))
                 })
                 .child(
                     div()
@@ -1150,16 +1158,19 @@ impl Estiba {
         if tab.view.is_empty() {
             return message(match &tab.sweep {
                 _ if !tab.filter.is_empty() => {
-                    format!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
+                    tf!("Nothing here matches \u{201c}{}\u{201d}.", tab.filter)
                 }
-                Some(sweep) if sweep.running => "Looking\u{2026}".to_string(),
+                Some(sweep) if sweep.running => t("Looking\u{2026}").to_string(),
                 Some(sweep) => match &sweep.what {
-                    What::Everything => "There are no files below this folder.".to_string(),
+                    What::Everything => t("There are no files below this folder.").to_string(),
                     What::Names(text) => {
-                        format!("No name below this folder has \u{201c}{text}\u{201d}.")
+                        tf!("No name below this folder has \u{201c}{}\u{201d}.", text)
                     }
                     What::Contents(text) => {
-                        format!("No file below this folder has \u{201c}{text}\u{201d} in it.")
+                        tf!(
+                            "No file below this folder has \u{201c}{}\u{201d} in it.",
+                            text
+                        )
                     }
                 },
                 None => self.empty_message(tab),
@@ -1347,7 +1358,7 @@ impl Estiba {
         let title = self.preview_title(entry, cx);
 
         let mut facts: Vec<(&'static str, String)> = Vec::new();
-        facts.push(("Type", files::kind(entry)));
+        facts.push((t("Type"), files::kind(entry)));
         let in_bin = self.in_bin();
         facts.extend(self.bin_facts(&entry.path));
         facts.extend(self.photo_facts(&entry.path));
@@ -1356,16 +1367,18 @@ impl Estiba {
         if let Some(media) = media {
             let tags = &media.state.tags;
             if media.state.duration > 0. {
-                facts.push(("Length", format_duration(media.state.duration)));
+                facts.push((t("Length"), format_duration(media.state.duration)));
             }
             if let Some((width, height)) = tags.frame_size {
                 facts.push((
-                    "Picture",
+                    t("Picture"),
                     with_codec(
                         &tags.video_codec,
                         if tags.frame_rate > 0. {
-                            format!(
-                                "{width} \u{d7} {height}, {} frames a second",
+                            tf!(
+                                "{} \u{d7} {}, {} frames a second",
+                                width,
+                                height,
                                 (tags.frame_rate * 100.).round() / 100.
                             )
                         } else {
@@ -1376,47 +1389,47 @@ impl Estiba {
             }
             if tags.sample_rate > 0 {
                 facts.push((
-                    "Sound",
+                    t("Sound"),
                     with_codec(
                         &tags.audio_codec,
                         format!(
                             "{} kHz, {}",
                             tags.sample_rate as f32 / 1000.,
                             match tags.channels {
-                                1 => "mono".to_string(),
-                                2 => "stereo".to_string(),
-                                channels => format!("{channels} channels"),
+                                1 => t("mono").to_string(),
+                                2 => t("stereo").to_string(),
+                                channels => tf!("{} channels", channels),
                             }
                         ),
                     ),
                 ));
             }
             if tags.bit_rate > 0 {
-                facts.push(("Bit rate", format!("{} kbps", tags.bit_rate / 1000)));
+                facts.push((t("Bit rate"), format!("{} kbps", tags.bit_rate / 1000)));
             }
             if entry.category == Category::Audio {
                 if !tags.title.is_empty() {
-                    facts.push(("File", entry.name.to_string()));
+                    facts.push((t("File"), entry.name.to_string()));
                 }
                 if tags.year > 0 {
-                    facts.push(("Year", tags.year.to_string()));
+                    facts.push((t("Year"), tags.year.to_string()));
                 }
                 if !tags.genre.is_empty() {
-                    facts.push(("Genre", tags.genre.clone()));
+                    facts.push((t("Genre"), tags.genre.clone()));
                 }
             }
         }
         let pdf = self.pdf.as_ref().filter(|pdf| pdf.path == entry.path);
         if let Some(pdf) = pdf.filter(|pdf| pdf.pages > 0) {
-            facts.push(("Pages", files::format_count(pdf.pages as u64)));
+            facts.push((t("Pages"), files::format_count(pdf.pages as u64)));
             facts.push((
-                "Paper",
+                t("Paper"),
                 format!("{} \u{d7} {} mm", pdf.paper.0.round(), pdf.paper.1.round()),
             ));
         }
         if let Some(size) = size {
             facts.push((
-                "Size",
+                t("Size"),
                 format!(
                     "{} ({} bytes)",
                     format_size(size),
@@ -1429,22 +1442,22 @@ impl Estiba {
             && entry.is_dir
         {
             facts.push((
-                "In total",
+                t("In total"),
                 files::plural(scan.node(*node).files, "file", "files"),
             ));
         }
         if entry.modified.is_some() && !in_bin {
-            facts.push(("Modified", format_time(entry.modified)));
+            facts.push((t("Modified"), format_time(entry.modified)));
         }
         let inside = sweep::found_in(&self.tab().dir, entry);
         if self.tab().sweep.is_some() && !inside.is_empty() {
-            facts.push(("Folder", places::tail(&inside, 40)));
+            facts.push((t("Folder"), places::tail(&inside, 40)));
         }
         if let Some(state) = self.git.state_of(&entry.path) {
-            facts.push(("Git", state.words().to_string()));
+            facts.push((t("Git"), state.words().to_string()));
         }
         if let Some(tags) = self.tags.line(&entry.path) {
-            facts.push(("Tags", tags));
+            facts.push((t("Tags"), tags));
         }
         let fact_list = div()
             .flex()
@@ -1461,7 +1474,7 @@ impl Estiba {
                             .text_color(c(TEXT_3))
                             .child(label),
                     )
-                    .child(if label == "Deleted from" {
+                    .child(if label == t("Deleted from") {
                         tail(value).flex_1()
                     } else {
                         clipped(value).flex_1()
@@ -1470,7 +1483,7 @@ impl Estiba {
             .children(self.render_checksums(entry, cx));
 
         let path = entry.path.clone();
-        let open_button = button("preview-open", "Open", ButtonKind::Plain, false).on_click(
+        let open_button = button("preview-open", t("Open"), ButtonKind::Plain, false).on_click(
             cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.open_with_system(&path);
             }),
@@ -1478,7 +1491,7 @@ impl Estiba {
         let folder_path = entry.path.clone();
         let reveal_button = button(
             "preview-reveal",
-            "Show in Explorer",
+            t("Show in Explorer"),
             ButtonKind::Plain,
             false,
         )
@@ -1498,13 +1511,13 @@ impl Estiba {
                 .flex_wrap()
                 .gap(px(8.))
                 .child(
-                    button("preview-restore", "Restore", ButtonKind::Primary, false)
+                    button("preview-restore", t("Restore"), ButtonKind::Primary, false)
                         .on_click(act(Action::Restore)),
                 )
                 .child(
                     button(
                         "preview-purge",
-                        "Delete permanently",
+                        t("Delete permanently"),
                         ButtonKind::DangerOutline,
                         false,
                     )
@@ -1513,7 +1526,7 @@ impl Estiba {
         } else if tab.packed {
             // Nothing in an archive is a file another program can be handed.
             div().flex().child(
-                button("preview-extract", "Extract", ButtonKind::Plain, false).on_click(
+                button("preview-extract", t("Extract"), ButtonKind::Plain, false).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.run_action(Action::Extract, cx);
                         cx.notify();
@@ -1566,11 +1579,18 @@ impl Estiba {
                     .child(fact_list)
                     .child(actions.when(!in_bin, |actions| {
                         actions.child(
-                            button("preview-fill", "Fill the window", ButtonKind::Plain, false)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            button(
+                                "preview-fill",
+                                t("Fill the window"),
+                                ButtonKind::Plain,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
                                     this.open_viewer();
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         )
                     }))
                     .into_any_element()
@@ -1812,7 +1832,7 @@ impl Estiba {
                                     1,
                                     pdf.page + 1 < pdf.pages,
                                 ))
-                                .child(div().pl(px(4.)).text_color(c(TEXT_2)).child(format!(
+                                .child(div().pl(px(4.)).text_color(c(TEXT_2)).child(tf!(
                                     "Page {} of {}",
                                     pdf.page + 1,
                                     pdf.pages
@@ -1843,25 +1863,33 @@ impl Estiba {
                             .line_height(scaled(16.))
                             .text_color(c(TEXT_3))
                             .gap(px(8.))
-                            .child(div().min_w_0().truncate().child(format!(
-                                "{}{}, {} {}{}",
-                                language.map(|name| format!("{name}, ")).unwrap_or_default(),
-                                size.map(format_size).unwrap_or_default(),
-                                if in_bin { "deleted" } else { "modified" },
-                                format_time(entry.modified),
-                                self.git
-                                    .state_of(&entry.path)
-                                    .map(|state| format!(", git: {}", state.words().to_lowercase()))
-                                    .into_iter()
-                                    .chain(
-                                        self.tags
-                                            .line(&entry.path)
-                                            .map(|tags| format!(", tags: {tags}"))
-                                    )
-                                    .collect::<String>()
-                            )))
+                            .child(
+                                div().min_w_0().truncate().child(
+                                    language
+                                        .map(|name| name.to_string())
+                                        .into_iter()
+                                        .chain([
+                                            size.map(format_size).unwrap_or_default(),
+                                            if in_bin {
+                                                tf!("deleted {}", format_time(entry.modified))
+                                            } else {
+                                                tf!("modified {}", format_time(entry.modified))
+                                            },
+                                        ])
+                                        .chain(self.git.state_of(&entry.path).map(|state| {
+                                            tf!("git: {}", state.words().to_lowercase())
+                                        }))
+                                        .chain(
+                                            self.tags
+                                                .line(&entry.path)
+                                                .map(|tags| tf!("tags: {}", tags)),
+                                        )
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
+                            )
                             .child(div().flex_none().child(if *truncated {
-                                format!("First {count} lines")
+                                tf!("First {} lines", count)
                             } else {
                                 files::plural(count as u64, "line", "lines")
                             })),
@@ -1966,7 +1994,7 @@ impl Estiba {
                                             .w(scaled(104.))
                                             .flex_none()
                                             .text_color(c(TEXT_3))
-                                            .child("Contains"),
+                                            .child(t("Contains")),
                                     )
                                     .child(clipped(contains)),
                             )
@@ -1977,7 +2005,9 @@ impl Estiba {
                     })
                     .child(match error {
                         Some(error) => message(error.clone()).into_any_element(),
-                        None if listed == 0 => message("This folder is empty.").into_any_element(),
+                        None if listed == 0 => {
+                            message(t("This folder is empty.")).into_any_element()
+                        }
                         None => div()
                             .flex_1()
                             .min_h_0()
@@ -2014,7 +2044,7 @@ impl Estiba {
                     Some(PackedState::Listed(top)) if top.entries.is_empty() => frame
                         .child(title)
                         .child(fact_list)
-                        .child(message("This archive is empty."))
+                        .child(message(t("This archive is empty.")))
                         .into_any_element(),
                     Some(PackedState::Listed(top)) => {
                         let top = top.clone();
@@ -2068,9 +2098,9 @@ impl Estiba {
                 match self.place_note() {
                     Some(note) => note,
                     None if entry.cloud => {
-                        "In the cloud, not on this disk. Opening it downloads it."
+                        t("In the cloud, not on this disk. Opening it downloads it.")
                     }
-                    None => "This file is empty.",
+                    None => t("This file is empty."),
                 }
                 .into(),
                 fact_list,
@@ -2544,13 +2574,15 @@ impl Estiba {
                 )
         });
         let summary = match bulk.problems.iter().flatten().next() {
-            Some(problem) => format!(
-                "{} cannot be given. {problem}",
-                files::plural(blocked as u64, "name", "names")
+            Some(problem) => tn!(
+                blocked as u64,
+                "{} name cannot be given. {}",
+                "{} names cannot be given. {}",
+                problem
             ),
-            None if changing == 0 => "No name changes yet.".to_string(),
-            None if changing == count => "Every name changes.".to_string(),
-            None => format!("{changing} of {count} names change."),
+            None if changing == 0 => t("No name changes yet.").to_string(),
+            None if changing == count => t("Every name changes.").to_string(),
+            None => tf!("{} of {} names change.", changing, count),
         };
 
         div()
@@ -2588,16 +2620,16 @@ impl Estiba {
                             .text_size(scaled(17.))
                             .line_height(scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Rename {count} items")),
+                            .child(tf!("Rename {} items", count)),
                     )
-                    .child(field(0, "bulk-find", "Find", "Nothing: write the whole name below"))
+                    .child(field(0, "bulk-find", t("Find"), t("Nothing: write the whole name below")))
                     .child(field(
                         1,
                         "bulk-with",
                         if bulk.find.is_empty() {
-                            "New name"
+                            t("New name")
                         } else {
-                            "Replace with"
+                            t("Replace with")
                         },
                         "",
                     ))
@@ -2606,7 +2638,7 @@ impl Estiba {
                             .text_size(scaled(12.))
                             .line_height(scaled(16.))
                             .text_color(c(TEXT_3))
-                            .child("* is the name it has now. # is its place in the list, and ## counts 01, 02, 03."),
+                            .child(t("* is the name it has now. # is its place in the list, and ## counts 01, 02, 03.")),
                     )
                     .child(
                         div()
@@ -2622,7 +2654,7 @@ impl Estiba {
                                         .text_size(scaled(12.))
                                         .line_height(scaled(18.))
                                         .text_color(c(TEXT_3))
-                                        .child(format!("and {} more", count - NAMES_SHOWN)),
+                                        .child(tf!("and {} more", count - NAMES_SHOWN)),
                                 )
                             }),
                     )
@@ -2639,7 +2671,7 @@ impl Estiba {
                                     .text_color(c(if blocked > 0 { DANGER } else { TEXT_2 })),
                             )
                             .child(
-                                button("bulk-cancel", "Cancel", ButtonKind::Plain, false).on_click(
+                                button("bulk-cancel", t("Cancel"), ButtonKind::Plain, false).on_click(
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.close_bulk();
                                         cx.notify();
@@ -2647,7 +2679,7 @@ impl Estiba {
                                 ),
                             )
                             .child(
-                                button("bulk-rename", "Rename", ButtonKind::Primary, false)
+                                button("bulk-rename", t("Rename"), ButtonKind::Primary, false)
                                     .when(!ready, |button| button.opacity(0.45))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.commit_bulk(cx);
