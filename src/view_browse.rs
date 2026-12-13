@@ -19,7 +19,10 @@ use gpui::{
 };
 
 use crate::{
-    app::{Action, Estiba, Input, InputKind, Media, Preview, Slider, page_and_source},
+    app::{
+        Action, Estiba, Input, InputKind, Media, Preview, Slider, TEXT_AHEAD, last_line,
+        page_and_source,
+    },
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     git,
     lang::{t, tf, tn},
@@ -1996,15 +1999,34 @@ impl Estiba {
             }
             Preview::Text {
                 lines,
+                numbers,
                 spans,
                 language,
                 truncated,
                 scroll,
                 longest,
+                more,
             } => {
                 let lines = lines.clone();
+                let numbers = numbers.clone();
                 let spans = spans.clone();
                 let count = lines.len();
+                let counted = last_line(&numbers) as usize;
+                // Room for the longest number, and for four digits at least.
+                let gutter = 14. + 7.5 * counted.to_string().len().max(4) as f32;
+                // A list keeps where it was scrolled to by its name, so
+                // each file has its own.
+                let own = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    entry.path.hash(&mut hasher);
+                    hasher.finish() as usize
+                };
+                // The lines after these are read when the view comes near
+                // the last of them: within 400 lines, or within half of what
+                // there is where a few very long lines are all of it.
+                let goes_on = more.is_some();
+                let ahead = TEXT_AHEAD.min(count / 2) + 1;
                 if let Some(language) = language {
                     around.summary = summary(language.to_string());
                 }
@@ -2015,13 +2037,17 @@ impl Estiba {
                         .items_start()
                         .child(
                             div()
-                                .w(scaled(44.))
+                                .w(scaled(gutter))
                                 .pr(px(10.))
                                 .flex_none()
                                 .flex()
                                 .justify_end()
                                 .text_color(c(GUTTER_TEXT))
-                                .child((index + 1).to_string()),
+                                // A row that goes on from the one before
+                                // has no number.
+                                .when(numbers[index] != 0, |gutter| {
+                                    gutter.child(numbers[index].to_string())
+                                }),
                         )
                         .child(
                             div()
@@ -2040,27 +2066,40 @@ impl Estiba {
                 // line is one row and the list goes sideways as far as the
                 // longest.
                 let text = if wrap {
-                    list(scroll.clone(), move |index, _, _| {
-                        line(index).w_full().into_any_element()
-                    })
+                    list(
+                        scroll.clone(),
+                        cx.processor(move |this, index: usize, _, cx| {
+                            if goes_on && index + ahead >= count {
+                                this.more_text(cx);
+                            }
+                            line(index).w_full().into_any_element()
+                        }),
+                    )
                     .size_full()
                     .into_any_element()
                 } else {
-                    uniform_list("text-preview", count, move |range, _, _| {
-                        range
-                            .map(|index| crate::ui::list_item(line(index).h(scaled(18.))))
-                            .collect::<Vec<_>>()
-                    })
+                    uniform_list(
+                        ("text-preview", own),
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            if goes_on && range.end + ahead > count {
+                                this.more_text(cx);
+                            }
+                            range
+                                .map(|index| crate::ui::list_item(line(index).h(scaled(18.))))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
                     .with_width_from_item(Some(*longest))
                     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                     .size_full()
                     .into_any_element()
                 };
                 around.show(
-                    Some(if *truncated {
-                        tf!("First {} lines", count)
+                    Some(if *truncated || goes_on {
+                        tn!(counted, "First {} line", "First {} lines")
                     } else {
-                        files::plural(count as u64, "line", "lines")
+                        files::plural(counted as u64, "line", "lines")
                     }),
                     div()
                         .flex_1()

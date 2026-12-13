@@ -555,10 +555,15 @@ pub fn language(file_name: &str) -> Option<&'static Language> {
 }
 
 /// What a line starts inside of, left open by the lines before it.
-enum Carry {
+#[derive(Clone, Default)]
+pub enum Carry {
+    #[default]
     Nothing,
     Comment(&'static str),
-    Text { close: String, escapes: bool },
+    Text {
+        close: String,
+        escapes: bool,
+    },
     Tag,
     Fence,
 }
@@ -566,17 +571,23 @@ enum Carry {
 impl Language {
     /// The spans of each line, in order and never overlapping. What is not
     /// in a span keeps the colour of plain text.
+    #[cfg(test)]
     pub fn highlight<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Vec<Span>> {
-        let mut carry = Carry::Nothing;
+        self.highlight_on(lines, &mut Carry::Nothing)
+    }
+
+    /// The same for lines that follow others: `carry` is what those left
+    /// open, and it is left as these lines leave it.
+    pub fn highlight_on<S: AsRef<str>>(&self, lines: &[S], carry: &mut Carry) -> Vec<Vec<Span>> {
         lines
             .iter()
             .map(|line| {
                 let line = line.as_ref();
                 let mut spans = Vec::new();
                 match &self.shape {
-                    Shape::Code(code) => code.line(line, &mut carry, &mut spans),
-                    Shape::Markup => markup_line(line, &mut carry, &mut spans),
-                    Shape::Markdown => markdown_line(line, &mut carry, &mut spans),
+                    Shape::Code(code) => code.line(line, carry, &mut spans),
+                    Shape::Markup => markup_line(line, carry, &mut spans),
+                    Shape::Markdown => markdown_line(line, carry, &mut spans),
                 }
                 spans
             })
