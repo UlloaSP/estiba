@@ -447,7 +447,8 @@ impl Category {
         };
         match ext {
             "mp4" | "mkv" | "mov" | "avi" | "webm" | "m2ts" | "bk2" | "usm" | "wmv" | "flv"
-            | "m4v" | "mpg" | "mpeg" => Category::Video,
+            | "m4v" | "mpg" | "mpeg" | "3gp" | "3g2" | "mts" | "m2t" | "asf" | "ogv" | "vob"
+            | "divx" => Category::Video,
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "hif" | "avif" | "bmp"
             | "tif" | "tiff" | "psd" | "svg" | "lrprev" | "ico" | "arw" | "cr2" | "cr3" | "crw"
             | "dng" | "erf" | "kdc" | "mrw" | "nef" | "nrw" | "orf" | "pef" | "raf" | "raw"
