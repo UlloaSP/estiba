@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::Ordering};
 use gpui::{
     AnyElement, ClickEvent, Context, FontFeatures, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    WindowControlArea, div, prelude::FluentBuilder, px,
+    WindowControlArea, canvas, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -86,6 +86,7 @@ impl Render for Estiba {
             .children(toolbar)
             .child(middle)
             .child(self.render_status(narrow, cx))
+            .child(self.watch_page())
             .when(self.updates.panel.is_some(), |root| {
                 root.child(self.render_about(cx))
             })
@@ -126,6 +127,32 @@ impl Render for Estiba {
 }
 
 impl Estiba {
+    /// The hints of the status bar are chosen before the page of a preview
+    /// is measured, so they learn a frame late whether it scrolls. This
+    /// comes after the page and asks for that frame.
+    fn watch_page(&self) -> impl IntoElement {
+        let seen = self.previews.page_scrolls();
+        let page = self
+            .previews
+            .document
+            .as_ref()
+            .filter(|_| self.previews.has_page())
+            .map(|document| document.scroll.clone());
+        canvas(
+            move |_, window, _| {
+                let scrolls = page
+                    .as_ref()
+                    .is_some_and(|page| page.max_offset_for_scrollbar().y > px(0.));
+                if scrolls != seen {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let active = index == self.active && self.mode == Mode::Browse;
@@ -1026,9 +1053,24 @@ impl Estiba {
                 ("I", en!("Details")),
                 ("M", en!("Mark for deletion")),
             ],
+            Mode::Browse if self.wide && on_page && self.previews.page_scrolls() => &[
+                ("Esc", en!("Back to the lists")),
+                ("C", source),
+                (", .", en!("Back, forward in the document")),
+                ("↑ ↓", en!("Other files")),
+                ("I", en!("Details")),
+                ("M", en!("Mark for deletion")),
+            ],
             Mode::Browse if self.wide && on_page => &[
                 ("Esc", en!("Back to the lists")),
                 ("C", source),
+                ("↑ ↓", en!("Other files")),
+                ("I", en!("Details")),
+                ("M", en!("Mark for deletion")),
+            ],
+            Mode::Browse if self.wide && self.previews.page_scrolls() => &[
+                ("Esc", en!("Back to the lists")),
+                (", .", en!("Back, forward in the document")),
                 ("↑ ↓", en!("Other files")),
                 ("I", en!("Details")),
                 ("M", en!("Mark for deletion")),

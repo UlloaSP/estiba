@@ -46,10 +46,11 @@ const GAP: f32 = 12.;
 /// it, which holds at any size.
 const ASKED: f32 = 100.;
 
-/// How wide and how tall a page is drawn in a room of a width.
+/// How wide and how tall a page is drawn in a room of a width: as wide as
+/// the room, and never larger than the paper itself, at 96 to the inch.
 pub fn sheet((wide, tall): (f32, f32), across: f32) -> (f32, f32) {
     let (wide, tall) = (wide.max(1.), tall.max(1.));
-    let width = (across - 2. * SIDE).max(48.).floor();
+    let width = (across - 2. * SIDE).min(wide * 96. / 72.).max(48.).floor();
     (width, (width * tall / wide).round().max(1.))
 }
 
@@ -532,6 +533,7 @@ mod tests {
     fn a_page_is_as_wide_as_the_room_whatever_its_shape() {
         assert_eq!(sheet((612., 792.), 636.), (612., 792.));
         assert_eq!(sheet((612., 792.), 330.), (306., 396.));
+        assert_eq!(sheet((612., 792.), 2000.), (816., 1056.));
         // On its side, and before the room is measured.
         assert_eq!(sheet((792., 612.), 420.), (396., 306.));
         assert_eq!(sheet((612., 792.), 0.).0, 48.);
