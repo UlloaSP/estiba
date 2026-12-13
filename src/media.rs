@@ -942,7 +942,7 @@ fn kept(sentence: String) -> &'static str {
     static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(known) = kept.iter().find(|known| **known == sentence) {
-        return *known;
+        return known;
     }
     let sentence: &'static str = sentence.leak();
     kept.push(sentence);

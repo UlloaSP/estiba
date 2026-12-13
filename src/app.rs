@@ -186,7 +186,8 @@ impl Pdf {
     }
 
     /// The page to draw next: the wanted one nearest the top of the view
-    /// that has no picture of the right width, those below first.
+    /// that has no picture of the right width, and of two as near the one
+    /// below.
     fn next_to_draw(&self) -> Option<u32> {
         let across = self.pixels_across();
         let top = self.page;
@@ -5976,6 +5977,57 @@ fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sheet(bytes: usize) -> PagePicture {
+        let pixels = image::RgbaImage::new(1, 1);
+        PagePicture {
+            picture: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                pixels
+            )])),
+            asked: 400,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn a_pdf_draws_what_is_in_view_first_and_forgets_what_is_far() {
+        let mut pdf = Pdf::new(PathBuf::from("paper.pdf"));
+        pdf.pages = 40;
+        pdf.sizes = vec![(595., 842.); 40];
+        pdf.room.set((400., 1.));
+        pdf.page = 10;
+        assert_eq!(pdf.height_of(0, 595.), 842.);
+        for index in [9, 10, 11, 12] {
+            pdf.want(index);
+        }
+        // The nearest to the top of the view first, and of two as near the
+        // one below.
+        for expected in [10, 11, 9, 12] {
+            assert_eq!(pdf.next_to_draw(), Some(expected));
+            pdf.pictures.insert(expected, sheet(1));
+        }
+        assert_eq!(pdf.next_to_draw(), None);
+        // A wider room wants them again, but for the page that has no
+        // picture to give.
+        pdf.room.set((800., 1.));
+        assert_eq!(pdf.next_to_draw(), Some(10));
+        pdf.blank.insert(10);
+        assert_eq!(pdf.next_to_draw(), Some(11));
+
+        let large = PDF_PICTURES_BYTES / 4;
+        for index in [0, 9, 10, 11, 12, 30] {
+            pdf.pictures.insert(index, sheet(large));
+        }
+        assert_eq!(pdf.forget_far_pictures().len(), 2);
+        let mut kept: Vec<u32> = pdf.pictures.keys().copied().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [9, 10, 11, 12]);
+        // What the list shows stays, however much it takes.
+        for index in [9, 10, 11, 12] {
+            pdf.pictures.insert(index, sheet(PDF_PICTURES_BYTES));
+        }
+        assert!(pdf.forget_far_pictures().is_empty());
+    }
 
     #[test]
     fn panes_change_places_and_keep_their_sides() {
