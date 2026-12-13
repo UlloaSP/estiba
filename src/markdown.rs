@@ -184,9 +184,15 @@ pub struct Picture {
     pub says: String,
 }
 
-/// The cells of a spreadsheet as a grid.
+/// The cells of a spreadsheet as a grid, under the name of the sheet. They
+/// are one part, so that the name stands over the grid wherever the page
+/// puts it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
+    pub name: String,
+    /// What is said under the name: which sheet of how many. Empty when
+    /// the workbook has one.
+    pub note: String,
     /// The letters of the columns on show.
     pub columns: Vec<String>,
     /// The number of each row, and what its cells say.

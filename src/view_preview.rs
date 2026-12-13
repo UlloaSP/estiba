@@ -171,7 +171,7 @@ fn rich_text(rich: &Rich) -> StyledText {
 const MEASURE: f32 = 720.;
 /// The room one letter is counted as taking, to tell how wide a column of a
 /// table wants to be before anything is drawn.
-const LETTER: f32 = 7.;
+const LETTER: f32 = 8.;
 
 /// The most letters on one line of a text.
 fn longest_line(text: &str) -> usize {
@@ -197,7 +197,7 @@ fn page_table(rows: &[Vec<Rich>], id: usize) -> (Stateful<Div>, f32) {
                 .map(|cell| longest_line(&cell.text))
                 .max()
                 .unwrap_or(0);
-            (letters as f32 * LETTER).clamp(36., 300.)
+            (letters as f32 * LETTER).clamp(36., 320.)
         })
         .collect();
     let gaps = GAP * columns.saturating_sub(1) as f32;
@@ -237,9 +237,10 @@ fn page_table(rows: &[Vec<Rich>], id: usize) -> (Stateful<Div>, f32) {
 }
 
 /// The cells of a spreadsheet between lines, under the letters of their
-/// columns and beside the numbers of their rows. Every column is as wide as
-/// what is in it asks for, and a sheet wider than the page scrolls sideways.
-fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Stateful<Div>, f32) {
+/// columns and beside the numbers of their rows, with the name of the sheet
+/// over them. Every column is as wide as what is in it asks for, and a
+/// sheet wider than the page scrolls sideways.
+fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Div, f32) {
     let numbers = sheet
         .rows
         .iter()
@@ -257,7 +258,7 @@ fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Stateful<Div>, f32) {
                 .map(|cell| longest_line(cell))
                 .max()
                 .unwrap_or(0);
-            (letters as f32 * LETTER + 16.).clamp(56., 260.)
+            (letters as f32 * LETTER + 18.).clamp(56., 280.)
         })
         .collect();
     let width = numbers + wanted.iter().sum::<f32>();
@@ -320,7 +321,25 @@ fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Stateful<Div>, f32) {
                 .child(head)
                 .children(rows),
         );
-    (grid, width + 1.)
+    let titled = div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .text_size(scaled(17.))
+                .line_height(scaled(23.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(SharedString::from(sheet.name.clone())),
+        )
+        .when(!sheet.note.is_empty(), |titled| {
+            titled.child(
+                div()
+                    .text_color(c(TEXT_2))
+                    .child(SharedString::from(sheet.note.clone())),
+            )
+        })
+        .child(div().pt(px(10.)).child(grid));
+    (titled, width + 1.)
 }
 
 /// One block of a page: its room above, its place in a list or a quote, and
@@ -370,7 +389,7 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
         Part::Sheet(sheet) => {
             let (grid, wanted) = page_sheet(sheet, id);
             measure = measure.max(wanted);
-            div().child(grid)
+            grid
         }
         Part::Picture(picture) => match &picture.source {
             // As wide as the document has it, and no wider than the page.

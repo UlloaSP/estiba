@@ -1300,18 +1300,13 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
         blocks: Vec::new(),
         cut: cut || cut_short || last - first + 1 > shown,
     };
-    page.push(0, None, Part::Heading(2, Rich::plain(name.clone())));
-    if sheets.len() > 1 {
-        page.push(
-            0,
-            None,
-            Part::Paragraph(Rich::plain(tf!(
-                "The first of {} sheets.",
-                sheets.len().to_string()
-            ))),
-        );
-    }
     let grid = Sheet {
+        name: name.clone(),
+        note: if sheets.len() > 1 {
+            tf!("The first of {} sheets.", sheets.len().to_string())
+        } else {
+            String::new()
+        },
         columns: (first..first + shown)
             .map(|column| in_letters(u64::from(column)).to_uppercase())
             .collect(),
@@ -1918,17 +1913,11 @@ mod tests {
             ("xl/worksheets/sheet2.xml", sheet.as_bytes()),
         ]);
         let page = workbook(&mut package, &going()).unwrap();
-        assert_eq!(
-            page.blocks[0].part,
-            Part::Heading(2, Rich::plain("Sales & costs".into()))
-        );
-        assert_eq!(
-            page.blocks[1].part,
-            Part::Paragraph(Rich::plain("The first of 2 sheets.".into()))
-        );
-        let Part::Sheet(grid) = &page.blocks[2].part else {
+        let Part::Sheet(grid) = &page.blocks[0].part else {
             panic!("{page:?}");
         };
+        assert_eq!(grid.name, "Sales & costs");
+        assert_eq!(grid.note, "The first of 2 sheets.");
         assert_eq!(grid.columns, ["B", "C", "D", "E", "F", "G", "H"]);
         let row = |cells: [&str; 7]| cells.map(String::from).to_vec();
         assert_eq!(
@@ -1984,9 +1973,10 @@ mod tests {
             ]);
             let page = workbook(&mut package, &going()).unwrap();
             assert!(page.cut, "{part}");
-            let Part::Sheet(grid) = &page.blocks[1].part else {
+            let Part::Sheet(grid) = &page.blocks[0].part else {
                 panic!("{page:?}");
             };
+            assert_eq!(grid.note, "");
             assert_eq!((grid.rows.len(), grid.columns.len()), (rows, columns));
         }
     }
