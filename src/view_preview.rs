@@ -23,7 +23,8 @@ use crate::{
     view_browse::{message, nothing_to_show, whole},
 };
 
-/// A stretch of a page with its bold, slanted, code and linked parts.
+/// A stretch of a page with its bold, slanted, underlined, struck, code and
+/// linked parts.
 fn rich_text(rich: &Rich) -> StyledText {
     let highlights = rich.marks.iter().map(|(range, marks)| {
         let has = |mark: u8| marks & mark != 0;
@@ -31,9 +32,11 @@ fn rich_text(rich: &Rich) -> StyledText {
             font_weight: has(markdown::STRONG).then_some(FontWeight::SEMIBOLD),
             font_style: has(markdown::EMPHASIS).then_some(FontStyle::Italic),
             background_color: has(markdown::CODE).then(|| c(DECK)),
-            underline: has(markdown::LINK).then(|| UnderlineStyle {
+            // A link has a quiet line under it, and what the document itself
+            // underlines has one in the colour of its text.
+            underline: has(markdown::LINK | markdown::UNDERLINED).then(|| UnderlineStyle {
                 thickness: px(1.),
-                color: Some(c(TEXT_3)),
+                color: (!has(markdown::UNDERLINED)).then(|| c(TEXT_3)),
                 wavy: false,
             }),
             strikethrough: has(markdown::STRUCK).then(|| StrikethroughStyle {
@@ -47,9 +50,170 @@ fn rich_text(rich: &Rich) -> StyledText {
     StyledText::new(SharedString::from(rich.text.clone())).with_highlights(highlights)
 }
 
+/// The widest the text of a page runs, at 100 %. On a wider area the page
+/// stands in the middle: a longer line loses the eye on its way back.
+const MEASURE: f32 = 720.;
+/// The room one letter is counted as taking, to tell how wide a column of a
+/// table wants to be before anything is drawn.
+const LETTER: f32 = 7.;
+
+/// The most letters on one line of a text.
+fn longest_line(text: &str) -> usize {
+    text.lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// A table with a column as wide as what is in it asks for, between a least
+/// and a most. With room to spare the columns share it, and with too little
+/// they narrow down to their least and then the table scrolls sideways,
+/// rather than squeeze every cell to a letter a line. Gives the width the
+/// table would like as well.
+fn page_table(rows: &[Vec<Rich>], id: usize) -> (Stateful<Div>, f32) {
+    const GAP: f32 = 16.;
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let wanted: Vec<f32> = (0..columns)
+        .map(|column| {
+            let letters = rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .map(|cell| longest_line(&cell.text))
+                .max()
+                .unwrap_or(0);
+            (letters as f32 * LETTER).clamp(36., 300.)
+        })
+        .collect();
+    let gaps = GAP * columns.saturating_sub(1) as f32;
+    let least: f32 = wanted.iter().map(|width| width.min(104.)).sum::<f32>() + gaps;
+    let empty = Rich::default();
+    let lines = rows.iter().enumerate().map(|(row, cells)| {
+        div()
+            .flex()
+            .gap(scaled(GAP))
+            .py(px(5.))
+            .border_b_1()
+            .border_color(c(LINE))
+            .when(row == 0, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .children(wanted.iter().enumerate().map(|(column, width)| {
+                div()
+                    .flex_grow()
+                    .flex_basis(scaled(*width))
+                    .min_w(scaled(width.min(104.)))
+                    .overflow_hidden()
+                    .child(rich_text(cells.get(column).unwrap_or(&empty)))
+            }))
+    });
+    let table = div()
+        .id(("page-table", id))
+        .w_full()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(
+            div()
+                .w_full()
+                .min_w(scaled(least))
+                .flex()
+                .flex_col()
+                .children(lines),
+        );
+    (table, wanted.iter().sum::<f32>() + gaps)
+}
+
+/// The cells of a spreadsheet between lines, under the letters of their
+/// columns and beside the numbers of their rows. Every column is as wide as
+/// what is in it asks for, and a sheet wider than the page scrolls sideways.
+fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Stateful<Div>, f32) {
+    let numbers = sheet
+        .rows
+        .iter()
+        .map(|(number, _)| number.to_string().len())
+        .max()
+        .unwrap_or(1) as f32
+        * LETTER
+        + 16.;
+    let wanted: Vec<f32> = (0..sheet.columns.len())
+        .map(|column| {
+            let letters = sheet
+                .rows
+                .iter()
+                .filter_map(|(_, cells)| cells.get(column))
+                .map(|cell| longest_line(cell))
+                .max()
+                .unwrap_or(0);
+            (letters as f32 * LETTER + 16.).clamp(56., 260.)
+        })
+        .collect();
+    let width = numbers + wanted.iter().sum::<f32>();
+    let cell = |width: f32| {
+        div()
+            .w(scaled(width))
+            .flex_none()
+            .px(px(8.))
+            .py(px(3.))
+            .border_r_1()
+            .border_color(c(LINE))
+            .overflow_hidden()
+    };
+    let line = || div().flex().border_b_1().border_color(c(LINE));
+    let head = line()
+        .text_size(scaled(12.))
+        .text_color(c(TEXT_3))
+        .child(cell(numbers))
+        .children(
+            sheet
+                .columns
+                .iter()
+                .zip(&wanted)
+                .map(|(letters, width)| cell(*width).text_center().child(letters.clone())),
+        );
+    let rows = sheet.rows.iter().map(|(number, cells)| {
+        line()
+            .child(
+                cell(numbers)
+                    .text_size(scaled(12.))
+                    .text_color(c(TEXT_3))
+                    .text_right()
+                    .child(number.to_string()),
+            )
+            .children(cells.iter().zip(&wanted).map(|(text, width)| {
+                // Figures stand at the right of their column, as a sheet
+                // has them.
+                let figure = text
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .is_ok_and(f64::is_finite);
+                cell(*width)
+                    .when(figure, |cell| cell.text_right())
+                    .child(SharedString::from(text.clone()))
+            }))
+    });
+    let grid = div()
+        .id(("page-sheet", id))
+        .w_full()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(
+            div()
+                .w(scaled(width) + px(1.))
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_l_1()
+                .border_color(c(LINE))
+                .child(head)
+                .children(rows),
+        );
+    (grid, width + 1.)
+}
+
 /// One block of a page: its room above, its place in a list or a quote, and
-/// the heading, paragraph, code, rule or table itself.
+/// the heading, paragraph, code, rule, table or picture itself.
 fn page_block(block: &Block, first: bool, last: bool) -> Div {
+    // What tells this block from the others of its page, for what keeps how
+    // far a table of it is scrolled.
+    let id = std::ptr::from_ref(block) as usize;
+    let mut measure = MEASURE;
     let body = match &block.part {
         Part::Heading(level, rich) => {
             let (size, line) = match level {
@@ -65,6 +229,8 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
                 .child(rich_text(rich))
         }
         Part::Paragraph(rich) => div().child(rich_text(rich)),
+        // A line longer than the page goes on under itself: nothing of the
+        // code is out of reach.
         Part::Code(code) => div()
             .px(px(10.))
             .py(px(8.))
@@ -76,30 +242,40 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
             .line_height(scaled(18.))
             .children(code.lines().map(|line| {
                 div()
-                    .h(scaled(18.))
-                    .whitespace_nowrap()
+                    .min_h(scaled(18.))
                     .child(SharedString::from(line.to_string()))
             })),
         Part::Rule => div().my(px(4.)).h(px(1.)).bg(c(LINE)),
-        Part::Table(rows) => div()
-            .flex()
-            .flex_col()
-            .children(rows.iter().enumerate().map(|(row, cells)| {
+        Part::Table(rows) => {
+            let (table, wanted) = page_table(rows, id);
+            measure = measure.max(wanted);
+            div().child(table)
+        }
+        Part::Sheet(sheet) => {
+            let (grid, wanted) = page_sheet(sheet, id);
+            measure = measure.max(wanted);
+            div().child(grid)
+        }
+        Part::Picture(picture) => match &picture.source {
+            // As wide as the document has it, and no wider than the page.
+            markdown::Source::Drawn(drawn) => div().py(px(2.)).child(
                 div()
-                    .flex()
-                    .gap(px(12.))
-                    .py(px(4.))
-                    .border_b_1()
-                    .border_color(c(LINE))
-                    .when(row == 0, |row| row.font_weight(FontWeight::SEMIBOLD))
-                    .children(
-                        cells
-                            .iter()
-                            .map(|cell| div().flex_1().min_w_0().child(rich_text(cell))),
-                    )
-            })),
+                    .w_full()
+                    .max_w(px(picture.width.max(1.)))
+                    .aspect_ratio(picture.width.max(1.) / picture.height.max(1.))
+                    .relative()
+                    .child(
+                        img(drawn.clone())
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    ),
+            ),
+            _ => div(),
+        },
     };
-    let above = match (&block.part, block.marker) {
+    let above = match (&block.part, &block.marker) {
         _ if first => 0.,
         (Part::Heading(1 | 2, _), _) => 18.,
         (Part::Heading(..), _) => 14.,
@@ -110,31 +286,44 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
     // its side.
     let inset =
         f32::from(block.depth.saturating_sub(1).min(6)) * 18. + if block.quoted { 14. } else { 0. };
-    let marker = match block.marker {
-        Some(Marker::Bullet) => div().child("\u{2022}"),
-        Some(Marker::Number(number)) => div().child(format!("{number}.")),
-        Some(Marker::Task(done)) => div().pt(px(4.)).child(if done {
+    let marker = match &block.marker {
+        Some(Marker::Bullet) => div().w(scaled(24.)).child("\u{2022}"),
+        Some(Marker::Number(number)) => div().w(scaled(24.)).child(format!("{number}.")),
+        // A label takes the room it needs: "viii." and "2.1.3" are wider
+        // than a number.
+        Some(Marker::Label(label)) => div()
+            .min_w(scaled(24.))
+            .pr(px(6.))
+            .child(SharedString::from(label.clone())),
+        Some(Marker::Task(done)) => div().w(scaled(24.)).pt(px(4.)).child(if *done {
             icon("icons/check.svg", 12., TEXT_2)
         } else {
             icon("icons/square.svg", 12., TEXT_3)
         }),
-        None => div(),
+        None => div().w(scaled(24.)),
     };
     // Without a width of its own, a block in the list is as wide as its
     // longest line and nothing wraps.
     div()
         .w_full()
         .flex()
+        .justify_center()
         .line_height(scaled(20.))
         .pt(px(above + if first { 12. } else { 0. }))
         .pb(px(if last { 12. } else { 0. }))
-        .pl(px(16. + inset))
-        .pr(px(16.))
+        .px(px(16.))
         .when(block.quoted, |row| row.text_color(c(TEXT_2)))
-        .when(block.depth > 0, |row| {
-            row.child(marker.w(scaled(24.)).flex_none().text_color(c(TEXT_3)))
-        })
-        .child(div().flex_1().min_w_0().child(body))
+        .child(
+            div()
+                .w_full()
+                .max_w(scaled(measure))
+                .flex()
+                .pl(px(inset))
+                .when(block.depth > 0, |row| {
+                    row.child(marker.flex_none().text_color(c(TEXT_3)))
+                })
+                .child(div().flex_1().min_w_0().child(body)),
+        )
 }
 
 /// A checksum in groups of eight characters, which the eye can follow from

@@ -8,7 +8,7 @@
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    io::Read as _,
+    io::{Cursor, Read as _},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -22,16 +22,17 @@ use gpui::{
     AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
     ScrollDelta, SharedString, SvgRenderer, px,
 };
-use image::Frame;
+use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader, Limits, imageops};
 
 use crate::{
     app::{Estiba, Preview},
     archive, checksum, details,
     files::{self, Entry, format_size},
-    font, hex,
+    font, hex, html,
     lang::{en, t, tf, tn},
-    markdown::{self, Block, Part, Rich},
-    office, special, wic,
+    listing::NOT_ON_THIS_DISK,
+    markdown::{self, Block, Part, Rich, Source},
+    markup, office, special, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -45,6 +46,14 @@ const PIECES_KEPT: usize = 24;
 const PICTURE_SIDE: u32 = 1600;
 /// How much of a Markdown file is read. A longer one shows its start.
 const MARKDOWN_BYTES: u64 = 192 * 1024;
+/// The widest and the tallest a picture of a page is kept. A larger one is
+/// made smaller: a page shows it no wider than its text.
+const PAGE_PICTURE: (u32, u32) = (1440, 2880);
+/// The most pixels the pictures of one page take together. Past them, the
+/// rest of its pictures are left out.
+const PAGE_PIXELS: u64 = 24_000_000;
+/// A picture file beside a page that is larger than this is left out.
+const PAGE_PICTURE_BYTES: u64 = 16 << 20;
 /// A tar is read from its start to its end to say what is in it. Past this
 /// size, one is not read for its preview.
 const TAR_LISTED: u64 = 256 * 1024 * 1024;
@@ -112,6 +121,7 @@ fn top_of(path: &Path) -> Result<Top, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocKind {
     Markdown,
+    Html,
     Office,
     Font,
 }
@@ -121,6 +131,11 @@ impl DocKind {
         let (_, extension) = name.rsplit_once('.')?;
         if matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown") {
             Some(DocKind::Markdown)
+        } else if matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "html" | "htm" | "xhtml"
+        ) {
+            Some(DocKind::Html)
         } else if office::reads(name) {
             Some(DocKind::Office)
         } else if font::reads(name) {
@@ -131,8 +146,8 @@ impl DocKind {
     }
 }
 
-/// The document under the cursor: a Markdown file, an Office document or a
-/// font, and what was made of it in the background.
+/// The document under the cursor: a Markdown or an HTML file, an Office
+/// document or a font, and what was made of it in the background.
 pub struct Document {
     pub path: PathBuf,
     size: u64,
@@ -167,6 +182,111 @@ enum Made {
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
 
+/// The pixels of a picture of a page as the window draws them, and the
+/// width and height it has in the file.
+fn page_picture(source: &Source) -> Option<(Arc<RenderImage>, (u32, u32))> {
+    let read;
+    let bytes: &[u8] = match source {
+        Source::Bytes(bytes) => &bytes[..],
+        Source::File(path) => {
+            use std::os::windows::fs::MetadataExt as _;
+            let about = std::fs::metadata(path).ok()?;
+            // Reading a file that is kept in the cloud would download it.
+            if about.file_attributes() & NOT_ON_THIS_DISK != 0
+                || about.len() > PAGE_PICTURE_BYTES
+            {
+                return None;
+            }
+            read = std::fs::read(path).ok()?;
+            &read[..]
+        }
+        Source::Drawn(_) => return None,
+    };
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        picture.apply_orientation(orientation);
+    }
+    let size = (picture.width(), picture.height());
+    if size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let mut pixels = picture.into_rgba8();
+    let by = (f64::from(PAGE_PICTURE.0) / f64::from(size.0))
+        .min(f64::from(PAGE_PICTURE.1) / f64::from(size.1));
+    if by < 1. {
+        let smaller = |side: u32| ((f64::from(side) * by).round() as u32).max(1);
+        pixels = imageops::thumbnail(&pixels, smaller(size.0), smaller(size.1));
+    }
+    // The screen takes blue first.
+    let (colours, _) = pixels.as_chunks_mut::<4>();
+    for colour in colours {
+        colour.swap(0, 2);
+    }
+    Some((Arc::new(RenderImage::new([Frame::new(pixels)])), size))
+}
+
+/// Decodes the pictures of a page. One that cannot be shown leaves the
+/// words the document has for it, or nothing.
+fn with_pictures(blocks: Vec<Block>, stop: &AtomicBool) -> Vec<Block> {
+    let mut pixels = 0;
+    blocks
+        .into_iter()
+        .filter_map(|mut block| {
+            let Part::Picture(picture) = &mut block.part else {
+                return Some(block);
+            };
+            let drawn = (pixels < PAGE_PIXELS && !stop.load(Ordering::Relaxed))
+                .then(|| page_picture(&picture.source))
+                .flatten();
+            let Some((drawn, size)) = drawn else {
+                let says = std::mem::take(&mut picture.says);
+                block.part = Part::Paragraph(Rich::plain(says));
+                return (!matches!(&block.part, Part::Paragraph(rich) if rich.text.is_empty()))
+                    .then_some(block);
+            };
+            let kept = drawn.size(0);
+            pixels += u64::from(kept.width.0.unsigned_abs()) * u64::from(kept.height.0.unsigned_abs());
+            // The size the document gives, or the missing side of it, or
+            // the one the picture has.
+            let (wide, tall) = (size.0 as f32, size.1 as f32);
+            (picture.width, picture.height) = match (picture.width > 0., picture.height > 0.) {
+                (true, true) => (picture.width, picture.height),
+                (true, false) => (picture.width, picture.width * tall / wide),
+                (false, true) => (picture.height * wide / tall, picture.height),
+                (false, false) => (wide, tall),
+            };
+            picture.source = Source::Drawn(drawn);
+            Some(block)
+        })
+        .collect()
+}
+
+/// The pictures a page holds, for the window to let go of.
+fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
+    match state {
+        DocState::Specimen(picture) => vec![picture],
+        DocState::Page { blocks, .. } => blocks
+            .iter()
+            .filter_map(|block| match &block.part {
+                Part::Picture(markdown::Picture {
+                    source: Source::Drawn(picture),
+                    ..
+                }) => Some(picture.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Reads a document and makes what the preview draws of it.
 fn make(
     path: &Path,
@@ -192,19 +312,23 @@ fn make(
                 cut || bytes.len() as u64 == MARKDOWN_BYTES,
             ))
         }
+        DocKind::Html => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(html::MOST_BYTES).read_to_end(&mut bytes))
+                .map_err(|_| en!("This file could not be read."))?;
+            let (blocks, cut) = html::blocks(&markup::text_of(&bytes), path.parent());
+            if blocks.is_empty() {
+                return Err(WORDLESS);
+            }
+            Ok(Made::Page(
+                with_pictures(blocks, stop),
+                cut || bytes.len() as u64 == html::MOST_BYTES,
+            ))
+        }
         DocKind::Office => {
-            let text = office::text(path, stop)?;
-            let blocks = text
-                .paragraphs
-                .into_iter()
-                .map(|paragraph| Block {
-                    depth: 0,
-                    marker: None,
-                    quoted: false,
-                    part: Part::Paragraph(Rich::plain(paragraph)),
-                })
-                .collect();
-            Ok(Made::Page(blocks, text.cut))
+            let (blocks, cut) = office::page(path, stop)?;
+            Ok(Made::Page(with_pictures(blocks, stop), cut))
         }
         DocKind::Font => {
             let font = font::read(path, room.0, room.1)?;
@@ -637,9 +761,7 @@ impl Estiba {
             });
             if let Some(old) = std::mem::replace(&mut self.previews.document, next) {
                 old.stop.store(true, Ordering::Relaxed);
-                if let DocState::Specimen(picture) = old.state {
-                    self.old_pictures.push(picture);
-                }
+                self.old_pictures.extend(pictures_of(old.state));
             }
         }
         let Some(document) = &mut self.previews.document else {
@@ -699,9 +821,8 @@ impl Estiba {
                     }
                     Err(reason) => DocState::Failed(t(reason)),
                 };
-                if let DocState::Specimen(old) = std::mem::replace(&mut document.state, state) {
-                    this.old_pictures.push(old);
-                }
+                let old = std::mem::replace(&mut document.state, state);
+                this.old_pictures.extend(pictures_of(old));
             });
         })
         .detach();
