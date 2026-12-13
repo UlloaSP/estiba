@@ -161,6 +161,7 @@ impl Estiba {
                                 (_, true, false) => row.bg(c(TRAIL)),
                                 _ => row.hover(|style| style.bg(c(HOVER))),
                             })
+                            .cursor_pointer()
                             .child(
                                 div()
                                     .flex_1()

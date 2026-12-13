@@ -337,8 +337,26 @@ pub const COMMANDS: &[Command] = &[
     ),
     command(
         "browse.whole-window",
-        "Give the picture the whole window",
+        "Give the preview the whole window",
         &["f"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.details",
+        "Show or hide the details in the preview",
+        &["i"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.wrap",
+        "Wrap long lines in the preview, or not",
+        &["w"],
+        Scope::Browse,
+    ),
+    command(
+        "browse.source",
+        "Show a page as the text it is written as, or as the page",
+        &["c"],
         Scope::Browse,
     ),
     command("browse.next-sort", "Next sort order", &["s"], Scope::Browse),

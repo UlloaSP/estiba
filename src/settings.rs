@@ -38,6 +38,11 @@ pub struct Settings {
     /// has in `commands.rs`, written as they are there: `ctrl+shift+c`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Vec<String>>,
+    /// Whether the preview lists all that is known of a file under what it
+    /// shows of it.
+    pub preview_facts: bool,
+    /// Whether a line of text longer than the preview goes on below.
+    pub wrap_text: bool,
     #[serde(flatten)]
     pub choices: Choices,
 }
@@ -135,6 +140,8 @@ impl Default for Settings {
             bookmarks: Vec::new(),
             pinned_files: Vec::new(),
             keys: BTreeMap::new(),
+            preview_facts: false,
+            wrap_text: true,
             choices: Choices::default(),
         }
     }
@@ -279,6 +286,8 @@ mod tests {
             bookmarks: vec![PathBuf::from(r"D:\work")],
             pinned_files: vec![PathBuf::from(r"D:\work\plan.md")],
             keys: BTreeMap::from([("browse.mark".to_string(), vec!["x".to_string()])]),
+            preview_facts: true,
+            wrap_text: false,
             choices: Choices {
                 start: Start::Folder,
                 start_folder: Some(PathBuf::from(r"C:\one")),
@@ -298,6 +307,7 @@ mod tests {
         assert_eq!(loaded.volume, 0.4);
         assert_eq!(loaded.bookmarks, [PathBuf::from(r"D:\work")]);
         assert_eq!(loaded.pinned_files, settings.pinned_files);
+        assert!(loaded.preview_facts && !loaded.wrap_text);
         assert_eq!(loaded.keys, settings.keys);
         assert_eq!(loaded.choices, settings.choices);
 
@@ -306,6 +316,7 @@ mod tests {
         let loaded: Settings = read(&path);
         assert_eq!(loaded.update_track, None);
         assert_eq!(loaded.volume, 1.);
+        assert!(!loaded.preview_facts && loaded.wrap_text);
 
         // One from before a setting existed keeps what it has.
         fs::write(&path, "{\"volume\": 0.5, \"space\": \"look\"}").unwrap();
