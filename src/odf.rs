@@ -1159,13 +1159,23 @@ struct Open<'a> {
     hidden: bool,
     kept: Vec<(u32, Cell)>,
     said: bool,
-    /// The open cell: how many times it stands for itself, how many
-    /// columns and rows it takes, whether it is under a merged one, its
-    /// kind, and what its tag says.
-    cell: Option<(u32, (u32, u32), bool, String, &'a str)>,
+    cell: Option<Stands<'a>>,
     text: String,
     lines: usize,
     taking: bool,
+}
+
+/// The open cell of a sheet.
+struct Stands<'a> {
+    /// How many times it stands for itself.
+    copies: u32,
+    /// How many columns and rows it takes.
+    wide: u32,
+    tall: u32,
+    /// Whether it is under a merged one.
+    covered: bool,
+    kind: String,
+    attributes: &'a str,
 }
 
 impl Open<'_> {
@@ -1177,7 +1187,15 @@ impl Open<'_> {
     }
 
     fn end_cell(&mut self) {
-        let Some((copies, (wide, tall), covered, kind, attributes)) = self.cell.take() else {
+        let Some(Stands {
+            copies,
+            wide,
+            tall,
+            covered,
+            kind,
+            attributes,
+        }) = self.cell.take()
+        else {
             return;
         };
         self.taking = false;
@@ -1338,16 +1356,14 @@ fn spreadsheet(xml: &str, styles: &Styles, stop: &AtomicBool) -> Option<Page> {
                                 .or(attribute(attributes, "calcext:value-type"))
                                 .unwrap_or_default()
                                 .into_owned();
-                            sheet.cell = Some((
-                                times("table:number-columns-repeated"),
-                                (
-                                    times("table:number-columns-spanned"),
-                                    times("table:number-rows-spanned"),
-                                ),
-                                name == "table:covered-table-cell",
+                            sheet.cell = Some(Stands {
+                                copies: times("table:number-columns-repeated"),
+                                wide: times("table:number-columns-spanned"),
+                                tall: times("table:number-rows-spanned"),
+                                covered: name == "table:covered-table-cell",
                                 kind,
                                 attributes,
-                            ));
+                            });
                             sheet.lines = 0;
                             if closed {
                                 sheet.end_cell();

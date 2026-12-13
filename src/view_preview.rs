@@ -302,7 +302,7 @@ fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Div, f32) {
                 cells
                     .iter()
                     .enumerate()
-                    .filter(|(_, held)| !held.covered)
+                    .filter(|(column, held)| !held.covered && *column < wanted.len())
                     .map(|(column, held)| {
                         let last = (column + usize::from(held.span)).min(wanted.len() - 1);
                         // Figures stand at the right of their column, as a

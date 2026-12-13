@@ -1263,12 +1263,15 @@ enum Held {
     Shared(usize),
 }
 
+/// The cells of a row that say something: the column of each, what it
+/// holds, and whether that is a figure.
+type Row = Vec<(u32, Held, bool)>;
+
 /// One sheet as its part has it.
 #[derive(Default)]
 struct Taken {
-    /// The number of each row, and its cells that say something: the
-    /// column of each, what it holds, and whether that is a figure.
-    rows: Vec<(u32, Vec<(u32, Held, bool)>)>,
+    /// The number of each row, and its cells.
+    rows: Vec<(u32, Row)>,
     merged: Vec<[u32; 4]>,
     hidden: Vec<(u32, u32)>,
     /// The last row that says something, past the ones that were read.
