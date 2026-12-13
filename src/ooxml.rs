@@ -1,7 +1,7 @@
 //! A Word, Excel or PowerPoint file of the zipped kind (docx, xlsx, pptx)
 //! as the blocks of a page: the headings, lists, tables and pictures of a
-//! document, the first sheet of a workbook as a grid, and a presentation
-//! slide by slide. Without GPUI.
+//! document, the sheets of a workbook as grids, and a presentation slide by
+//! slide. Without GPUI.
 //!
 //! Such a file is a zip of XML parts. They are read with `markup`, which
 //! asks nothing of them, so a part that is cut short or odd gives what it
@@ -23,9 +23,10 @@ use chrono::{Duration, NaiveDate};
 use zip::ZipArchive;
 
 use crate::{
-    lang::tf,
+    files::format_count,
+    lang::{t, tf, tn},
     markdown::{
-        Block, EMPHASIS, LINK, MOST_BLOCKS, MOST_PICTURES, Marker, Part, Pen, Picture, Rich,
+        Block, Cell, EMPHASIS, LINK, MOST_BLOCKS, MOST_PICTURES, Marker, Part, Pen, Picture, Rich,
         STRONG, STRUCK, Sheet, Source, UNDERLINED, in_letters, in_roman,
     },
     markup::{Token, Tokens, attribute, decoded},
@@ -39,9 +40,14 @@ const MOST_PICTURE: u64 = 16 << 20;
 const MOST_LETTERS: usize = 400_000;
 /// The most rows of one table of a document.
 const MOST_TABLE_ROWS: usize = 200;
-/// The most rows and columns of a sheet.
-const MOST_ROWS: usize = 100;
+/// The most rows and columns of a sheet, and the most sheets of a workbook.
+pub(crate) const MOST_ROWS: usize = 100;
 const MOST_COLUMNS: usize = 20;
+pub(crate) const MOST_SHEETS: usize = 20;
+/// The most merged cells of a sheet that are looked at.
+pub(crate) const MOST_MERGED: usize = 2000;
+/// The most letters of one cell. A longer one ends in an ellipsis.
+const MOST_CELL_LETTERS: usize = 400;
 const MOST_SLIDES: usize = 300;
 
 #[derive(Debug, Default, PartialEq)]
@@ -52,11 +58,11 @@ pub struct Page {
 }
 
 impl Page {
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.blocks.len() >= MOST_BLOCKS
     }
 
-    fn push(&mut self, depth: u8, marker: Option<Marker>, part: Part) {
+    pub(crate) fn push(&mut self, depth: u8, marker: Option<Marker>, part: Part) {
         self.blocks.push(Block {
             depth,
             marker,
@@ -175,9 +181,15 @@ fn on(attributes: &str, name: &str) -> bool {
     )
 }
 
+/// Whether a switch that is off unless it is written, such as `hidden="1"`,
+/// is on.
+fn set(attributes: &str, name: &str) -> bool {
+    attribute(attributes, name).is_some() && on(attributes, name)
+}
+
 /// Whether the picture is of a kind that is decoded here. Word also keeps
 /// drawings as EMF and WMF, which only Windows draws.
-fn decodable(name: &str) -> bool {
+pub(crate) fn decodable(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
         matches!(
             extension.to_ascii_lowercase().as_str(),
@@ -498,6 +510,8 @@ struct Table {
     rows: Vec<Vec<Rich>>,
     row: Vec<Rich>,
     cell: Option<Pen>,
+    /// How many columns the open cell takes besides its own.
+    span: usize,
     /// The pictures in its cells, which are shown after it.
     pictures: Vec<Picture>,
 }
@@ -754,10 +768,19 @@ impl<R: Read + Seek> Word<'_, R> {
             "w:tc" => {
                 if let Some(table) = self.table() {
                     table.cell = Some(Pen::default());
+                    table.span = 0;
                     if closed {
                         table.row.push(Rich::default());
                         table.cell = None;
                     }
+                }
+            }
+            "w:gridSpan" => {
+                if let Some(table) = self.table() {
+                    table.span = number::<usize>(attributes, "w:val")
+                        .unwrap_or(1)
+                        .clamp(1, 64)
+                        - 1;
                 }
             }
             "w:r" if !closed => {
@@ -861,6 +884,10 @@ impl<R: Read + Seek> Word<'_, R> {
                     && let Some(mut cell) = table.cell.take()
                 {
                     table.row.push(cell.take());
+                    // The cells under it in the other rows keep their
+                    // columns.
+                    let span = std::mem::take(&mut table.span);
+                    table.row.extend((0..span).map(|_| Rich::default()));
                 }
             }
             "w:tr" => {
@@ -1030,7 +1057,7 @@ fn cell_styles(xml: &str) -> Vec<Shown> {
 }
 
 /// A number without the noise a binary fraction leaves at its end.
-fn tidy(number: f64) -> String {
+pub(crate) fn tidy(number: f64) -> String {
     if number == number.trunc() && number.abs() < 1e15 {
         return format!("{number:.0}");
     }
@@ -1096,26 +1123,216 @@ fn place(reference: &str) -> Option<(u32, u32)> {
     Some((column, reference[digits..].parse().ok()?))
 }
 
+/// What was read of one sheet, before it is laid out as a grid.
+pub(crate) struct Cells {
+    pub name: String,
+    /// The number of each row, and its cells that say something, each with
+    /// its column.
+    pub rows: Vec<(u32, Vec<(u32, Cell)>)>,
+    /// The cells that are merged into one: the first column and row of
+    /// each, then the last.
+    pub merged: Vec<[u32; 4]>,
+    /// The columns the sheet hides, from one to another.
+    pub hidden: Vec<(u32, u32)>,
+    /// The last column and the last row that say something, in all of the
+    /// sheet and not only in the rows that were read.
+    pub last: (u32, u32),
+}
+
+/// A sheet as the grid the page shows: its first rows and columns, without
+/// the columns it hides, and how far it goes on past them. Whether it does
+/// comes with it.
+pub(crate) fn grid(mut cells: Cells) -> (Sheet, bool) {
+    let hidden = |column: u32| {
+        cells
+            .hidden
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&column))
+    };
+    for (_, row) in &mut cells.rows {
+        row.retain(|(column, _)| !hidden(*column));
+    }
+    cells.rows.retain(|(_, row)| !row.is_empty());
+    let used = || {
+        cells
+            .rows
+            .iter()
+            .flat_map(|(_, row)| row)
+            .map(|cell| cell.0)
+    };
+    let (Some(first), Some(last)) = (used().min(), used().max()) else {
+        let empty = Sheet {
+            name: cells.name,
+            note: t("This sheet is empty.").into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        };
+        return (empty, false);
+    };
+    let columns: Vec<u32> = (first..=last)
+        .filter(|column| !hidden(*column))
+        .take(MOST_COLUMNS)
+        .collect();
+    let mut rows: Vec<(u32, Vec<Cell>)> = cells
+        .rows
+        .into_iter()
+        .map(|(number, row)| {
+            let mut shown = vec![Cell::default(); columns.len()];
+            for (column, mut cell) in row {
+                let Ok(place) = columns.binary_search(&column) else {
+                    continue;
+                };
+                if let Some((end, _)) = cell.text.char_indices().nth(MOST_CELL_LETTERS) {
+                    cell.text.truncate(end);
+                    cell.text.push('\u{2026}');
+                }
+                shown[place] = cell;
+            }
+            (number, shown)
+        })
+        .collect();
+    for [left, top, right, bottom] in cells.merged {
+        let across = columns.partition_point(|column| *column < left)
+            ..columns.partition_point(|column| *column <= right);
+        let down = rows.partition_point(|(number, _)| *number < top)
+            ..rows.partition_point(|(number, _)| *number <= bottom);
+        if across.len() * down.len() < 2 {
+            continue;
+        }
+        for row in down.clone() {
+            for column in across.clone() {
+                let cell = &mut rows[row].1[column];
+                if (row, column) != (down.start, across.start) {
+                    cell.text.clear();
+                }
+                cell.covered = column > across.start;
+                cell.span = if cell.covered {
+                    0
+                } else {
+                    (across.len() - 1) as u8
+                };
+                cell.open_below = row + 1 < down.end;
+            }
+        }
+    }
+    let shown = (
+        columns.last().copied().unwrap_or(last),
+        rows.last().map_or(0, |(number, _)| *number),
+    );
+    let further = (cells.last.0.max(last), cells.last.1);
+    let letters = |column: u32| in_letters(u64::from(column)).to_uppercase();
+    let note = match (further.1 > shown.1, further.0 > shown.0) {
+        (true, true) => tf!(
+            "The sheet goes on to row {} and column {}.",
+            format_count(u64::from(further.1)),
+            letters(further.0)
+        ),
+        (true, false) => tf!(
+            "The sheet goes on to row {}.",
+            format_count(u64::from(further.1))
+        ),
+        (false, true) => tf!("The sheet goes on to column {}.", letters(further.0)),
+        (false, false) => String::new(),
+    };
+    let cut = !note.is_empty();
+    let sheet = Sheet {
+        name: cells.name,
+        note,
+        columns: columns.into_iter().map(letters).collect(),
+        rows,
+    };
+    (sheet, cut)
+}
+
+/// Says under the sheets how many more the file has than the page shows.
+pub(crate) fn left_out(page: &mut Page, sheets: usize) {
+    if sheets > 0 {
+        page.cut = true;
+        let says = tn!(
+            sheets,
+            "{} more sheet is not shown.",
+            "{} more sheets are not shown."
+        );
+        page.push(0, None, Part::Paragraph(Rich::plain(says)));
+    }
+}
+
 /// What a cell holds before the texts the workbook shares are looked up.
 enum Held {
     Text(String),
     Shared(usize),
 }
 
-/// The number of a row, and its cells that say something, each with its
-/// column.
-type Row = (u32, Vec<(u32, Held)>);
+/// The cells of a row that say something: the column of each, what it
+/// holds, and whether that is a figure.
+type Row = Vec<(u32, Held, bool)>;
 
-/// The first rows of a sheet, and whether there were more.
-fn rows_of(
-    xml: &str,
-    styles: &[Shown],
-    from_1904: bool,
-    stop: &AtomicBool,
-) -> Option<(Vec<Row>, bool)> {
-    let mut rows: Vec<Row> = Vec::new();
+/// One sheet as its part has it.
+#[derive(Default)]
+struct Taken {
+    /// The number of each row, and its cells.
+    rows: Vec<(u32, Row)>,
+    merged: Vec<[u32; 4]>,
+    hidden: Vec<(u32, u32)>,
+    /// The last row that says something, past the ones that were read.
+    last_row: u32,
+}
+
+/// The row of the last cell of a sheet that holds something. Rows that
+/// only have a look come after it in many a file, and do not count.
+fn last_row(xml: &str) -> Option<u32> {
+    let value = ["</v>", "</is>", ":v>", ":is>"]
+        .iter()
+        .filter_map(|end| xml.rfind(end))
+        .max()?;
+    let before = &xml[..value];
+    let row = ["<row ", ":row "]
+        .iter()
+        .filter_map(|start| before.rfind(start))
+        .max()?;
+    let attributes = &before[row + 4..];
+    let attributes = &attributes[..attributes.find('>').unwrap_or(attributes.len())];
+    // A file that does not number its rows has them one after another.
+    number(attributes, "r").or_else(|| Some(before.matches("<row").count() as u32))
+}
+
+/// The cells a sheet merges into one.
+fn merges(xml: &str) -> Vec<[u32; 4]> {
+    let Some(start) = xml
+        .find("mergeCells")
+        .and_then(|found| xml[..found].rfind('<'))
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for token in Tokens::new(&xml[start..]) {
+        match token {
+            Token::Open {
+                name, attributes, ..
+            } if local(name) == "mergeCell" => {
+                let reference = value(attributes, "ref").unwrap_or_default();
+                if let Some((first, last)) = reference.split_once(':')
+                    && let (Some((left, top)), Some((right, bottom))) = (place(first), place(last))
+                {
+                    found.push([left, top, right, bottom]);
+                }
+                if found.len() >= MOST_MERGED {
+                    break;
+                }
+            }
+            Token::Close(name) if local(name) == "mergeCells" => break,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The first rows of a sheet, without the ones it hides.
+fn rows_of(xml: &str, styles: &[Shown], from_1904: bool, stop: &AtomicBool) -> Option<Taken> {
+    let mut read = Taken::default();
     let mut row = 0;
     let mut column = 0;
+    let mut hidden = false;
     // The kind and the style of the open cell, and the text gathered for it.
     let mut cell: Option<(String, Shown)> = None;
     let mut text = String::new();
@@ -1128,21 +1345,32 @@ fn rows_of(
                 attributes,
                 closed,
             } => match local(name) {
+                "col" if set(attributes, "hidden") => {
+                    if let (Some(first), Some(last)) =
+                        (number(attributes, "min"), number(attributes, "max"))
+                    {
+                        read.hidden.push((first, last));
+                    }
+                }
                 "row" => {
                     if stop.load(Ordering::Relaxed) {
                         return None;
                     }
-                    if rows.len() >= MOST_ROWS
-                        && rows.last().is_some_and(|(_, row)| !row.is_empty())
+                    if read.rows.len() >= MOST_ROWS
+                        && read.rows.last().is_some_and(|(_, row)| !row.is_empty())
                     {
                         cut = true;
                         break;
                     }
                     row = number(attributes, "r").unwrap_or(row + 1);
                     column = 0;
-                    if rows.last().is_none_or(|(_, cells)| !cells.is_empty()) {
-                        rows.push((row, Vec::new()));
-                    } else if let Some(last) = rows.last_mut() {
+                    hidden = set(attributes, "hidden");
+                    if hidden {
+                        continue;
+                    }
+                    if read.rows.last().is_none_or(|(_, cells)| !cells.is_empty()) {
+                        read.rows.push((row, Vec::new()));
+                    } else if let Some(last) = read.rows.last_mut() {
                         last.0 = row;
                     }
                 }
@@ -1154,7 +1382,7 @@ fn rows_of(
                         .and_then(|style| styles.get(style).copied())
                         .unwrap_or(Shown::Number);
                     let kind = value(attributes, "t").unwrap_or_default().into_owned();
-                    cell = (!closed).then_some((kind, style));
+                    cell = (!closed && !hidden).then_some((kind, style));
                     text.clear();
                 }
                 // What a cell says, and not how it is said aloud in Japanese.
@@ -1168,6 +1396,11 @@ fn rows_of(
                     let Some((kind, shown)) = cell.take() else {
                         continue;
                     };
+                    let figure = match kind.as_str() {
+                        "" | "n" => text.trim().parse::<f64>().is_ok(),
+                        "d" => true,
+                        _ => false,
+                    };
                     let held = match kind.as_str() {
                         "s" => text.trim().parse().ok().map(Held::Shared),
                         "b" => Some(Held::Text(
@@ -1177,8 +1410,10 @@ fn rows_of(
                         _ => Some(Held::Text(cell_text(&text, shown, from_1904))),
                     };
                     let empty = matches!(&held, Some(Held::Text(text)) if text.trim().is_empty());
-                    if let (Some(held), false, Some((_, cells))) = (held, empty, rows.last_mut()) {
-                        cells.push((column, held));
+                    if let (Some(held), false, Some((_, cells))) =
+                        (held, empty, read.rows.last_mut())
+                    {
+                        cells.push((column, held, figure));
                     }
                 }
                 _ => {}
@@ -1188,8 +1423,12 @@ fn rows_of(
             _ => {}
         }
     }
-    rows.retain(|(_, cells)| !cells.is_empty());
-    Some((rows, cut))
+    read.rows.retain(|(_, cells)| !cells.is_empty());
+    if cut {
+        read.last_row = last_row(xml).unwrap_or(0);
+    }
+    read.merged = merges(xml);
+    Some(read)
 }
 
 /// The texts a workbook shares between its cells, up to the last one asked
@@ -1246,10 +1485,7 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
             continue;
         };
         match local(name) {
-            "workbookPr" => {
-                from_1904 =
-                    attribute(attributes, "date1904").is_some() && on(attributes, "date1904")
-            }
+            "workbookPr" => from_1904 = set(attributes, "date1904"),
             "sheet" => {
                 let hidden = value(attributes, "state").is_some_and(|state| state != "visible");
                 let part = value(attributes, "r:id").and_then(|id| relations.get(&*id));
@@ -1262,18 +1498,24 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
             _ => {}
         }
     }
-    let (name, part) = sheets.first()?;
     let styles = package
         .text("xl/styles.xml")
         .map(|(xml, _)| cell_styles(&xml))
         .unwrap_or_default();
-    let (xml, cut_short) = package.text(part)?;
-    let (rows, cut) = rows_of(&xml, &styles, from_1904, stop)?;
-    drop(xml);
-    let last_shared = rows
+    let mut page = Page::default();
+    let mut read = Vec::new();
+    for (name, part) in sheets.iter().take(MOST_SHEETS) {
+        let Some((xml, cut_short)) = package.text(part) else {
+            continue;
+        };
+        page.cut |= cut_short;
+        read.push((name.clone(), rows_of(&xml, &styles, from_1904, stop)?));
+    }
+    let last_shared = read
         .iter()
+        .flat_map(|(_, sheet)| &sheet.rows)
         .flat_map(|(_, cells)| cells)
-        .filter_map(|(_, held)| match held {
+        .filter_map(|(_, held, _)| match held {
             Held::Shared(index) => Some(*index),
             Held::Text(_) => None,
         })
@@ -1285,49 +1527,40 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let first = rows
-        .iter()
-        .flat_map(|(_, cells)| cells)
-        .map(|cell| cell.0)
-        .min()?;
-    let last = rows
-        .iter()
-        .flat_map(|(_, cells)| cells)
-        .map(|cell| cell.0)
-        .max()?;
-    let shown = (last - first + 1).min(MOST_COLUMNS as u32);
-    let mut page = Page {
-        blocks: Vec::new(),
-        cut: cut || cut_short || last - first + 1 > shown,
-    };
-    let grid = Sheet {
-        name: name.clone(),
-        note: if sheets.len() > 1 {
-            tf!("The first of {} sheets.", sheets.len().to_string())
-        } else {
-            String::new()
-        },
-        columns: (first..first + shown)
-            .map(|column| in_letters(u64::from(column)).to_uppercase())
-            .collect(),
-        rows: rows
+    for (name, sheet) in read {
+        let rows = sheet
+            .rows
             .into_iter()
             .map(|(number, cells)| {
-                let mut texts = vec![String::new(); shown as usize];
-                for (column, held) in cells {
-                    let Some(text) = texts.get_mut((column - first) as usize) else {
-                        continue;
-                    };
-                    *text = match held {
-                        Held::Text(text) => text,
-                        Held::Shared(index) => shared.get(index).cloned().unwrap_or_default(),
-                    };
-                }
-                (number, texts)
+                let cells = cells
+                    .into_iter()
+                    .map(|(column, held, figure)| {
+                        let text = match held {
+                            Held::Text(text) => text,
+                            Held::Shared(index) => shared.get(index).cloned().unwrap_or_default(),
+                        };
+                        let cell = Cell {
+                            text,
+                            figure,
+                            ..Cell::default()
+                        };
+                        (column, cell)
+                    })
+                    .collect();
+                (number, cells)
             })
-            .collect(),
-    };
-    page.push(0, None, Part::Sheet(grid));
+            .collect();
+        let (grid, cut) = grid(Cells {
+            name,
+            rows,
+            merged: sheet.merged,
+            hidden: sheet.hidden,
+            last: (0, sheet.last_row),
+        });
+        page.cut |= cut;
+        page.push(0, None, Part::Sheet(grid));
+    }
+    left_out(&mut page, sheets.len().saturating_sub(MOST_SHEETS));
     Some(page)
 }
 
@@ -1823,6 +2056,9 @@ mod tests {
                 <w:r><w:t>After</w:t></w:r>
                 <w:r><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r></w:p>
             <w:tbl>
+                <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>
+                        <w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
                 <w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc>
                     <w:tc><w:p><w:r><w:t>Size</w:t></w:r></w:p></w:tc></w:tr>
                 <w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>one</w:t></w:r></w:p>
@@ -1859,11 +2095,13 @@ mod tests {
         let Part::Table(rows) = parts[3] else {
             panic!("{parts:?}");
         };
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0][1].text, "Size");
-        assert_eq!(rows[1][0].text, "one\nmore");
-        assert_eq!(rows[1][0].marks, vec![(0..3, STRONG)]);
-        assert_eq!(rows[1][1].text, "inner");
+        assert_eq!(rows.len(), 3);
+        let wide: Vec<&str> = rows[0].iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(wide, ["Wide", "", "Last"]);
+        assert_eq!(rows[1][1].text, "Size");
+        assert_eq!(rows[2][0].text, "one\nmore");
+        assert_eq!(rows[2][0].marks, vec![(0..3, STRONG)]);
+        assert_eq!(rows[2][1].text, "inner");
         assert_eq!(parts.len(), 4);
     }
 
@@ -1878,8 +2116,16 @@ mod tests {
         assert_eq!(rows[0][0].text, "half a ce");
     }
 
+    /// What the cells of a grid say, row by row.
+    fn said(grid: &Sheet) -> Vec<(u32, Vec<&str>)> {
+        grid.rows
+            .iter()
+            .map(|(number, cells)| (*number, cells.iter().map(|cell| &*cell.text).collect()))
+            .collect()
+    }
+
     #[test]
-    fn the_first_sheet_is_a_grid_of_what_its_cells_say() {
+    fn each_sheet_on_show_is_a_grid_of_what_its_cells_say() {
         let book = r#"<workbook><workbookPr/><sheets>
             <sheet name="Hidden" sheetId="1" state="hidden" r:id="rId1"/>
             <sheet name="Sales &amp; costs" sheetId="2" r:id="rId2"/>
@@ -1905,28 +2151,39 @@ mod tests {
                 <c r="F5" s="4"><v>0.30000000000000004</v></c><c r="G5" t="b"><v>1</v></c>
                 <c r="H5" t="e"><v>#DIV/0!</v></c><c r="I5"/></row>
         </sheetData></worksheet>"#;
+        // A row and a column that are hidden, and a title over three
+        // columns and two rows.
+        let other = r#"<worksheet><cols><col min="2" max="2" hidden="1"/></cols><sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c><c r="B1" s="1"/></row>
+            <row r="2" hidden="1"><c r="A2"><v>7</v></c></row>
+            <row r="3"><c r="A3" t="str"><v>stale</v></c><c r="D3"><v>4</v></c></row>
+            <row r="4"><c r="A4"><v>1</v></c><c r="B4"><v>2</v></c><c r="C4"><v>3</v></c></row>
+            </sheetData><mergeCells count="1"><mergeCell ref="A1:C3"/></mergeCells></worksheet>"#;
         let mut package = package(&[
             ("xl/workbook.xml", book.as_bytes()),
             ("xl/_rels/workbook.xml.rels", relations.as_bytes()),
             ("xl/styles.xml", styles.as_bytes()),
             ("xl/sharedStrings.xml", shared.as_bytes()),
             ("xl/worksheets/sheet2.xml", sheet.as_bytes()),
+            ("xl/worksheets/sheet3.xml", other.as_bytes()),
         ]);
         let page = workbook(&mut package, &going()).unwrap();
-        let Part::Sheet(grid) = &page.blocks[0].part else {
+        let [Part::Sheet(grid), Part::Sheet(second)] = [&page.blocks[0].part, &page.blocks[1].part]
+        else {
             panic!("{page:?}");
         };
-        assert_eq!(grid.name, "Sales & costs");
-        assert_eq!(grid.note, "The first of 2 sheets.");
-        assert_eq!(grid.columns, ["B", "C", "D", "E", "F", "G", "H"]);
-        let row = |cells: [&str; 7]| cells.map(String::from).to_vec();
         assert_eq!(
-            grid.rows,
+            (grid.name.as_str(), grid.note.as_str()),
+            ("Sales & costs", "")
+        );
+        assert_eq!(grid.columns, ["B", "C", "D", "E", "F", "G", "H"]);
+        assert_eq!(
+            said(grid),
             vec![
-                (2, row(["Name", "When", "", "made", "", "", ""])),
+                (2, vec!["Name", "When", "", "made", "", "", ""]),
                 (
                     5,
-                    row([
+                    vec![
                         "Rich",
                         "2023-03-15",
                         "2023-03-15 18:00",
@@ -1934,11 +2191,71 @@ mod tests {
                         "0.3",
                         "TRUE",
                         "#DIV/0!"
-                    ])
+                    ]
                 ),
             ]
         );
-        assert!(!page.cut);
+        let figures: Vec<bool> = grid.rows[1].1.iter().map(|cell| cell.figure).collect();
+        assert_eq!(figures, [false, true, true, true, true, false, false]);
+        assert_eq!(second.name, "Other");
+        assert_eq!(second.columns, ["A", "C", "D"]);
+        assert_eq!(
+            said(second),
+            vec![
+                (1, vec!["Title", "", ""]),
+                (3, vec!["", "", "4"]),
+                (4, vec!["1", "3", ""])
+            ]
+        );
+        let merged = |row: usize, column: usize| {
+            let cell = &second.rows[row].1[column];
+            (cell.span, cell.covered, cell.open_below)
+        };
+        assert_eq!(merged(0, 0), (1, false, true));
+        assert_eq!(merged(0, 1), (0, true, true));
+        assert_eq!(merged(1, 0), (1, false, false));
+        assert_eq!(merged(1, 2), (0, false, false));
+        assert_eq!(merged(2, 0), (0, false, false));
+        assert!(!page.cut && page.blocks.len() == 2);
+    }
+
+    #[test]
+    fn a_workbook_says_which_sheets_it_leaves_out() {
+        let mut book = String::from("<workbook><sheets>");
+        let mut relations = String::from("<Relationships>");
+        for sheet in 0..MOST_SHEETS + 2 {
+            book.push_str(&format!("<sheet name=\"S{sheet}\" r:id=\"r{sheet}\"/>"));
+            relations.push_str(&format!(
+                "<Relationship Id=\"r{sheet}\" Target=\"worksheets/s{}.xml\"/>",
+                sheet % 2
+            ));
+        }
+        book.push_str("</sheets></workbook>");
+        relations.push_str("</Relationships>");
+        let mut package = package(&[
+            ("xl/workbook.xml", book.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", relations.as_bytes()),
+            (
+                "xl/worksheets/s0.xml",
+                b"<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>",
+            ),
+            (
+                "xl/worksheets/s1.xml",
+                b"<worksheet><sheetData/></worksheet>",
+            ),
+        ]);
+        let page = workbook(&mut package, &going()).unwrap();
+        assert_eq!(page.blocks.len(), MOST_SHEETS + 1);
+        let Part::Sheet(empty) = &page.blocks[1].part else {
+            panic!("{page:?}");
+        };
+        assert_eq!(empty.note, "This sheet is empty.");
+        assert!(empty.columns.is_empty() && empty.rows.is_empty());
+        assert_eq!(
+            paragraph(&page.blocks[MOST_SHEETS]).2,
+            "2 more sheets are not shown."
+        );
+        assert!(page.cut);
     }
 
     #[test]
@@ -1949,7 +2266,6 @@ mod tests {
                 "<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c></row>"
             ));
         }
-        sheet.push_str("</sheetData></worksheet>");
         let wide = "<worksheet><sheetData><row><c r=\"C1\"><v>1</v></c><c r=\"AZ1\"><v>2</v></c>\
                     </row></sheetData></worksheet>";
         let book = |part: &str| {
@@ -1961,9 +2277,20 @@ mod tests {
                 relations,
             )
         };
-        for (part, xml, rows, columns) in [
-            ("long.xml", sheet.as_str(), MOST_ROWS, 1),
-            ("wide.xml", wide, 1, MOST_COLUMNS),
+        // Rows that only have a look come after the last that says
+        // something.
+        sheet.push_str("<row r=\"900\"><c r=\"A900\" s=\"1\"/></row>");
+        sheet.push_str("</sheetData></worksheet>");
+        let goes_on = format!("The sheet goes on to row {}.", MOST_ROWS + 5);
+        for (part, xml, rows, columns, note) in [
+            ("long.xml", sheet.as_str(), MOST_ROWS, 1, goes_on.as_str()),
+            (
+                "wide.xml",
+                wide,
+                1,
+                MOST_COLUMNS,
+                "The sheet goes on to column AZ.",
+            ),
         ] {
             let (workbook_xml, relations) = book(part);
             let mut package = package(&[
@@ -1976,7 +2303,7 @@ mod tests {
             let Part::Sheet(grid) = &page.blocks[0].part else {
                 panic!("{page:?}");
             };
-            assert_eq!(grid.note, "");
+            assert_eq!(grid.note, note);
             assert_eq!((grid.rows.len(), grid.columns.len()), (rows, columns));
         }
     }
