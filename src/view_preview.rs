@@ -239,7 +239,7 @@ fn page_table(rows: &[Vec<Rich>], id: usize) -> (Stateful<Div>, f32) {
 /// The cells of a spreadsheet between lines, under the letters of their
 /// columns and beside the numbers of their rows, with the name of the sheet
 /// over them. Every column is as wide as what is in it asks for, and a
-/// sheet wider than the page scrolls sideways.
+/// sheet wider than the page scrolls sideways. Merged cells are one cell.
 fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Div, f32) {
     let numbers = sheet
         .rows
@@ -255,55 +255,63 @@ fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Div, f32) {
                 .rows
                 .iter()
                 .filter_map(|(_, cells)| cells.get(column))
-                .map(|cell| longest_line(cell))
+                // A merged cell has the room of all its columns.
+                .filter(|cell| cell.span == 0)
+                .map(|cell| longest_line(&cell.text))
                 .max()
                 .unwrap_or(0);
             (letters as f32 * LETTER + 18.).clamp(56., 280.)
         })
         .collect();
     let width = numbers + wanted.iter().sum::<f32>();
-    let cell = |width: f32| {
+    // The line under a cell is its own, so that one merged with the cell
+    // below has none.
+    let cell = |width: f32, open_below: bool| {
         div()
             .w(scaled(width))
             .flex_none()
             .px(px(8.))
             .py(px(3.))
             .border_r_1()
+            .when(!open_below, |cell| cell.border_b_1())
             .border_color(c(LINE))
             .overflow_hidden()
     };
-    let line = || div().flex().border_b_1().border_color(c(LINE));
-    let head = line()
-        .text_size(scaled(12.))
-        .text_color(c(TEXT_3))
-        .child(cell(numbers))
-        .children(
-            sheet
-                .columns
-                .iter()
-                .zip(&wanted)
-                .map(|(letters, width)| cell(*width).text_center().child(letters.clone())),
-        );
+    let head =
+        div()
+            .flex()
+            .text_size(scaled(12.))
+            .text_color(c(TEXT_3))
+            .child(cell(numbers, false))
+            .children(
+                sheet.columns.iter().zip(&wanted).map(|(letters, width)| {
+                    cell(*width, false).text_center().child(letters.clone())
+                }),
+            );
     let rows = sheet.rows.iter().map(|(number, cells)| {
-        line()
+        div()
+            .flex()
             .child(
-                cell(numbers)
+                cell(numbers, false)
                     .text_size(scaled(12.))
                     .text_color(c(TEXT_3))
                     .text_right()
                     .child(number.to_string()),
             )
-            .children(cells.iter().zip(&wanted).map(|(text, width)| {
-                // Figures stand at the right of their column, as a sheet
-                // has them.
-                let figure = text
-                    .trim_end_matches('%')
-                    .parse::<f64>()
-                    .is_ok_and(f64::is_finite);
-                cell(*width)
-                    .when(figure, |cell| cell.text_right())
-                    .child(SharedString::from(text.clone()))
-            }))
+            .children(
+                cells
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, held)| !held.covered)
+                    .map(|(column, held)| {
+                        let last = (column + usize::from(held.span)).min(wanted.len() - 1);
+                        // Figures stand at the right of their column, as a
+                        // sheet has them.
+                        cell(wanted[column..=last].iter().sum(), held.open_below)
+                            .when(held.figure, |cell| cell.text_right())
+                            .child(SharedString::from(held.text.clone()))
+                    }),
+            )
     });
     let grid = div()
         .id(("page-sheet", id))
@@ -338,13 +346,17 @@ fn page_sheet(sheet: &markdown::Sheet, id: usize) -> (Div, f32) {
                     .child(SharedString::from(sheet.note.clone())),
             )
         })
-        .child(div().pt(px(10.)).child(grid));
+        .when(!sheet.columns.is_empty(), |titled| {
+            titled.child(div().pt(px(10.)).child(grid))
+        });
     (titled, width + 1.)
 }
 
 /// One block of a page: its room above, its place in a list or a quote, and
-/// the heading, paragraph, code, rule, table or picture itself.
-fn page_block(block: &Block, first: bool, last: bool) -> Div {
+/// the heading, paragraph, code, rule, table or picture itself. `centred`
+/// puts it in the middle of a room wider than it. The sheets of a workbook
+/// start at the left instead, each under the one before, as cells do.
+fn page_block(block: &Block, first: bool, last: bool, centred: bool) -> Div {
     // What tells this block from the others of its page, for what keeps how
     // far a table of it is scrolled.
     let id = std::ptr::from_ref(block) as usize;
@@ -406,7 +418,7 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
     };
     let above = match (&block.part, &block.marker) {
         _ if first => 0.,
-        (Part::Heading(1 | 2, _), _) => 18.,
+        (Part::Heading(1 | 2, _) | Part::Sheet(_), _) => 18.,
         (Part::Heading(..), _) => 14.,
         (_, Some(_)) => 4.,
         _ => 10.,
@@ -436,7 +448,7 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
     div()
         .w_full()
         .flex()
-        .justify_center()
+        .when(centred, |row| row.justify_center())
         .line_height(scaled(20.))
         .pt(px(above + if first { 12. } else { 0. }))
         .pb(px(if last { 12. } else { 0. }))
@@ -620,6 +632,9 @@ impl Estiba {
             DocState::Page { blocks, cut } => (blocks.clone(), *cut),
             _ => (Rc::new(Vec::new()), false),
         };
+        let centred = !blocks
+            .iter()
+            .any(|block| matches!(block.part, Part::Sheet(_)));
         around.show(
             cut.then(|| t("The start of it").to_string()),
             div()
@@ -630,8 +645,13 @@ impl Estiba {
                 .overflow_hidden()
                 .child(
                     list(document.scroll.clone(), move |index, _, _| {
-                        page_block(&blocks[index], index == 0, index + 1 == blocks.len())
-                            .into_any_element()
+                        page_block(
+                            &blocks[index],
+                            index == 0,
+                            index + 1 == blocks.len(),
+                            centred,
+                        )
+                        .into_any_element()
                     })
                     .size_full(),
                 ),

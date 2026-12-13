@@ -35,6 +35,7 @@ mod markdown;
 mod markup;
 mod media;
 mod mft;
+mod odf;
 mod office;
 mod ooxml;
 mod ops;

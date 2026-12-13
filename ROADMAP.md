@@ -54,7 +54,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Hex view for anything else
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
 - [x] Photo details (camera, date, place) and media details (codec, bitrate, length)
-- [x] Fonts, Markdown and HTML as pages, Office documents (docx, xlsx and pptx as pages, the older formats as their text)
+- [x] Fonts, Markdown and HTML as pages, Office and OpenDocument files (docx, xlsx, pptx, odt and ods as pages, the older formats and odp as their text)
 - [x] Archive contents
 - [x] Checksums (SHA-256, MD5) on request
 
