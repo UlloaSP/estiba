@@ -1,7 +1,7 @@
-//! An OpenDocument text or spreadsheet (odt, ods, their templates ott and
-//! ots, and the flat kinds fodt and fods that are one XML file) as the
-//! blocks of a page: the headings, lists, tables, pictures and notes of a
-//! document, and the sheets of a workbook as grids. Without GPUI.
+//! An OpenDocument text (odt, its template ott, and the flat kind fodt that
+//! is one XML file) as the blocks of a page: the headings, lists, tables,
+//! pictures and notes of a document. Without GPUI. A spreadsheet is a zip
+//! of the same make, which `ods` reads into sheets.
 //!
 //! Such a file is a zip with its body in `content.xml` and the styles that
 //! have a name in `styles.xml`. Both are read with `markup`, which asks
@@ -11,7 +11,7 @@
 //! out, as they are for a Word document.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::File,
     io::{BufReader, Read, Seek},
     path::Path,
@@ -25,11 +25,11 @@ use zip::ZipArchive;
 
 use crate::{
     markdown::{
-        Block, Cell, EMPHASIS, LINK, MOST_PICTURES, Marker, Part, Pen, Picture, Rich, STRONG,
-        STRUCK, Source, UNDERLINED, in_letters, in_roman,
+        Block, EMPHASIS, LINK, MOST_PICTURES, Marker, Part, Pen, Picture, Rich, STRONG, STRUCK,
+        Source, UNDERLINED, in_letters, in_roman,
     },
     markup::{Token, Tokens, attribute, decoded, text_of},
-    ooxml::{self, Cells, MOST_MERGED, MOST_ROWS, MOST_SHEETS, Page},
+    ooxml::{self, Page},
 };
 
 /// The most of one XML part that is read. A longer one gives its start.
@@ -40,9 +40,7 @@ const MOST_PICTURE: u64 = 16 << 20;
 const MOST_LETTERS: usize = 400_000;
 /// The most rows of one table of a document.
 const MOST_TABLE_ROWS: usize = 200;
-/// The most cells kept of one row of a sheet, and the most copies made of
-/// a cell that says it stands for many.
-const MOST_ROW_CELLS: usize = 512;
+/// The most copies made of a cell that says it stands for many.
 const MOST_REPEATED: u32 = 64;
 /// The deepest a list counts.
 const LEVELS: usize = 10;
@@ -61,8 +59,8 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Page>, Locked> {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     let flat = match extension.as_deref() {
-        Some("odt" | "ott" | "ods" | "ots") => false,
-        Some("fodt" | "fods") => true,
+        Some("odt" | "ott") => false,
+        Some("fodt") => true,
         _ => return Ok(None),
     };
     let Ok(file) = File::open(path) else {
@@ -137,15 +135,8 @@ fn body<R: Read + Seek>(
     zip: Option<&mut ZipArchive<R>>,
     stop: &AtomicBool,
 ) -> Option<Page> {
-    let text = xml.find("<office:text");
-    let sheets = xml.find("<office:spreadsheet");
-    let mut page = match (text, sheets) {
-        (Some(text), sheets) if sheets.is_none_or(|sheets| text < sheets) => {
-            document(&xml[text..], styles, zip, stop)
-        }
-        (_, Some(sheets)) => spreadsheet(&xml[sheets..], styles, stop),
-        _ => None,
-    }?;
+    let text = xml.find("<office:text")?;
+    let mut page = document(&xml[text..], styles, zip, stop)?;
     page.cut |= cut;
     Some(page)
 }
@@ -343,22 +334,17 @@ fn written(count: u64, format: &str) -> String {
 struct Styles {
     paragraphs: HashMap<String, Look>,
     texts: HashMap<String, Look>,
-    /// The styles of the sheets that are not on show.
-    away: HashSet<String>,
     lists: HashMap<String, Levels>,
 }
 
 impl Styles {
-    fn keep(&mut self, family: &str, name: String, look: Look, away: bool) {
+    fn keep(&mut self, family: &str, name: String, look: Look) {
         match family {
             "paragraph" => {
                 self.paragraphs.insert(name, look);
             }
             "text" => {
                 self.texts.insert(name, look);
-            }
-            "table" if away => {
-                self.away.insert(name);
             }
             _ => {}
         }
@@ -368,9 +354,8 @@ impl Styles {
     /// up for itself: those of `styles.xml` are for its headers and
     /// footers, and bear the names the body gives its own.
     fn read(&mut self, xml: &str, named: bool) {
-        // The family and the name of the open style, what it says, and
-        // whether it keeps a sheet away.
-        let mut open: Option<(String, String, Look, bool)> = None;
+        // The family and the name of the open style, and what it says.
+        let mut open: Option<(String, String, Look)> = None;
         let mut list: Option<(String, Levels)> = None;
         let mut tokens = Tokens::new(xml);
         while let Some(token) = tokens.next() {
@@ -398,20 +383,14 @@ impl Styles {
                             ..Look::default()
                         };
                         if closed {
-                            self.keep(&family, style, look, false);
+                            self.keep(&family, style, look);
                         } else {
-                            open = Some((family, style, look, false));
+                            open = Some((family, style, look));
                         }
                     }
                     "style:text-properties" => {
-                        if let Some((_, _, look, _)) = &mut open {
+                        if let Some((_, _, look)) = &mut open {
                             look.read(attributes);
-                        }
-                    }
-                    "style:table-properties" => {
-                        if let Some((_, _, _, away)) = &mut open {
-                            *away =
-                                attribute(attributes, "table:display").as_deref() == Some("false");
                         }
                     }
                     "text:list-style" => {
@@ -439,8 +418,8 @@ impl Styles {
                     _ => {}
                 },
                 Token::Close("style:style") => {
-                    if let Some((family, name, look, away)) = open.take() {
-                        self.keep(&family, name, look, away);
+                    if let Some((family, name, look)) = open.take() {
+                        self.keep(&family, name, look);
                     }
                 }
                 Token::Close("text:list-style" | "text:outline-style") => {
@@ -1102,332 +1081,6 @@ fn document<R: Read + Seek>(
     Some(page)
 }
 
-// A spreadsheet.
-
-/// The hour a length of time such as "PT12H30M00S" stands for.
-fn clock(written: &str) -> Option<String> {
-    let (hours, rest) = written.strip_prefix("PT")?.split_once('H')?;
-    let (minutes, rest) = rest.split_once('M')?;
-    let seconds = rest.strip_suffix('S')?.parse::<f64>().ok()?.round() as u64;
-    let (hours, minutes) = (hours.parse::<u64>().ok()?, minutes.parse::<u64>().ok()?);
-    Some(if seconds == 0 {
-        format!("{hours:02}:{minutes:02}")
-    } else {
-        format!("{hours:02}:{minutes:02}:{seconds:02}")
-    })
-}
-
-/// What a cell holds, for one that does not say how it shows it.
-fn held(kind: &str, attributes: &str) -> String {
-    let value = |name: &str| owned(attributes, name).unwrap_or_default();
-    let figure = || number::<f64>(attributes, "office:value");
-    match kind {
-        "float" => figure().map(ooxml::tidy).unwrap_or_default(),
-        "percentage" => figure()
-            .map(|share| format!("{}%", ooxml::tidy((share * 1e4).round() / 100.)))
-            .unwrap_or_default(),
-        "currency" => {
-            let amount = figure().map(ooxml::tidy).unwrap_or_default();
-            format!("{amount} {}", value("office:currency"))
-                .trim()
-                .to_string()
-        }
-        "date" => value("office:date-value").replace('T', " "),
-        "time" => {
-            let written = value("office:time-value");
-            clock(&written).unwrap_or(written)
-        }
-        "boolean" => match value("office:boolean-value").as_str() {
-            "true" => "TRUE".into(),
-            "false" => "FALSE".into(),
-            _ => String::new(),
-        },
-        "string" => value("office:string-value"),
-        _ => String::new(),
-    }
-}
-
-/// The sheet that is being read.
-struct Open<'a> {
-    cells: Cells,
-    /// The numbers of the next row and of the next column.
-    row: u32,
-    column: u32,
-    /// How many times the open row stands for itself, whether it is
-    /// hidden, and its cells so far.
-    repeated: u32,
-    hidden: bool,
-    kept: Vec<(u32, Cell)>,
-    said: bool,
-    cell: Option<Stands<'a>>,
-    text: String,
-    lines: usize,
-    taking: bool,
-}
-
-/// The open cell of a sheet.
-struct Stands<'a> {
-    /// How many times it stands for itself.
-    copies: u32,
-    /// How many columns and rows it takes.
-    wide: u32,
-    tall: u32,
-    /// Whether it is under a merged one.
-    covered: bool,
-    kind: String,
-    attributes: &'a str,
-}
-
-impl Open<'_> {
-    fn say(&mut self, piece: &str) {
-        if self.taking {
-            let spaced = self.text.is_empty() || self.text.ends_with([' ', '\n']);
-            self.text.push_str(&collapsed(piece, spaced));
-        }
-    }
-
-    fn end_cell(&mut self) {
-        let Some(Stands {
-            copies,
-            wide,
-            tall,
-            covered,
-            kind,
-            attributes,
-        }) = self.cell.take()
-        else {
-            return;
-        };
-        self.taking = false;
-        let mut text = std::mem::take(&mut self.text).trim().to_string();
-        if text.is_empty() {
-            text = held(&kind, attributes);
-        }
-        let first = self.column;
-        self.column = first.saturating_add(copies);
-        if covered || self.hidden {
-            return;
-        }
-        let full = self.cells.rows.len() >= MOST_ROWS;
-        if (wide > 1 || tall > 1) && !full && self.cells.merged.len() < MOST_MERGED {
-            self.cells.merged.push([
-                first,
-                self.row,
-                first.saturating_add(wide - 1),
-                self.row.saturating_add(tall - 1),
-            ]);
-        }
-        if text.is_empty() {
-            return;
-        }
-        self.said = true;
-        self.cells.last.0 = self.cells.last.0.max(self.column - 1);
-        if full {
-            return;
-        }
-        let cell = Cell {
-            text,
-            figure: matches!(
-                kind.as_str(),
-                "float" | "percentage" | "currency" | "date" | "time" | "boolean"
-            ),
-            ..Cell::default()
-        };
-        for copy in 0..copies.min(MOST_REPEATED) {
-            if self.kept.len() < MOST_ROW_CELLS {
-                self.kept.push((first + copy, cell.clone()));
-            }
-        }
-    }
-
-    fn end_row(&mut self) {
-        self.end_cell();
-        let first = self.row;
-        self.row = first.saturating_add(self.repeated);
-        let kept = std::mem::take(&mut self.kept);
-        if !std::mem::take(&mut self.said) || self.hidden {
-            return;
-        }
-        self.cells.last.1 = self.row - 1;
-        let room = MOST_ROWS.saturating_sub(self.cells.rows.len()) as u32;
-        for copy in 0..self.repeated.min(room) {
-            self.cells.rows.push((first + copy, kept.clone()));
-        }
-    }
-}
-
-fn spreadsheet(xml: &str, styles: &Styles, stop: &AtomicBool) -> Option<Page> {
-    let mut sheets = Vec::new();
-    let mut more = 0;
-    let mut open: Option<Open> = None;
-    let mut tokens = Tokens::new(xml);
-    while let Some(token) = tokens.next() {
-        match token {
-            Token::Open {
-                name,
-                attributes,
-                closed,
-            } => match name {
-                "table:table" if !closed => {
-                    let away = attribute(attributes, "table:style-name")
-                        .is_some_and(|style| styles.away.contains(&*style));
-                    if open.is_some() || away || sheets.len() >= MOST_SHEETS {
-                        more += usize::from(open.is_none() && !away);
-                        tokens.skip_past(name);
-                        continue;
-                    }
-                    open = Some(Open {
-                        cells: Cells {
-                            name: owned(attributes, "table:name").unwrap_or_default(),
-                            rows: Vec::new(),
-                            merged: Vec::new(),
-                            hidden: Vec::new(),
-                            last: (0, 0),
-                        },
-                        row: 1,
-                        column: 1,
-                        repeated: 1,
-                        hidden: false,
-                        kept: Vec::new(),
-                        said: false,
-                        cell: None,
-                        text: String::new(),
-                        lines: 0,
-                        taking: false,
-                    });
-                }
-                // What a cell held before a change, what another file
-                // said when it was last asked, and what is drawn over the
-                // cells.
-                "table:tracked-changes"
-                | "table:dde-links"
-                | "table:shapes"
-                | "office:annotation"
-                | "office:forms"
-                    if !closed =>
-                {
-                    tokens.skip_past(name)
-                }
-                name if !closed && name.starts_with("draw:") => tokens.skip_past(name),
-                _ => {
-                    let Some(sheet) = &mut open else {
-                        continue;
-                    };
-                    let away = || {
-                        matches!(
-                            attribute(attributes, "table:visibility").as_deref(),
-                            Some("collapse" | "filter")
-                        )
-                    };
-                    let times = |name: &str| number::<u32>(attributes, name).unwrap_or(1).max(1);
-                    match name {
-                        "table:table-column" => {
-                            let last = sheet
-                                .column
-                                .saturating_add(times("table:number-columns-repeated") - 1);
-                            if away() {
-                                sheet.cells.hidden.push((sheet.column, last));
-                            }
-                            sheet.column = last.saturating_add(1);
-                        }
-                        "table:table-row" => {
-                            if stop.load(Ordering::Relaxed) {
-                                return None;
-                            }
-                            sheet.column = 1;
-                            sheet.repeated = times("table:number-rows-repeated");
-                            sheet.hidden = away();
-                            if closed {
-                                sheet.end_row();
-                            } else if sheet.cells.rows.len() >= MOST_ROWS {
-                                // Past the rows that are shown, all that
-                                // is asked of a row is whether it says
-                                // something: a long sheet is gone through
-                                // without reading its cells.
-                                let inside = tokens.until_close(name);
-                                sheet.said = inside.contains("office:value-type=")
-                                    || inside.contains("<text:p>");
-                                sheet.end_row();
-                            }
-                        }
-                        "table:table-cell" | "table:covered-table-cell" => {
-                            sheet.end_cell();
-                            let kind = attribute(attributes, "office:value-type")
-                                .or(attribute(attributes, "calcext:value-type"))
-                                .unwrap_or_default()
-                                .into_owned();
-                            sheet.cell = Some(Stands {
-                                copies: times("table:number-columns-repeated"),
-                                wide: times("table:number-columns-spanned"),
-                                tall: times("table:number-rows-spanned"),
-                                covered: name == "table:covered-table-cell",
-                                kind,
-                                attributes,
-                            });
-                            sheet.lines = 0;
-                            if closed {
-                                sheet.end_cell();
-                            }
-                        }
-                        "text:p" if sheet.cell.is_some() => {
-                            if sheet.lines > 0 {
-                                sheet.text.push('\n');
-                            }
-                            sheet.lines += 1;
-                            sheet.taking = !closed;
-                        }
-                        "text:s" if sheet.taking => {
-                            let spaces = number::<usize>(attributes, "text:c").unwrap_or(1);
-                            sheet.text.push_str(&" ".repeat(spaces.min(200)));
-                        }
-                        "text:tab" if sheet.taking => sheet.text.push(' '),
-                        "text:line-break" if sheet.taking => sheet.text.push('\n'),
-                        _ => {}
-                    }
-                }
-            },
-            Token::Close(name) => {
-                let Some(sheet) = &mut open else {
-                    continue;
-                };
-                match name {
-                    "text:p" => sheet.taking = false,
-                    "table:table-cell" | "table:covered-table-cell" => sheet.end_cell(),
-                    "table:table-row" => sheet.end_row(),
-                    "table:table" => sheets.extend(open.take().map(|sheet| sheet.cells)),
-                    _ => {}
-                }
-            }
-            Token::Text(piece) => {
-                if let Some(sheet) = &mut open {
-                    sheet.say(&decoded(piece));
-                }
-            }
-            Token::Raw(piece) => {
-                if let Some(sheet) = &mut open {
-                    sheet.say(piece);
-                }
-            }
-        }
-    }
-    // A file cut short leaves its last sheet open.
-    if let Some(mut sheet) = open {
-        sheet.end_row();
-        sheets.push(sheet.cells);
-    }
-    if sheets.is_empty() {
-        return None;
-    }
-    let mut page = Page::default();
-    for cells in sheets {
-        let (grid, cut) = ooxml::grid(cells);
-        page.cut |= cut;
-        page.push(0, None, Part::Sheet(grid));
-    }
-    ooxml::left_out(&mut page, more);
-    Some(page)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Cursor, Write};
@@ -1460,37 +1113,11 @@ mod tests {
             .unwrap()
     }
 
-    fn sheets(styles: &str, body: &str) -> Page {
-        let content = format!(
-            "<office:document-content><office:automatic-styles>{styles}</office:automatic-styles>\
-             <office:body><office:spreadsheet>{body}</office:spreadsheet></office:body>\
-             </office:document-content>"
-        );
-        read_parts(&[("content.xml", content.as_bytes())])
-            .unwrap()
-            .unwrap()
-    }
-
     fn paragraph(block: &Block) -> (u8, Option<Marker>, &str) {
         match &block.part {
             Part::Paragraph(rich) => (block.depth, block.marker.clone(), rich.text.as_str()),
             other => panic!("{other:?}"),
         }
-    }
-
-    fn grid(block: &Block) -> &crate::markdown::Sheet {
-        match &block.part {
-            Part::Sheet(sheet) => sheet,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// What the cells of a grid say, row by row.
-    fn said(grid: &crate::markdown::Sheet) -> Vec<(u32, Vec<&str>)> {
-        grid.rows
-            .iter()
-            .map(|(number, cells)| (*number, cells.iter().map(|cell| &*cell.text).collect()))
-            .collect()
     }
 
     #[test]
@@ -1818,147 +1445,6 @@ mod tests {
                 (1, None, "More of it."),
                 (1, label("iv"), "The last.")
             ]
-        );
-    }
-
-    #[test]
-    fn a_sheet_is_a_grid_of_what_its_cells_show() {
-        let styles = r#"<style:style style:name="ta1" style:family="table">
-            <style:table-properties table:display="true"/></style:style>
-            <style:style style:name="ta2" style:family="table">
-            <style:table-properties table:display="false"/></style:style>"#;
-        // A million rows and a thousand columns that say nothing end the
-        // sheet, as they do in a file LibreOffice writes.
-        let body = r#"<table:table table:name="Hidden" table:style-name="ta2">
-            <table:table-row><table:table-cell><text:p>unseen</text:p></table:table-cell>
-            </table:table-row></table:table>
-            <table:table table:name="Sums &amp; such" table:style-name="ta1">
-            <table:table-column/><table:table-column table:visibility="collapse"/>
-            <table:table-column table:number-columns-repeated="1022"/>
-            <table:table-row table:number-rows-repeated="2"><table:table-cell
-                table:number-columns-repeated="1024"/></table:table-row>
-            <table:table-row>
-                <table:table-cell table:number-columns-spanned="3" table:number-rows-spanned="3"
-                    office:value-type="string"><text:p>Title</text:p><text:p>of
-                    <text:span>two</text:span> lines</text:p></table:table-cell>
-                <table:covered-table-cell table:number-columns-repeated="2"/>
-                <table:table-cell office:value-type="float" office:value="1234.5">
-                    <text:p>1.234,50 €</text:p></table:table-cell>
-                <table:table-cell office:value-type="date" office:date-value="2024-03-05">
-                    <office:annotation><text:p>a comment</text:p></office:annotation>
-                    <text:p>5 mar 24</text:p></table:table-cell>
-                <table:table-cell table:number-columns-repeated="1019"/></table:table-row>
-            <table:table-row table:visibility="collapse"><table:table-cell><text:p>away</text:p>
-                </table:table-cell></table:table-row>
-            <table:table-row><table:covered-table-cell table:number-columns-repeated="3"/>
-                <table:table-cell office:value-type="percentage" office:value="0.125"/>
-                <table:table-cell office:value-type="time" office:time-value="PT07H05M00S"/>
-                <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
-                <table:table-cell office:value-type="date"
-                    office:date-value="2024-03-05T10:30:00"/>
-                <table:table-cell office:value-type="currency" office:value="3"
-                    office:currency="EUR"/></table:table-row>
-            <table:table-row table:number-rows-repeated="2"><table:table-cell
-                office:value-type="float" office:value="7" table:number-columns-repeated="2">
-                <text:p>7</text:p></table:table-cell><table:table-cell
-                table:number-columns-repeated="1022"/></table:table-row>
-            <table:table-row table:number-rows-repeated="1048569"><table:table-cell
-                table:number-columns-repeated="1024"/></table:table-row>
-            </table:table>
-            <table:table table:name="Bare"><table:table-row table:number-rows-repeated="1048576">
-            <table:table-cell table:number-columns-repeated="1024"/></table:table-row>
-            </table:table>"#;
-        let page = sheets(styles, body);
-        assert_eq!(page.blocks.len(), 2);
-        assert!(!page.cut);
-        let sums = grid(&page.blocks[0]);
-        assert_eq!(
-            (sums.name.as_str(), sums.note.as_str()),
-            ("Sums & such", "")
-        );
-        assert_eq!(sums.columns, ["A", "C", "D", "E", "F", "G", "H"]);
-        assert_eq!(
-            said(sums),
-            vec![
-                (
-                    3,
-                    vec![
-                        "Title\nof two lines",
-                        "",
-                        "1.234,50 €",
-                        "5 mar 24",
-                        "",
-                        "",
-                        ""
-                    ]
-                ),
-                (
-                    5,
-                    vec![
-                        "",
-                        "",
-                        "12.5%",
-                        "07:05",
-                        "TRUE",
-                        "2024-03-05 10:30:00",
-                        "3 EUR"
-                    ]
-                ),
-                (6, vec!["7", "", "", "", "", "", ""]),
-                (7, vec!["7", "", "", "", "", "", ""]),
-            ]
-        );
-        let title = &sums.rows[0].1[0];
-        assert_eq!(
-            (title.span, title.open_below, title.figure),
-            (1, true, false)
-        );
-        assert!(sums.rows[0].1[1].covered && sums.rows[1].1[1].covered);
-        assert!(!sums.rows[1].1[0].open_below && sums.rows[1].1[0].text.is_empty());
-        assert!(sums.rows[0].1[2].figure && sums.rows[0].1[3].figure);
-        let bare = grid(&page.blocks[1]);
-        assert_eq!(bare.note, "This sheet is empty.");
-        assert!(bare.rows.is_empty());
-    }
-
-    #[test]
-    fn a_long_sheet_shows_its_start_and_says_how_far_it_goes() {
-        let mut body = String::from("<table:table table:name=\"Long\">");
-        for row in 1..=MOST_ROWS + 40 {
-            body.push_str(&format!(
-                "<table:table-row><table:table-cell office:value-type=\"float\" \
-                 office:value=\"{row}\"><text:p>{row}</text:p></table:table-cell>\
-                 <table:table-cell table:number-columns-repeated=\"30\" \
-                 office:value-type=\"string\"><text:p>x</text:p></table:table-cell>\
-                 </table:table-row>"
-            ));
-        }
-        body.push_str(
-            "<table:table-row table:number-rows-repeated=\"5\"><table:table-cell/>\
-             </table:table-row><table:table-row table:number-rows-repeated=\"3\">\
-             <table:table-cell office:value-type=\"string\"><text:p>same</text:p>\
-             </table:table-cell></table:table-row>\
-             <table:table-row table:number-rows-repeated=\"1000000\"><table:table-cell/>\
-             </table:table-row></table:table>",
-        );
-        for sheet in 0..MOST_SHEETS + 2 {
-            body.push_str(&format!(
-                "<table:table table:name=\"S{sheet}\"><table:table-row><table:table-cell>\
-                 <text:p>1</text:p></table:table-cell></table:table-row></table:table>"
-            ));
-        }
-        let page = sheets("", &body);
-        assert!(page.cut);
-        assert_eq!(page.blocks.len(), MOST_SHEETS + 1);
-        let long = grid(&page.blocks[0]);
-        assert_eq!((long.rows.len(), long.columns.len()), (MOST_ROWS, 20));
-        assert_eq!(
-            long.note,
-            format!("The sheet goes on to row {} and column AE.", MOST_ROWS + 48)
-        );
-        assert_eq!(
-            paragraph(page.blocks.last().unwrap()).2,
-            "3 more sheets are not shown."
         );
     }
 

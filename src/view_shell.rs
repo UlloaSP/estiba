@@ -1018,6 +1018,14 @@ impl Estiba {
                     ("M", en!("Mark for deletion")),
                 ]
             }
+            Mode::Browse if self.wide && self.previews.sheets().is_some() => &[
+                ("Esc", en!("Back to the lists")),
+                (", .", en!("Previous, next sheet")),
+                ("Ctrl+← ↑ ↓ →", en!("Scroll the sheet")),
+                ("↑ ↓", en!("Other files")),
+                ("I", en!("Details")),
+                ("M", en!("Mark for deletion")),
+            ],
             Mode::Browse if self.wide && on_page => &[
                 ("Esc", en!("Back to the lists")),
                 ("C", source),
@@ -1103,6 +1111,17 @@ impl Estiba {
             ],
             Mode::Browse if self.previews.slides().is_some_and(|slides| slides > 1) => &[
                 (", .", en!("Previous, next slide")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
+            ],
+            Mode::Browse if self.previews.sheets().is_some() => &[
+                (", .", en!("Previous, next sheet")),
+                ("Ctrl+← ↑ ↓ →", en!("Scroll the sheet")),
                 ("F", en!("Fill the window")),
                 ("I", en!("Details")),
                 ("#", en!("Checksums")),

@@ -5222,6 +5222,11 @@ impl Estiba {
                 "j" => self.toggle_queue_panel(),
                 "b" => self.toggle_bin(),
                 "," => self.toggle_settings(cx),
+                "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+                    if self.in_scope(commands::Scope::Sheets) =>
+                {
+                    self.sheet_key(key);
+                }
                 _ => {}
             }
             return;
@@ -5323,6 +5328,8 @@ impl Estiba {
             "." if self.pdf.is_some() => self.turn_page(1),
             "," if self.previews.slides().is_some() => self.turn_slide(-1),
             "." if self.previews.slides().is_some() => self.turn_slide(1),
+            "," if self.previews.sheets().is_some() => self.turn_sheet(-1),
+            "." if self.previews.sheets().is_some() => self.turn_sheet(1),
             "," if self.previews.hex.is_some() => self.hex_page(-1),
             "." if self.previews.hex.is_some() => self.hex_page(1),
             "," if self.previews.has_page() => self.document_page(-1.),

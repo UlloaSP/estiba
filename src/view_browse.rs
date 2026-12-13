@@ -2078,6 +2078,9 @@ impl Estiba {
             Preview::Document if self.previews.slides().is_some() => {
                 self.render_slides(around, entry, cx)
             }
+            Preview::Document if self.previews.sheets().is_some() => {
+                self.render_sheets(around, entry, cx)
+            }
             Preview::Document if self.previews.paper() => self.render_paper(around, entry, cx),
             Preview::Document => self.render_document(around, entry),
             Preview::Folder { entries, error } => {

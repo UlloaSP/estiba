@@ -34,6 +34,7 @@ use crate::{
     markdown::{self, Block, Part, Rich, Source},
     markup, office,
     paper::{self, Laid, Sheets},
+    sheet::{self, Book},
     slides::{Deck, Show},
     special,
     view_paper::Fonts,
@@ -183,6 +184,8 @@ pub enum DocState {
     Deck(Show),
     /// The pages of a text document.
     Paper(Sheets),
+    /// The sheets of a workbook.
+    Book(sheet::Show),
     Specimen(Arc<RenderImage>),
     Failed(&'static str),
 }
@@ -190,6 +193,7 @@ pub enum DocState {
 enum Made {
     Page(Vec<Block>, bool),
     Deck(Deck),
+    Book(Book),
     Paper(Laid),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
@@ -295,6 +299,7 @@ fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
             })
             .collect(),
         DocState::Deck(show) => show.pictures(),
+        DocState::Book(show) => show.pictures(),
         DocState::Paper(sheets) => sheets.pictures(),
         _ => Vec::new(),
     }
@@ -346,6 +351,9 @@ fn make(
                     return Err(en!("This presentation has no slides."));
                 }
                 return Ok(Made::Deck(deck));
+            }
+            if let Some(book) = office::book(path, stop)? {
+                return Ok(Made::Book(book));
             }
             if let Some(paper) = office::paper(path, stop)? {
                 // The lines are broken with the fonts of this machine, here
@@ -406,6 +414,14 @@ impl Previews {
     pub fn slides(&self) -> Option<usize> {
         match &self.document.as_ref()?.state {
             DocState::Deck(show) => Some(show.deck.slides.len()),
+            _ => None,
+        }
+    }
+
+    /// How many sheets the preview shows, when it shows a workbook.
+    pub fn sheets(&self) -> Option<usize> {
+        match &self.document.as_ref()?.state {
+            DocState::Book(show) => Some(show.book.sheets.len()),
             _ => None,
         }
     }
@@ -880,6 +896,7 @@ impl Estiba {
                             ListState::new(deck.slides.len(), ListAlignment::Top, px(600.));
                         DocState::Deck(Show::new(deck))
                     }
+                    Ok(Made::Book(book)) => DocState::Book(sheet::Show::new(book)),
                     // A page is as tall as its paper says, so all are
                     // measured without one being drawn.
                     Ok(Made::Paper(laid)) => {
