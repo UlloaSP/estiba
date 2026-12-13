@@ -484,6 +484,32 @@ impl Reader<'_> {
 
     /// What opening a tag does to the page.
     fn enter(&mut self, name: &str, attributes: &str) {
+        // A table with a heading, a quote or another table in a cell lays
+        // the page out. One with figures has words in its cells, and at the
+        // most a paragraph or a short list.
+        const NOT_IN_FIGURES: [&str; 18] = [
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "table",
+            "blockquote",
+            "pre",
+            "hr",
+            "nav",
+            "article",
+            "section",
+            "header",
+            "footer",
+            "main",
+            "aside",
+            "form",
+        ];
+        if self.in_cell() && NOT_IN_FIGURES.contains(&name) {
+            self.unfold();
+        }
         match name {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.paragraph();
@@ -534,13 +560,11 @@ impl Reader<'_> {
             }
             "pre" => {
                 self.paragraph();
-                if !self.in_cell() {
-                    self.code = Some(String::new());
-                }
+                self.code = Some(String::new());
             }
             "hr" => {
                 self.paragraph();
-                if !self.in_cell() && self.code.is_none() {
+                if self.code.is_none() {
                     self.block(Part::Rule);
                 }
             }
@@ -548,9 +572,6 @@ impl Reader<'_> {
             "img" => self.picture(attributes),
             "q" => self.text("\u{201c}"),
             "table" => {
-                if self.in_cell() {
-                    self.unfold();
-                }
                 self.paragraph();
                 self.tables.push(Table {
                     layout: attribute(attributes, "role").as_deref() == Some("presentation"),
@@ -592,9 +613,10 @@ impl Reader<'_> {
             }
             "pre" => {
                 if let Some(code) = self.code.take() {
-                    let code = code.trim_start_matches(['\r', '\n']).trim_end();
+                    let code = code.replace("\r\n", "\n").replace('\t', "    ");
+                    let code = code.trim_start_matches('\n').trim_end();
                     if !code.is_empty() {
-                        self.block(Part::Code(code.replace('\t', "    ")));
+                        self.block(Part::Code(code.to_string()));
                     }
                 }
             }
@@ -893,7 +915,8 @@ mod tests {
              <tr><td></td><td> </td></tr><tr><td>last</table>\
              <table><tr><td>Menu</td><td><table><tr><td>a</td><td>b</td></tr></table>\
              <p>Body</p></td></tr></table>\
-             <table><tr><td>A box</td></tr></table>",
+             <table><tr><td>A box</td></tr></table>\
+             <table><tr><td>Side<td><center><h2>Head</h2></center><p>Para<p>More</table>",
         );
         assert_eq!(read[0], plain("Sizes"));
         let Part::Table(rows) = &read[1] else {
@@ -911,7 +934,15 @@ mod tests {
         assert_eq!(inner[0][1].text, "b");
         assert_eq!(read[4], plain("Body"));
         assert_eq!(read[5], plain("A box"));
-        assert_eq!(read.len(), 6);
+        assert_eq!(
+            read[6..],
+            [
+                plain("Side"),
+                Part::Heading(2, Rich::plain("Head".into())),
+                plain("Para"),
+                plain("More")
+            ]
+        );
     }
 
     #[test]

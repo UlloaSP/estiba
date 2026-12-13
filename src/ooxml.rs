@@ -277,6 +277,9 @@ struct Settled {
     list: Option<(String, Option<usize>)>,
     marks: u8,
     link: bool,
+    /// How far in a style of Word's own stands: "List Bullet 2" is at the
+    /// second level without being in a list of two levels.
+    depth: u8,
 }
 
 fn settled(styles: &HashMap<String, Style>, id: &str) -> Settled {
@@ -295,9 +298,17 @@ fn settled(styles: &HashMap<String, Style>, id: &str) -> Settled {
         if style.list.is_some() {
             all.list = style.list.clone();
         }
+        if style.name.starts_with("list ") {
+            all.depth = style
+                .name
+                .rsplit(' ')
+                .next()
+                .and_then(|last| last.parse().ok())
+                .filter(|depth| (2..=9).contains(depth))
+                .unwrap_or(all.depth);
+        }
         let named = match style.name.as_str() {
             "title" => Some(1),
-            "subtitle" => Some(2),
             name => name
                 .strip_prefix("heading ")
                 .and_then(|level| level.trim().parse::<u8>().ok()),
@@ -563,6 +574,7 @@ impl<R: Read + Seek> Word<'_, R> {
             Some(_) => style.marks & !STRONG,
             None => style.marks,
         };
+        paragraph.depth = style.depth;
         let (list, level) = match (paragraph.list.take(), style.list) {
             // Zero is how a paragraph says it is in no list.
             (Some(list), _) if list == "0" => return,
@@ -578,7 +590,7 @@ impl<R: Read + Seek> Word<'_, R> {
         };
         let level = level.unwrap_or(0).min(8);
         paragraph.marker = self.numbering.next(&list, level);
-        paragraph.depth = level as u8 + 1;
+        paragraph.depth = (level as u8 + 1).max(style.depth);
     }
 
     fn write(&mut self, text: &str) {
@@ -1675,6 +1687,8 @@ mod tests {
             <w:basedOn w:val="Ttulo1"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Loud"><w:name w:val="Loud"/>
             <w:rPr><w:b/><w:i/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Listaconvietas2"><w:name w:val="List Bullet 2"/>
+            <w:pPr><w:numPr><w:numId w:val="6"/></w:numPr></w:pPr></w:style>
         <w:style w:type="character" w:styleId="Enlace"><w:name w:val="Hyperlink"/>
             <w:rPr><w:u w:val="single"/></w:rPr></w:style>
     </w:styles>"#;
@@ -1696,10 +1710,15 @@ mod tests {
                 <w:del><w:r><w:delText>gone</w:delText><w:t>gone</w:t></w:r></w:del>
                 <w:r><w:instrText>HYPERLINK "x"</w:instrText></w:r></w:p>
             <w:p><w:pPr><w:pStyle w:val="Loud"/></w:pPr><w:r><w:t>All of it</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Listaconvietas2"/></w:pPr><w:r><w:t>Under</w:t></w:r></w:p>
         </w:body></w:document>"#;
+        let lists = r#"<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">
+            <w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl></w:abstractNum>
+            <w:num w:numId="6"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
         let mut package = package(&[
             ("word/document.xml", body.as_bytes()),
             ("word/styles.xml", STYLES.as_bytes()),
+            ("word/numbering.xml", lists.as_bytes()),
         ]);
         let page = document(&mut package, &going()).unwrap();
         assert!(!page.cut);
@@ -1726,7 +1745,12 @@ mod tests {
             panic!("{parts:?}");
         };
         assert_eq!(rich.marks, vec![(0..9, STRONG | EMPHASIS)]);
-        assert_eq!(parts.len(), 4);
+        // A style of Word's own for the second level of a list.
+        assert_eq!(
+            paragraph(&page.blocks[4]),
+            (2, Some(Marker::Bullet), "Under")
+        );
+        assert_eq!(parts.len(), 5);
     }
 
     #[test]
