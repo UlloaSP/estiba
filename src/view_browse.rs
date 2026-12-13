@@ -8,17 +8,18 @@ use std::{
     sync::Arc,
 };
 
+use gpui::ListHorizontalSizingBehavior;
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase,
     ExternalPaths, FontWeight, HighlightStyle, HitboxBehavior, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
     RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
-    StyledText, Window, canvas, div, fill, img, outline, point, prelude::FluentBuilder, px,
+    StyledText, Window, canvas, div, fill, img, list, outline, point, prelude::FluentBuilder, px,
     relative, size, uniform_list,
 };
 
 use crate::{
-    app::{Action, Estiba, Input, InputKind, Media, Preview, Slider},
+    app::{Action, Estiba, Input, InputKind, Media, Preview, Slider, page_and_source},
     files::{self, Entry, Layout, SortKey, format_duration, format_size, format_time},
     git,
     lang::{t, tf, tn},
@@ -27,7 +28,8 @@ use crate::{
     search::What,
     special, sweep, syntax,
     theme::*,
-    ui::{ButtonKind, button, clipped, editing, icon},
+    ui::{ButtonKind, button, clipped, editing, icon, tip, tool_button},
+    view_preview::Around,
     view_shell::share_meter,
     view_special::tail,
 };
@@ -158,6 +160,7 @@ fn entry_row(data: RowData) -> gpui::Div {
         .items_center()
         .gap(px(8.))
         .rounded(px(3.))
+        .cursor_pointer()
         .map(|row| match (state, selected) {
             (RowState::Cursor, true) => row.bg(c(BONE)).border_2().border_color(c(SELECT_2)),
             (RowState::Cursor, false) => row.bg(c(BONE)),
@@ -355,6 +358,7 @@ fn entry_tile(data: TileData) -> gpui::Div {
         .flex_col()
         .gap(px(4.))
         .rounded(px(4.))
+        .cursor_pointer()
         .map(|tile| match (state, selected) {
             (RowState::Cursor, true) => tile.bg(c(BONE)).border_2().border_color(c(SELECT_2)),
             (RowState::Cursor, false) => tile.bg(c(BONE)),
@@ -487,6 +491,10 @@ pub(crate) fn message(text: impl Into<SharedString>) -> gpui::Div {
 impl Estiba {
     pub fn render_browse(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab();
+        // The preview alone: the lists are away until `F` or Esc.
+        if self.wide && !matches!(tab.preview, Preview::Empty) {
+            return div().size_full().child(self.render_preview(cx));
+        }
 
         let parent = if tab.parent.is_empty() {
             message(t("This is the top of the drive.")).into_any_element()
@@ -1355,8 +1363,6 @@ impl Estiba {
             .as_ref()
             .and_then(|scan| scan.find(&entry.path).map(|node| (scan.clone(), node)));
 
-        let title = self.preview_title(entry, cx);
-
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         facts.push((t("Type"), files::kind(entry)));
         let in_bin = self.in_bin();
@@ -1459,6 +1465,38 @@ impl Estiba {
         if let Some(tags) = self.tags.line(&entry.path) {
             facts.push((t("Tags"), tags));
         }
+        let pick = |label: &str| {
+            facts
+                .iter()
+                .find(|(name, _)| *name == label)
+                .map(|(_, value)| value.clone())
+        };
+        // The line under the name says what the file is in a few words. It
+        // starts with its kind, or with the language of a text.
+        let said = [
+            size.map(format_size),
+            pick(t("Dimensions")),
+            pick(t("Length")),
+            entry.modified.map(|_| {
+                if in_bin {
+                    tf!("deleted {}", format_time(entry.modified))
+                } else {
+                    tf!("modified {}", format_time(entry.modified))
+                }
+            }),
+            self.git
+                .state_of(&entry.path)
+                .map(|state| tf!("git: {}", state.words().to_lowercase())),
+            self.tags
+                .line(&entry.path)
+                .map(|tags| tf!("tags: {}", tags)),
+        ];
+        let summary = |first: String| {
+            std::iter::once(first)
+                .chain(said.iter().flatten().cloned())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let fact_list = div()
             .flex()
             .flex_col()
@@ -1479,8 +1517,139 @@ impl Estiba {
                     } else {
                         clipped(value).flex_1()
                     })
+            }));
+        let sums = self.render_checksums(entry, cx);
+
+        // A file with something to show keeps what is known of it away until
+        // it is asked for, so that what it shows has the room.
+        let shows = matches!(
+            tab.preview,
+            Preview::Image
+                | Preview::Media
+                | Preview::Pdf
+                | Preview::Text { .. }
+                | Preview::Document
+                | Preview::Hex
+        );
+        let tool =
+            |id: &'static str, glyph: &'static str, on: bool, says: &'static str, command: &str| {
+                tool_button(id, glyph, on).tooltip(tip(says, self.first_key(command)))
+            };
+        let mut tools: Vec<AnyElement> = Vec::new();
+        if !entry.is_dir && !entry.cloud && !tab.packed && page_and_source(&entry.name) {
+            tools.push(
+                tool(
+                    "preview-source",
+                    "icons/code.svg",
+                    self.as_source,
+                    t("The text it is written as"),
+                    "browse.source",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_source();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        if matches!(tab.preview, Preview::Text { .. }) {
+            tools.push(
+                tool(
+                    "preview-wrap",
+                    "icons/wrap-text.svg",
+                    self.wrap_text,
+                    t("Wrap long lines"),
+                    "browse.wrap",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_wrap(cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        if shows {
+            tools.push(
+                tool(
+                    "preview-details",
+                    "icons/info.svg",
+                    self.preview_facts,
+                    t("Details"),
+                    "browse.details",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_preview_facts(cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        tools.extend(self.checksum_button(cx).map(IntoElement::into_any_element));
+        // A narrow preview leaves these two to the menu and to their keys.
+        if unscaled(self.preview_width()) >= 380. && !in_bin && !tab.packed {
+            if !entry.is_dir {
+                let path = entry.path.clone();
+                tools.push(
+                    tool_button("preview-open-file", "icons/external-link.svg", false)
+                        .tooltip(tip(t("Open"), None))
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.open_with_system(&path);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            let path = entry.path.clone();
+            tools.push(
+                tool_button("preview-show-file", "icons/folder-open.svg", false)
+                    .tooltip(tip(t("Show in Explorer"), None))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.reveal_path(&path);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        tools.push(
+            tool(
+                "preview-whole",
+                if self.wide {
+                    "icons/minimize-2.svg"
+                } else {
+                    "icons/maximize-2.svg"
+                },
+                self.wide,
+                t("Fill the window"),
+                "browse.whole-window",
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.fill_window();
+                cx.notify();
             }))
-            .children(self.render_checksums(entry, cx));
+            .into_any_element(),
+        );
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(scaled(15.))
+                    .line_height(scaled(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .child(entry.name.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .my(px(-2.))
+                    .children(tools),
+            );
 
         let path = entry.path.clone();
         let open_button = button("preview-open", t("Open"), ButtonKind::Plain, false).on_click(
@@ -1545,62 +1714,53 @@ impl Estiba {
 
         let frame = div()
             .size_full()
-            .px(px(20.))
-            .pt(px(16.))
+            .px(px(16.))
+            .pt(px(12.))
             .pb(px(12.))
             .flex()
             .flex_col()
-            .gap(px(14.));
+            .gap(px(12.));
+        let mut around = Around {
+            frame,
+            head,
+            summary: summary(files::kind(entry)),
+            facts: fact_list.into_any_element(),
+            show_facts: !shows || self.preview_facts,
+            sums,
+            actions: actions.into_any_element(),
+            keep_actions: in_bin || tab.packed,
+        };
 
         match &tab.preview {
             Preview::Empty => div().into_any_element(),
             Preview::Image => {
                 if let Some(reason) = self.picture_failed(&entry.path) {
-                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                    return around.nothing(entry, reason.into());
                 }
-                frame
-                    .child(
-                        div()
-                            .id("preview-picture")
-                            .flex_1()
-                            .min_h(px(120.))
-                            .rounded(px(4.))
-                            .bg(c(CHROME))
-                            .relative()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_viewer();
-                                cx.notify();
-                            }))
-                            .child(self.preview_picture(entry)),
-                    )
-                    .child(title)
-                    .child(fact_list)
-                    .child(actions.when(!in_bin, |actions| {
-                        actions.child(
-                            button(
-                                "preview-fill",
-                                t("Fill the window"),
-                                ButtonKind::Plain,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.open_viewer();
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    }))
-                    .into_any_element()
+                around.show(
+                    None,
+                    div()
+                        .id("preview-picture")
+                        .flex_1()
+                        .min_h(px(120.))
+                        .rounded(px(4.))
+                        .bg(c(CHROME))
+                        .relative()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_viewer();
+                            cx.notify();
+                        }))
+                        .child(self.preview_picture(entry)),
+                )
             }
             Preview::Media => {
                 let Some(media) = media else {
-                    return frame.into_any_element();
+                    return around.frame.into_any_element();
                 };
                 if let Some(reason) = media.state.failed {
-                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                    return around.nothing(entry, reason.into());
                 }
                 let state = &media.state;
                 let ready = state.loaded;
@@ -1625,7 +1785,11 @@ impl Estiba {
                 };
                 let play = div()
                     .id("media-play")
-                    .size(scaled(32.))
+                    .size(scaled(if entry.category == Category::Video {
+                        32.
+                    } else {
+                        40.
+                    }))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1662,8 +1826,6 @@ impl Estiba {
                         .text_color(c(TEXT_2))
                         .child(text)
                 };
-                // Pushed to the right, and onto a line of its own where the
-                // pane is too narrow for it beside the rest.
                 let volume = div()
                     .ml_auto()
                     .flex()
@@ -1696,236 +1858,224 @@ impl Estiba {
                     )));
 
                 if entry.category == Category::Video {
-                    frame
-                        .child(
-                            div()
-                                .id("media-picture")
-                                .flex_1()
-                                .min_h(px(120.))
-                                .rounded(px(4.))
-                                .bg(c(CHROME))
-                                .relative()
-                                .overflow_hidden()
-                                .when(ready, |picture| picture.cursor_pointer())
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.toggle_playing();
-                                    cx.notify();
-                                }))
-                                .when_some(media.picture.clone(), |area, picture| {
-                                    area.child(whole(img(picture)))
-                                })
-                                .when(media.picture.is_none(), |area| {
-                                    area.flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(c(TEXT_3))
-                                        .child(t("Loading…"))
-                                }),
-                        )
-                        .children(state.silent.map(|why| {
-                            div()
-                                .flex_none()
-                                .text_size(scaled(12.))
-                                .line_height(scaled(16.))
-                                .text_color(c(TEXT_3))
-                                .child(why)
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(play)
-                                .child(clock(format_duration(state.position)))
-                                .child(div().flex_1().min_w(px(40.)).child(self.slider(
-                                    Slider::Position,
-                                    played,
-                                    Track::Line,
-                                    cx,
-                                )))
-                                .child(clock(format_duration(state.duration)))
-                                .child(volume),
-                        )
-                        .child(title)
-                        .child(fact_list)
-                        .child(actions)
-                        .into_any_element()
+                    around.show(
+                        None,
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .id("media-picture")
+                                    .flex_1()
+                                    .min_h(px(120.))
+                                    .rounded(px(4.))
+                                    .bg(c(CHROME))
+                                    .relative()
+                                    .overflow_hidden()
+                                    .when(ready, |picture| picture.cursor_pointer())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.toggle_playing();
+                                        cx.notify();
+                                    }))
+                                    .when_some(media.picture.clone(), |area, picture| {
+                                        area.child(whole(img(picture)))
+                                    })
+                                    .when(media.picture.is_none(), |area| {
+                                        area.flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(c(TEXT_3))
+                                            .child(t("Loading…"))
+                                    }),
+                            )
+                            .children(state.silent.map(|why| {
+                                div()
+                                    .flex_none()
+                                    .text_size(scaled(12.))
+                                    .line_height(scaled(16.))
+                                    .text_color(c(TEXT_3))
+                                    .child(why)
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(play)
+                                    .child(clock(format_duration(state.position)))
+                                    .child(div().flex_1().min_w(px(40.)).child(self.slider(
+                                        Slider::Position,
+                                        played,
+                                        Track::Line,
+                                        cx,
+                                    )))
+                                    .child(clock(format_duration(state.duration)))
+                                    .child(volume),
+                            ),
+                    )
                 } else {
-                    frame
-                        .child(audio_heading(entry, media).children(self.checksum_button(cx)))
-                        .child(self.slider(
-                            Slider::Position,
-                            played,
-                            Track::Wave {
-                                peaks: state.waveform.clone(),
-                                filled: state.waveform_filled,
-                            },
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(round("media-back", "icons/skip-back.svg").on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.seek_by(-10.);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(play)
-                                .child(round("media-forward", "icons/skip-forward.svg").on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.seek_by(10.);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(div().w(px(4.)))
-                                .child(clock(format!(
-                                    "{} / {}",
-                                    format_duration(state.position),
-                                    format_duration(state.duration)
-                                )))
-                                .child(volume),
-                        )
-                        // In a short window the facts scroll, so that the
-                        // player and the buttons stay in view.
-                        .child(
-                            div()
-                                .id("media-facts")
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(fact_list),
-                        )
-                        .child(actions)
-                        .into_any_element()
+                    // The cover and the names in the middle of the room,
+                    // with the sound under them and the keys under that.
+                    around.show(
+                        None,
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(14.))
+                            .child(audio_heading(entry, media))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .gap(px(6.))
+                                    .child(self.slider(
+                                        Slider::Position,
+                                        played,
+                                        Track::Wave {
+                                            peaks: state.waveform.clone(),
+                                            filled: state.waveform_filled,
+                                        },
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .child(clock(format!(
+                                                "{} / {}",
+                                                format_duration(state.position),
+                                                format_duration(state.duration)
+                                            )))
+                                            .child(volume),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(10.))
+                                    .child(round("media-back", "icons/skip-back.svg").on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.seek_by(-10.);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(play)
+                                    .child(
+                                        round("media-forward", "icons/skip-forward.svg").on_click(
+                                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.seek_by(10.);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
                 }
             }
             Preview::Pdf => {
                 let Some(pdf) = pdf else {
-                    return frame.into_any_element();
+                    return around.frame.into_any_element();
                 };
                 if let Some(reason) = pdf.failed {
-                    return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+                    return around.nothing(entry, reason.into());
                 }
-                frame
-                    .child(self.render_pdf_pages(pdf, cx))
-                    .when(pdf.pages > 1, |frame| {
-                        frame.child(div().flex_none().text_color(c(TEXT_2)).child(tf!(
-                            "Page {} of {}",
-                            pdf.page + 1,
-                            pdf.pages
-                        )))
-                    })
-                    .child(title)
-                    .child(fact_list)
-                    .child(actions)
-                    .into_any_element()
+                let top = (pdf.pages > 1).then(|| tf!("Page {} of {}", pdf.page + 1, pdf.pages));
+                around.show(top, self.render_pdf_pages(pdf, cx))
             }
             Preview::Text {
                 lines,
                 spans,
                 language,
                 truncated,
+                scroll,
+                longest,
             } => {
                 let lines = lines.clone();
                 let spans = spans.clone();
                 let count = lines.len();
-                frame
-                    .child(title)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .text_size(scaled(12.))
-                            .line_height(scaled(16.))
-                            .text_color(c(TEXT_3))
-                            .gap(px(8.))
-                            .child(
-                                div().min_w_0().truncate().child(
-                                    language
-                                        .map(|name| name.to_string())
-                                        .into_iter()
-                                        .chain([
-                                            size.map(format_size).unwrap_or_default(),
-                                            if in_bin {
-                                                tf!("deleted {}", format_time(entry.modified))
-                                            } else {
-                                                tf!("modified {}", format_time(entry.modified))
-                                            },
-                                        ])
-                                        .chain(self.git.state_of(&entry.path).map(|state| {
-                                            tf!("git: {}", state.words().to_lowercase())
-                                        }))
-                                        .chain(
-                                            self.tags
-                                                .line(&entry.path)
-                                                .map(|tags| tf!("tags: {}", tags)),
-                                        )
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
-                                ),
-                            )
-                            .child(div().flex_none().child(if *truncated {
-                                tf!("First {} lines", count)
-                            } else {
-                                files::plural(count as u64, "line", "lines")
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .py(px(8.))
-                            .rounded(px(4.))
-                            .bg(c(CHROME))
-                            .font_family(MONO_FONT)
-                            .text_size(scaled(12.))
-                            .line_height(scaled(18.))
-                            .child(
-                                uniform_list("text-preview", count, move |range, _, _| {
-                                    range
-                                        .map(|index| {
-                                            crate::ui::list_item(
-                                                div()
-                                                    .h(scaled(18.))
-                                                    .flex()
-                                                    .child(
-                                                        div()
-                                                            .w(scaled(38.))
-                                                            .pr(px(10.))
-                                                            .flex_none()
-                                                            .flex()
-                                                            .justify_end()
-                                                            .text_color(c(GUTTER_TEXT))
-                                                            .child((index + 1).to_string()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
-                                                            .whitespace_nowrap()
-                                                            .child(code_line(
-                                                                lines[index].clone(),
-                                                                spans.get(index),
-                                                            )),
-                                                    ),
-                                            )
-                                        })
-                                        .collect::<Vec<_>>()
+                if let Some(language) = language {
+                    around.summary = summary(language.to_string());
+                }
+                let wrap = self.wrap_text;
+                let line = move |index: usize| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(
+                            div()
+                                .w(scaled(44.))
+                                .pr(px(10.))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .text_color(c(GUTTER_TEXT))
+                                .child((index + 1).to_string()),
+                        )
+                        .child(
+                            div()
+                                .pr(px(10.))
+                                .map(|text| {
+                                    if wrap {
+                                        text.flex_1().min_w_0()
+                                    } else {
+                                        text.flex_none().whitespace_nowrap()
+                                    }
                                 })
-                                .size_full(),
-                            ),
-                    )
-                    .children(self.render_checksums(entry, cx))
+                                .child(code_line(lines[index].clone(), spans.get(index))),
+                        )
+                };
+                // Wrapped, a line is as tall as it needs. Unwrapped, every
+                // line is one row and the list goes sideways as far as the
+                // longest.
+                let text = if wrap {
+                    list(scroll.clone(), move |index, _, _| {
+                        line(index).w_full().into_any_element()
+                    })
+                    .size_full()
                     .into_any_element()
+                } else {
+                    uniform_list("text-preview", count, move |range, _, _| {
+                        range
+                            .map(|index| crate::ui::list_item(line(index).h(scaled(18.))))
+                            .collect::<Vec<_>>()
+                    })
+                    .with_width_from_item(Some(*longest))
+                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                    .size_full()
+                    .into_any_element()
+                };
+                around.show(
+                    Some(if *truncated {
+                        tf!("First {} lines", count)
+                    } else {
+                        files::plural(count as u64, "line", "lines")
+                    }),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .py(px(8.))
+                        .rounded(px(4.))
+                        .bg(c(CHROME))
+                        .overflow_hidden()
+                        .font_family(MONO_FONT)
+                        .text_size(scaled(12.))
+                        .line_height(scaled(18.))
+                        .child(text),
+                )
             }
-            Preview::Document => self.render_document(frame, title, entry, fact_list, actions, cx),
+            Preview::Document => self.render_document(around, entry),
             Preview::Folder { entries, error } => {
                 let folders = entries.iter().filter(|child| child.is_dir).count() as u64;
                 let file_count = entries.len() as u64 - folders;
@@ -1951,8 +2101,10 @@ impl Estiba {
                 let total: u64 = children.iter().filter_map(|(_, size)| *size).sum();
                 let listed = children.len();
 
-                frame
-                    .child(title)
+                let folder = entry.path.clone();
+                around
+                    .frame
+                    .child(around.head)
                     .when_some(big_size, |frame, size| {
                         frame.child(
                             div()
@@ -1980,7 +2132,7 @@ impl Estiba {
                                     )
                                     .child(clipped(contains)),
                             )
-                            .child(fact_list),
+                            .child(around.facts),
                     )
                     .when_some(split, |frame, (by_category, size)| {
                         frame.child(category_split(&by_category, size))
@@ -1995,22 +2147,43 @@ impl Estiba {
                             .min_h_0()
                             .mx(px(-8.))
                             .child(
-                                uniform_list("folder-preview", listed, move |range, _, _| {
-                                    range
-                                        .map(|index| {
-                                            let (entry, size) = &children[index];
-                                            crate::ui::list_item(entry_row(RowData {
-                                                git: said[index],
-                                                ..RowData::plain(
-                                                    entry,
-                                                    *size,
-                                                    total,
-                                                    RowState::Rest,
+                                uniform_list(
+                                    "folder-preview",
+                                    listed,
+                                    cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                                        range
+                                            .map(|index| {
+                                                let (entry, size) = &children[index];
+                                                let (folder, inside) =
+                                                    (folder.clone(), entry.path.clone());
+                                                // A press goes into the folder,
+                                                // with the cursor on this one.
+                                                crate::ui::list_item(
+                                                    div()
+                                                        .id(("folder-preview-row", index))
+                                                        .on_click(cx.listener(
+                                                            move |this, _: &ClickEvent, _, cx| {
+                                                                this.navigate(
+                                                                    folder.clone(),
+                                                                    Some(inside.clone()),
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(entry_row(RowData {
+                                                            git: said[index],
+                                                            ..RowData::plain(
+                                                                entry,
+                                                                *size,
+                                                                total,
+                                                                RowState::Rest,
+                                                            )
+                                                        })),
                                                 )
-                                            }))
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
+                                            })
+                                            .collect::<Vec<_>>()
+                                    }),
+                                )
                                 .size_full(),
                             )
                             .into_any_element(),
@@ -2023,60 +2196,64 @@ impl Estiba {
                     .filter(|packed| packed.path == entry.path)
                     .map(|packed| &packed.state)
                 {
-                    Some(PackedState::Listed(top)) if top.entries.is_empty() => frame
-                        .child(title)
-                        .child(fact_list)
-                        .child(message(t("This archive is empty.")))
-                        .into_any_element(),
+                    Some(PackedState::Listed(top)) if top.entries.is_empty() => {
+                        around.list(message(t("This archive is empty.")))
+                    }
                     Some(PackedState::Listed(top)) => {
                         let top = top.clone();
                         let total: u64 = top.entries.iter().map(|inside| inside.size).sum();
-                        frame
-                            .child(title)
-                            .child(fact_list)
-                            .child(
-                                div().flex_1().min_h_0().mx(px(-8.)).child(
-                                    uniform_list(
-                                        "archive-preview",
-                                        top.entries.len(),
-                                        move |range, _, _| {
-                                            range
-                                                .map(|index| {
-                                                    let inside = &top.entries[index];
-                                                    crate::ui::list_item(entry_row(RowData::plain(
-                                                        inside,
-                                                        Some(inside.size),
-                                                        total,
-                                                        RowState::Rest,
-                                                    )))
-                                                })
-                                                .collect::<Vec<_>>()
-                                        },
-                                    )
-                                    .size_full(),
-                                ),
-                            )
-                            .into_any_element()
+                        let archive = entry.path.clone();
+                        around.list(
+                            div().flex_1().min_h_0().mx(px(-8.)).child(
+                                uniform_list(
+                                    "archive-preview",
+                                    top.entries.len(),
+                                    cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                                        range
+                                            .map(|index| {
+                                                let inside = &top.entries[index];
+                                                let (archive, path) =
+                                                    (archive.clone(), inside.path.clone());
+                                                crate::ui::list_item(
+                                                    div()
+                                                        .id(("archive-preview-row", index))
+                                                        .on_click(cx.listener(
+                                                            move |this, _: &ClickEvent, _, cx| {
+                                                                this.navigate(
+                                                                    archive.clone(),
+                                                                    Some(path.clone()),
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(entry_row(RowData::plain(
+                                                            inside,
+                                                            Some(inside.size),
+                                                            total,
+                                                            RowState::Rest,
+                                                        ))),
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                    }),
+                                )
+                                .size_full(),
+                            ),
+                        )
                     }
-                    Some(PackedState::Failed(why)) => {
-                        nothing_to_show(frame, entry, title, why.to_string(), fact_list, actions)
-                    }
-                    _ => frame.child(title).child(fact_list).into_any_element(),
+                    Some(PackedState::Failed(why)) => around.nothing(entry, why.to_string()),
+                    _ => around.list(div()),
                 }
             }
             Preview::Hex => match &self.previews.hex {
                 Some(hex) if hex.path == entry.path => match hex.failed {
-                    Some(reason) => {
-                        nothing_to_show(frame, entry, title, reason.into(), fact_list, actions)
-                    }
-                    None => self.render_hex(frame, title, entry, hex, cx),
+                    Some(reason) => around.nothing(entry, reason.into()),
+                    None => self.render_hex(around, hex, cx),
                 },
-                _ => frame.into_any_element(),
+                _ => around.frame.into_any_element(),
             },
-            Preview::Other => nothing_to_show(
-                frame,
+            Preview::Other => around.nothing(
                 entry,
-                title,
                 match self.place_note() {
                     Some(note) => note,
                     None if entry.cloud => {
@@ -2085,8 +2262,6 @@ impl Estiba {
                     None => t("This file is empty."),
                 }
                 .into(),
-                fact_list,
-                actions,
             ),
         }
     }
@@ -2298,21 +2473,23 @@ fn paint_wave(
 /// The cover, if the file has one, next to what its tags call it.
 fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
     let tags = &media.state.tags;
-    let line = |text: &str, colour: u32| clipped(text.to_string()).text_color(c(colour));
+    let line =
+        |text: &str, colour: u32| clipped(text.to_string()).max_w_full().text_color(c(colour));
     div()
         .flex()
+        .flex_col()
         .flex_none()
         .items_center()
-        .gap(px(14.))
+        .gap(px(12.))
         .child(match &media.picture {
             Some(cover) => img(cover.clone())
-                .size(px(112.))
+                .size(px(144.))
                 .flex_none()
-                .rounded(px(4.))
+                .rounded(px(6.))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
-                .size(px(56.))
+                .size(px(72.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -2320,26 +2497,24 @@ fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(c(LINE_2))
-                .child(icon(entry.category.icon(), 24., entry.category.color()))
+                .child(icon(entry.category.icon(), 28., entry.category.color()))
                 .into_any_element(),
         })
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap(px(2.))
-                .child(
-                    clipped(if tags.title.is_empty() {
-                        entry.name.to_string()
-                    } else {
-                        tags.title.clone()
-                    })
-                    .text_size(scaled(15.))
-                    .line_height(scaled(20.))
-                    .font_weight(FontWeight::SEMIBOLD),
-                )
+                .when(!tags.title.is_empty(), |column| {
+                    column.child(
+                        line(&tags.title, TEXT)
+                            .text_size(scaled(16.))
+                            .line_height(scaled(22.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                })
                 .when(!tags.artist.is_empty(), |column| {
                     column.child(line(&tags.artist, TEXT_2))
                 })
@@ -2349,8 +2524,6 @@ fn audio_heading(entry: &Entry, media: &Media) -> gpui::Div {
         )
 }
 
-/// What the preview shows for a file it cannot draw: its icon, its name, why
-/// there is nothing more, and what is known about it.
 /// A picture shown whole inside the area around it. It lies over the area
 /// and not in its flow, where a tall picture would push the area taller
 /// than the column and lose its lower part.
@@ -2388,41 +2561,6 @@ fn with_codec(codec: &str, rest: String) -> String {
     } else {
         format!("{codec}, {rest}")
     }
-}
-
-pub(crate) fn nothing_to_show(
-    frame: gpui::Div,
-    entry: &Entry,
-    title: impl IntoElement,
-    why: String,
-    fact_list: impl IntoElement,
-    actions: impl IntoElement,
-) -> AnyElement {
-    frame
-        .justify_center()
-        .items_center()
-        .child(
-            div()
-                .size(px(56.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c(LINE_2))
-                .child(icon(entry.category.icon(), 24., entry.category.color())),
-        )
-        .child(title)
-        .child(
-            div()
-                .max_w(scaled(360.))
-                .text_center()
-                .text_color(c(TEXT_2))
-                .child(why),
-        )
-        .child(div().w_full().max_w(scaled(320.)).child(fact_list))
-        .child(actions)
-        .into_any_element()
 }
 
 /// A bar split by category, with a legend for the five largest.

@@ -163,6 +163,7 @@ impl Estiba {
                 };
                 div()
                     .id(("job", index))
+                    .cursor_pointer()
                     .p(px(8.))
                     .flex()
                     .flex_col()

@@ -85,6 +85,11 @@ pub enum Preview {
         spans: Rc<Vec<Vec<syntax::Span>>>,
         language: Option<&'static str>,
         truncated: bool,
+        /// Where the text is, when its lines wrap.
+        scroll: ListState,
+        /// The line with the most letters, which says how far the others
+        /// go when they do not wrap.
+        longest: usize,
     },
     /// A Markdown file as a page, the text of an Office document, or the
     /// specimen of a font. What was read of it is in [`Estiba::previews`].
@@ -1052,6 +1057,14 @@ pub struct Estiba {
     /// A box has just been let go, and the click that comes with letting go
     /// is not one.
     band_ended: bool,
+    /// The preview lists all that is known of a file under what it shows.
+    pub preview_facts: bool,
+    /// A line of text longer than the preview goes on below.
+    pub wrap_text: bool,
+    /// The preview has the whole view, and the lists are away.
+    pub wide: bool,
+    /// A page that is written as text shows as that text.
+    pub as_source: bool,
     pub pdf: Option<Pdf>,
     /// A page is being drawn. One at a time: the cursor can run past many.
     pdf_drawing: bool,
@@ -1122,8 +1135,8 @@ pub struct Estiba {
     pub carry: Carry,
 }
 
-pub const TEXT_PREVIEW_BYTES: usize = 96 * 1024;
-const TEXT_PREVIEW_LINES: usize = 400;
+pub const TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+const TEXT_PREVIEW_LINES: usize = 4000;
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -1168,6 +1181,10 @@ impl Estiba {
             volume_before_mute: 1.,
             band: None,
             band_ended: false,
+            preview_facts: settings.preview_facts,
+            wrap_text: settings.wrap_text,
+            wide: false,
+            as_source: false,
             pdf: None,
             pdf_drawing: false,
             old_pictures: Vec::new(),
@@ -1939,6 +1956,7 @@ impl Estiba {
     pub fn refresh_preview(&mut self) {
         let tab = &mut self.tabs[self.active];
         let show_hidden = self.show_hidden;
+        let as_source = self.as_source;
         tab.preview = match tab.current() {
             None => Preview::Empty,
             Some(entry) if tab.packed => self.special.archives.preview_of(entry),
@@ -1965,6 +1983,9 @@ impl Estiba {
             Some(entry) => match entry.category {
                 Category::Video | Category::Audio => Preview::Media,
                 _ if entry.size == 0 => Preview::Other,
+                _ if as_source && page_and_source(&entry.name) => {
+                    read_text_preview(&entry.path, &entry.name).unwrap_or(Preview::Hex)
+                }
                 _ if DocKind::of(&entry.name).is_some() => Preview::Document,
                 _ if archive::kind_of(&entry.name).is_some() => Preview::Archive,
                 Category::Archives | Category::Apps => Preview::Hex,
@@ -2230,6 +2251,60 @@ impl Estiba {
         }
     }
 
+    /// How wide the preview is.
+    pub fn preview_width(&self) -> f32 {
+        let room = (self.width - rail_width(self.width)).max(0.);
+        if self.wide {
+            return room;
+        }
+        let (parent, left, right) = self.browse_widths();
+        (room - parent - left - right).max(PREVIEW_MIN_W)
+    }
+
+    /// Gives the preview the whole view, or the lists their place back. A
+    /// picture fills the window instead, with its own keys.
+    pub fn fill_window(&mut self) {
+        self.open_viewer();
+        if self.viewer.is_none() && !matches!(self.tab().preview, Preview::Empty) {
+            self.wide = !self.wide;
+        }
+    }
+
+    fn keep_preview(&self, cx: &mut Context<Self>) {
+        let (facts, wrap) = (self.preview_facts, self.wrap_text);
+        cx.background_spawn(async move {
+            let mut settings = Settings::load();
+            settings.preview_facts = facts;
+            settings.wrap_text = wrap;
+            settings.save();
+        })
+        .detach();
+    }
+
+    /// Shows all that is known of the file under what the preview shows of
+    /// it, or leaves the room to that.
+    pub fn toggle_preview_facts(&mut self, cx: &mut Context<Self>) {
+        self.preview_facts = !self.preview_facts;
+        self.keep_preview(cx);
+    }
+
+    pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap_text = !self.wrap_text;
+        self.keep_preview(cx);
+    }
+
+    /// Goes between a page and the text it is written as.
+    pub fn toggle_source(&mut self) {
+        let both = self
+            .tab()
+            .current()
+            .is_some_and(|entry| !entry.is_dir && page_and_source(&entry.name));
+        if both {
+            self.as_source = !self.as_source;
+            self.refresh_preview();
+        }
+    }
+
     /// `keep` writes the level to the settings; a drag only does so when it
     /// ends.
     pub fn set_volume(&mut self, volume: f64, keep: bool, cx: &mut Context<Self>) {
@@ -2318,6 +2393,12 @@ impl Estiba {
             tab.view.clear();
         }
         self.notice = None;
+        // An archive is listed a moment later, and the cursor goes to what
+        // was asked for then.
+        if let Some(path) = &select {
+            let tab = &mut self.tabs[self.active];
+            tab.places.insert(tab.dir.clone(), path.clone());
+        }
         self.reload_tab(select);
     }
 
@@ -5163,7 +5244,10 @@ impl Estiba {
             "apps" | "menu" => self.open_menu_at_cursor(window),
             "f2" => self.run_action(Action::Rename, cx),
             "f3" => self.toggle_second_pane(),
-            "f" => self.open_viewer(),
+            "f" => self.fill_window(),
+            "i" => self.toggle_preview_facts(cx),
+            "w" => self.toggle_wrap(cx),
+            "c" => self.toggle_source(),
             "tab" => self.switch_pane(),
             "p" if self.media.is_some() => self.toggle_playing(),
             // Keys that need no modifier on a Spanish keyboard either.
@@ -5233,7 +5317,9 @@ impl Estiba {
                 // then what a look found, and a running copy only when
                 // there is nothing else to drop.
                 let tab = self.tab();
-                if !tab.selected.is_empty() || !tab.filter.is_empty() {
+                if self.wide {
+                    self.wide = false;
+                } else if !tab.selected.is_empty() || !tab.filter.is_empty() {
                     self.tab_mut().selected.clear();
                     if !self.tab().filter.is_empty() {
                         self.set_filter(String::new());
@@ -5561,6 +5647,11 @@ pub fn is_previewable_image(name: &str) -> bool {
     ) || crate::wic::Kind::of(name).is_some()
 }
 
+/// Whether a file shows as a page and is written as text a person reads.
+pub fn page_and_source(name: &str) -> bool {
+    matches!(DocKind::of(name), Some(DocKind::Markdown))
+}
+
 pub fn has_extension(name: &str, wanted: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
@@ -5593,7 +5684,12 @@ pub fn text_preview(buffer: Vec<u8>, name: &str) -> Option<Preview> {
     lines.truncate(TEXT_PREVIEW_LINES);
     let language = syntax::language(name);
     let spans = language.map_or_else(Vec::new, |language| language.highlight(&lines));
+    let longest = (0..lines.len())
+        .max_by_key(|&index| lines[index].len())
+        .unwrap_or(0);
     Some(Preview::Text {
+        scroll: ListState::new(lines.len(), ListAlignment::Top, px(600.)),
+        longest,
         lines: Rc::new(lines),
         spans: Rc::new(spans),
         language: language.map(|language| language.name),

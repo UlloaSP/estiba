@@ -134,6 +134,7 @@ impl Estiba {
                                 .gap(px(10.))
                                 .rounded(px(3.))
                                 .when(cursor, |row| row.bg(c(TRAIL)))
+                                .cursor_pointer()
                                 .when(!cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.deletion_cursor = index;

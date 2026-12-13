@@ -71,6 +71,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("found", index))
+                                .cursor_pointer()
                                 .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()

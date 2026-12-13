@@ -53,6 +53,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("place", index))
+                                .cursor_pointer()
                                 .group(group.clone())
                                 .h(px(row_h()))
                                 .px(px(8.))
@@ -102,6 +103,7 @@ impl Estiba {
                                             button
                                                 .invisible()
                                                 .group_hover(group, |style| style.visible())
+                                                .cursor_pointer()
                                                 .hover(|style| style.bg(c(RAISED)))
                                         })
                                         .on_click(cx.listener(
