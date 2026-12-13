@@ -1,13 +1,16 @@
-//! An Office document as a page: Word, Excel and PowerPoint files old and
-//! new, their OpenDocument cousins, and RTF. Without GPUI.
+//! An Office document as what the preview shows of it: Word, Excel and
+//! PowerPoint files old and new, their OpenDocument cousins, and RTF.
+//! Without GPUI.
 //!
-//! The zipped kinds of today (docx, xlsx) are read by `ooxml`, and the
-//! OpenDocument texts and spreadsheets by `odf`, with their headings, lists,
-//! tables and pictures, and a presentation (pptx, odp) is read into slides
-//! by `pptx` and `odp`. The rest, and a file those make nothing of, are
-//! read as Windows reads them for its own search: it
-//! ships a filter for each of these kinds, and gives the words and where a
-//! paragraph ends. Nothing of the look of the document comes with them.
+//! A Word document of today and an OpenDocument text are read by `docx` and
+//! `odt` into the paper they print on, and a presentation (pptx, odp) into
+//! slides by `pptx` and `odp`. A spreadsheet (xlsx, ods) is read into a page
+//! by `ooxml` and `odf`, which also read a text document that the first two
+//! make nothing of, with its headings, lists, tables and pictures. The rest,
+//! and a file those make nothing of, are read as Windows reads them for its
+//! own search: it ships a filter for each of these kinds, and gives the
+//! words and where a paragraph ends. Nothing of the look of the document
+//! comes with them.
 
 use std::{
     ffi::c_void,
@@ -33,9 +36,12 @@ use windows::{
 };
 
 use crate::{
+    docx,
     lang::en,
     markdown::{Block, Part, Rich},
-    odf, odp, ooxml, pptx,
+    odf, odp, odt, ooxml,
+    paper::Paper,
+    pptx,
     slides::Deck,
 };
 
@@ -61,6 +67,8 @@ pub fn reads(name: &str) -> bool {
             "doc"
                 | "docx"
                 | "docm"
+                | "dotx"
+                | "dotm"
                 | "rtf"
                 | "odt"
                 | "ott"
@@ -151,6 +159,22 @@ pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
         "odp" | "otp" => odp::read(path, stop),
         _ => None,
     }
+}
+
+/// A text document of a kind that is read with its look, as the paper it
+/// prints on. `None` for any other file, and for one that is not what its
+/// name says or has nothing on it: such a one is read as a page.
+pub fn paper(path: &Path, stop: &AtomicBool) -> Result<Option<Paper>, &'static str> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let paper = match extension.as_deref() {
+        Some("docx" | "docm" | "dotx" | "dotm") => docx::read(path, stop),
+        Some("odt" | "ott" | "fodt") => odt::read(path, stop).map_err(|odf::Locked| LOCKED)?,
+        _ => None,
+    };
+    Ok(paper.filter(|paper| !paper.blocks.is_empty()))
 }
 
 /// The blocks of a document, and whether there was more than is taken.

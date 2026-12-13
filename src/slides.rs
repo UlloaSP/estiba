@@ -643,7 +643,7 @@ pub fn pixels(path: &Path, file: &PictureFile) -> Option<RgbaImage> {
     drawn(&bytes, file)
 }
 
-fn drawn(bytes: &[u8], file: &PictureFile) -> Option<RgbaImage> {
+pub(crate) fn drawn(bytes: &[u8], file: &PictureFile) -> Option<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
