@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// A length as a style writes it, in points: "2.5cm", "0.4in", "18pt".
-fn length(text: &str) -> Option<f32> {
+pub(crate) fn length(text: &str) -> Option<f32> {
     let text = text.trim();
     let split = text.find(|letter: char| letter.is_ascii_alphabetic() || letter == '%')?;
     let value: f32 = text[..split].trim().parse().ok()?;
@@ -49,13 +49,13 @@ fn length(text: &str) -> Option<f32> {
 }
 
 /// "45%" as 0.45.
-fn share(text: &str) -> Option<f32> {
+pub(crate) fn share(text: &str) -> Option<f32> {
     let value: f32 = text.trim().strip_suffix('%')?.trim().parse().ok()?;
     value.is_finite().then_some(value / 100.)
 }
 
 /// "#3465a4" as `0x3465A4FF`.
-fn colour(text: &str) -> Option<u32> {
+pub(crate) fn colour(text: &str) -> Option<u32> {
     let digits = text.trim().strip_prefix('#')?;
     (digits.len() == 6)
         .then(|| u32::from_str_radix(digits, 16).ok())
@@ -906,7 +906,7 @@ impl<'t> Scene<'_, 't> {
 
 /// The path in the zip of a picture a page points at. One that is anywhere
 /// else is never fetched.
-fn part_of(link: &str) -> Option<String> {
+pub(crate) fn part_of(link: &str) -> Option<String> {
     let link = link.trim().trim_start_matches("./");
     (!link.is_empty() && !link.contains(':') && !link.starts_with(['/', '.', '#']))
         .then(|| link.to_string())

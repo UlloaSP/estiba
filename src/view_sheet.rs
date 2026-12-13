@@ -1217,7 +1217,7 @@ impl Estiba {
         let document = self.previews.document.as_mut()?;
         let room = document.room.get();
         match &mut document.state {
-            DocState::Sheets(show) => Some((show, room)),
+            DocState::Book(show) => Some((show, room)),
             _ => None,
         }
     }
@@ -1356,7 +1356,7 @@ impl Estiba {
         let Some(document) = &mut self.previews.document else {
             return;
         };
-        let DocState::Sheets(show) = &mut document.state else {
+        let DocState::Book(show) = &mut document.state else {
             return;
         };
         if show.loading {
@@ -1382,7 +1382,7 @@ impl Estiba {
                 // The cursor may be on another file by now.
                 match &mut this.previews.document {
                     Some(document) if Arc::ptr_eq(&document.stop, &stop) => {
-                        if let DocState::Sheets(show) = &mut document.state {
+                        if let DocState::Book(show) = &mut document.state {
                             show.loading = false;
                             show.take(index, picture);
                         }
@@ -1460,7 +1460,7 @@ impl Estiba {
             .as_ref()
             .filter(|document| document.path == entry.path);
         let Some((document, show)) = document.and_then(|document| match &document.state {
-            DocState::Sheets(show) => Some((document, show)),
+            DocState::Book(show) => Some((document, show)),
             _ => None,
         }) else {
             return around.frame.into_any_element();
