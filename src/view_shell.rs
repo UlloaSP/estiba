@@ -872,6 +872,15 @@ impl Estiba {
             .current()
             .is_some_and(|entry| !entry.is_dir && crate::app::is_previewable_image(&entry.name));
         let on_archive = !tab.packed && tab.current().is_some() && self.can_extract();
+        let on_page = !tab.packed
+            && tab.current().is_some_and(|entry| {
+                !entry.is_dir && !entry.cloud && crate::app::page_and_source(&entry.name)
+            });
+        let source = if self.as_source {
+            en!("Page")
+        } else {
+            en!("Source")
+        };
         let hints: &[(&str, &str)] = match self.mode {
             _ if self.places.list.is_some() => &[
                 ("Enter", en!("Go there")),
@@ -967,6 +976,13 @@ impl Estiba {
                 ("/", en!("Filter")),
                 ("F5", en!("Look again")),
             ],
+            Mode::Browse if self.wide && on_page => &[
+                ("Esc", en!("Back to the lists")),
+                ("C", source),
+                ("↑ ↓", en!("Other files")),
+                ("I", en!("Details")),
+                ("M", en!("Mark for deletion")),
+            ],
             Mode::Browse if self.wide && !on_picture => &[
                 ("Esc", en!("Back to the lists")),
                 ("↑ ↓", en!("Other files")),
@@ -1043,10 +1059,20 @@ impl Estiba {
                 ("F2", en!("Rename")),
                 ("/", en!("Filter")),
             ],
+            Mode::Browse if on_page && self.previews.page_scrolls() => &[
+                ("C", source),
+                (", .", en!("Back, forward in the document")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
+            ],
             Mode::Browse if self.previews.page_scrolls() => &[
                 (", .", en!("Back, forward in the document")),
                 ("F", en!("Fill the window")),
-                ("C", en!("Source")),
                 ("I", en!("Details")),
                 ("#", en!("Checksums")),
                 ("M", en!("Mark for deletion")),
@@ -1098,6 +1124,27 @@ impl Estiba {
                 ("Enter", en!("Open")),
                 ("Backspace", en!("Up a folder")),
                 ("V", en!("Layout")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
+            ],
+            Mode::Browse if on_page && self.as_source => &[
+                ("C", source),
+                ("W", en!("Wrap lines")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
+            ],
+            Mode::Browse if on_page => &[
+                ("C", source),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("#", en!("Checksums")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
                 ("F2", en!("Rename")),
