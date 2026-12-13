@@ -374,7 +374,7 @@ impl Estiba {
             "1" => viewer.zoom_to(1., (0., 0.)),
             "r" => self.turn_viewer(if shift { 3 } else { 1 }),
             "p" => self.toggle_slideshow(cx),
-            "enter" => self.open_current(cx),
+            "o" => self.open_current(cx),
             "m" => self.mark_viewed(cx),
             "delete" => {
                 if let Some(entry) = self.tab().current().cloned() {

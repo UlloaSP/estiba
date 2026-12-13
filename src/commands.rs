@@ -460,6 +460,12 @@ pub const COMMANDS: &[Command] = &[
         Scope::Browse,
     ),
     command(
+        "browse.open-outside",
+        "Open the file in its program",
+        &["o"],
+        Scope::Browse,
+    ),
+    command(
         "browse.open-with",
         "Open with a program you choose",
         &["shift+enter"],
@@ -601,7 +607,12 @@ pub const COMMANDS: &[Command] = &[
         &["p"],
         Scope::Viewer,
     ),
-    command("viewer.open", "Open the picture", &["enter"], Scope::Viewer),
+    command(
+        "viewer.open",
+        "Open the picture in its program",
+        &["o"],
+        Scope::Viewer,
+    ),
     command(
         "viewer.mark",
         "Mark or unmark for deletion",

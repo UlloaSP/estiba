@@ -73,15 +73,17 @@ pub enum Start {
     Folder,
 }
 
-/// What Enter does on a picture.
+/// What Enter does on a file Estiba can show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnEnter {
-    /// Hands it to the program Windows opens it with.
+    /// Shows it in Estiba, with the whole window. The two names this choice
+    /// had when it was about pictures alone both come here.
     #[default]
-    Open,
-    /// Gives it the whole window.
-    Fill,
+    #[serde(alias = "fill", alias = "open")]
+    Here,
+    /// Hands it to the program Windows opens it with.
+    Program,
 }
 
 /// The theme the window wears.
@@ -291,7 +293,7 @@ mod tests {
             choices: Choices {
                 start: Start::Folder,
                 start_folder: Some(PathBuf::from(r"C:\one")),
-                enter: OnEnter::Fill,
+                enter: OnEnter::Program,
                 space: OnSpace::Look,
                 theme: Look::Windows,
                 text_size: TextSize::Larger,
@@ -323,7 +325,14 @@ mod tests {
         let loaded: Settings = read(&path);
         assert_eq!(loaded.volume, 0.5);
         assert_eq!(loaded.choices.space, OnSpace::Look);
-        assert_eq!(loaded.choices.enter, OnEnter::Open);
+        assert_eq!(loaded.choices.enter, OnEnter::Here);
+
+        // What Enter did on a picture, under either of its old names.
+        for old in ["open", "fill"] {
+            fs::write(&path, format!("{{\"enter\": \"{old}\"}}")).unwrap();
+            let loaded: Settings = read(&path);
+            assert_eq!(loaded.choices.enter, OnEnter::Here);
+        }
         fs::remove_file(&path).unwrap();
     }
 

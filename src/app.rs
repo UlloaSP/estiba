@@ -242,6 +242,8 @@ pub struct Media {
     pub picture: Option<Arc<RenderImage>>,
     /// The track the pointer is dragging along, if any.
     pub sliding: Option<Slider>,
+    /// Play as soon as it has loaded: it was opened before it had.
+    play_soon: bool,
     /// Keep drawing until then: an answer to a command is on its way.
     awake_until: Instant,
 }
@@ -754,7 +756,10 @@ struct Change {
 /// What can be done to the files in browse, from a key or from the menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// In Estiba when it can show the file, and as Windows opens it when not.
     Open,
+    /// In the program Windows opens the file with.
+    OpenOutside,
     /// With a program the user picks from the ones Windows knows.
     OpenWith,
     Copy,
@@ -797,6 +802,7 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::Open => t("Open"),
+            Action::OpenOutside => t("Open in its program"),
             Action::OpenWith => t("Open with\u{2026}"),
             Action::Copy => t("Copy"),
             Action::Cut => t("Cut"),
@@ -828,6 +834,7 @@ impl Action {
     pub fn key(self) -> &'static str {
         match self {
             Action::Open => "Enter",
+            Action::OpenOutside => "O",
             Action::OpenWith => "Shift+Enter",
             Action::Copy => "Ctrl+C",
             Action::Cut => "Ctrl+X",
@@ -867,8 +874,9 @@ pub struct Menu {
     pub scroll: ScrollHandle,
 }
 
-const MENU: [Option<Action>; 32] = [
+const MENU: [Option<Action>; 33] = [
     Some(Action::Open),
+    Some(Action::OpenOutside),
     Some(Action::OpenWith),
     Some(Action::Reveal),
     Some(Action::ShellMenu),
@@ -2026,6 +2034,7 @@ impl Estiba {
                 },
                 picture: None,
                 sliding: None,
+                play_soon: false,
                 awake_until: Instant::now(),
             });
         }
@@ -2217,7 +2226,16 @@ impl Estiba {
             }
         }
         media.state = media.player.state();
-        if media.state.busy() || media.sliding.is_some() || Instant::now() < media.awake_until {
+        if media.play_soon && media.state.loaded {
+            media.play_soon = false;
+            media.player.play();
+            media.awake_until = Instant::now() + Duration::from_millis(600);
+        }
+        if media.play_soon
+            || media.state.busy()
+            || media.sliding.is_some()
+            || Instant::now() < media.awake_until
+        {
             window.request_animation_frame();
         }
     }
@@ -2459,14 +2477,50 @@ impl Estiba {
         }
     }
 
-    /// What Enter and a second press in a row do: a picture fills the window
-    /// when the settings say so, and anything else opens.
+    /// Whether Estiba has a view of its own for the file under the cursor: a
+    /// picture, music, a video, a PDF, a document or text.
+    fn shows_here(&self) -> bool {
+        let tab = self.tab();
+        tab.current()
+            .is_some_and(|entry| !entry.is_dir && !self.opens_as_folder(entry))
+            && matches!(
+                tab.preview,
+                Preview::Image
+                    | Preview::Media
+                    | Preview::Pdf
+                    | Preview::Text { .. }
+                    | Preview::Document
+            )
+    }
+
+    /// What Enter and a second press in a row do. A file Estiba can show
+    /// gets the whole window, unless the settings hand it to its program,
+    /// and music or a video starts to play. Anything else opens as it
+    /// always did: a folder in the list, a program by running.
     pub fn enter_current(&mut self, cx: &mut Context<Self>) {
-        if self.choices.enter == OnEnter::Fill {
-            self.open_viewer();
-        }
-        if self.viewer.is_none() {
+        if self.choices.enter == OnEnter::Program || !self.shows_here() {
             self.open_current(cx);
+        } else if self.wide {
+            // It has the window already, so Enter is for what it does there.
+            self.toggle_playing();
+        } else {
+            self.open_viewer();
+            if self.viewer.is_none() {
+                self.wide = true;
+                self.play_soon();
+            }
+        }
+    }
+
+    /// Starts the music or the video under the cursor, now or when it has
+    /// loaded.
+    fn play_soon(&mut self) {
+        if let Some(media) = &mut self.media {
+            if !media.state.loaded {
+                media.play_soon = true;
+            } else if !media.state.playing {
+                self.toggle_playing();
+            }
         }
     }
 
@@ -3982,7 +4036,9 @@ impl Estiba {
             Action::Paste => self.clipboard.is_some(),
             Action::CopyAcross | Action::MoveAcross => on_entry && self.other_dir().is_some(),
             Action::NewFolder | Action::Terminal => self.tab().error.is_none(),
-            Action::OpenWith => self.tab().current().is_some_and(|entry| !entry.is_dir),
+            Action::OpenWith | Action::OpenOutside => {
+                self.tab().current().is_some_and(|entry| !entry.is_dir)
+            }
             Action::Undo => !self.undo.is_empty(),
             Action::Recycle | Action::DeleteForever => on_entry && !self.deleting,
             Action::Checksums => self.can_checksum(),
@@ -3998,7 +4054,8 @@ impl Estiba {
             return;
         }
         match action {
-            Action::Open => self.open_current(cx),
+            Action::Open => self.enter_current(cx),
+            Action::OpenOutside => self.open_current(cx),
             Action::Reveal => {
                 if let Some(entry) = self.tab().current() {
                     cx.reveal_path(&entry.path);
@@ -5293,8 +5350,8 @@ impl Estiba {
             "end" => self.set_cursor(usize::MAX),
             "home" | "g" => self.set_cursor(0),
             "enter" if shift => self.run_action(Action::OpenWith, cx),
-            "enter" => self.enter_current(cx),
-            "right" | "l" => self.open_current(cx),
+            "enter" | "right" | "l" => self.enter_current(cx),
+            "o" => self.run_action(Action::OpenOutside, cx),
             "left" | "h" | "backspace" => self.go_parent(),
             "space" if self.choices.space == OnSpace::Look => self.look_at_current(),
             "space" | "insert" => {

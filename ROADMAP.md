@@ -55,6 +55,7 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] PDF
 - [x] Hex view for anything else
 - [x] Full-window viewer: zoom, rotate, next and previous, slideshow
+- [x] Opening a file shows it in Estiba, with the whole window, and not in another program
 - [x] Photo details (camera, date, place) and media details (codec, bitrate, length)
 - [x] Fonts, Markdown and HTML as pages, Office and OpenDocument files (docx, xlsx, odt and ods as pages, pptx and odp as slides, the older formats as their text)
 - [x] Archive contents

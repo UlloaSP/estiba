@@ -967,6 +967,7 @@ impl Estiba {
                 ("0", en!("Fit")),
                 ("1", en!("Real size")),
                 ("R", en!("Turn")),
+                ("O", en!("Open in its program")),
                 (
                     "P",
                     if self.viewer.as_ref().is_some_and(|viewer| viewer.playing) {
@@ -1202,6 +1203,8 @@ impl Estiba {
                 ("/", en!("Filter")),
             ],
             Mode::Browse => &[
+                ("Enter", en!("Open")),
+                ("O", en!("Open in its program")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
                 ("F", en!("Fill the window")),
