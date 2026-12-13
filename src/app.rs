@@ -2,7 +2,7 @@
 //! `view_*` modules.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -12,8 +12,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, ClipboardItem, Context, FocusHandle, KeyDownEvent, Modifiers, RenderImage,
-    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, point, px,
+    AppContext as _, ClipboardItem, Context, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, Modifiers, RenderImage, ScrollHandle, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window, point, px,
 };
 
 use crate::preview::{DocKind, Previews};
@@ -75,7 +76,8 @@ pub enum Preview {
     Image,
     /// Audio or video. What plays it is in [`Estiba::media`].
     Media,
-    /// A page of a PDF. Which one, and its picture, are in [`Estiba::pdf`].
+    /// The pages of a PDF. Which is at the top, and their pictures, are in
+    /// [`Estiba::pdf`].
     Pdf,
     Text {
         lines: Rc<Vec<SharedString>>,
@@ -97,18 +99,131 @@ pub enum Preview {
     Other,
 }
 
-/// The PDF under the cursor, and the page of it that is on show.
+/// The PDF under the cursor: its pages one under the other, and the pictures
+/// of the ones in view.
 pub struct Pdf {
     pub path: PathBuf,
-    /// The page asked for, from zero.
+    /// The page at the top of the view, from zero.
     pub page: u32,
-    /// The page the picture shows. A new one takes a moment to draw.
-    pub shown: Option<u32>,
+    /// Nought until the document has been opened.
     pub pages: u32,
-    /// Width and height of the paper, in millimetres.
+    /// Width and height of the paper of that page, in millimetres.
     pub paper: (f32, f32),
-    pub picture: Option<Arc<RenderImage>>,
     pub failed: Option<&'static str>,
+    /// Width and height of every page, in 96ths of an inch. A long document
+    /// is measured only so far: the rest count as the first page until they
+    /// are drawn.
+    sizes: Vec<(f32, f32)>,
+    pub scroll: ListState,
+    /// The width the list has, and how many pixels one of its units takes,
+    /// as of the last draw.
+    pub room: Rc<Cell<(f32, f32)>>,
+    /// The width the heights of the list were worked out for.
+    laid_for: f32,
+    /// Whether the document has been asked how long it is.
+    asked: bool,
+    pictures: HashMap<u32, PagePicture>,
+    /// The pages the list drew last: the ones in view and their neighbours.
+    wanted: Vec<u32>,
+    /// The pages Windows could not draw, which are not tried again.
+    blank: HashSet<u32>,
+}
+
+struct PagePicture {
+    picture: Arc<RenderImage>,
+    /// The width in pixels it was asked for, which a large page falls short
+    /// of.
+    asked: u32,
+    bytes: usize,
+}
+
+impl Pdf {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            page: 0,
+            pages: 0,
+            paper: (0., 0.),
+            failed: None,
+            sizes: Vec::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(PDF_OVERDRAW)),
+            room: Rc::new(Cell::new((0., 0.))),
+            laid_for: 0.,
+            asked: false,
+            pictures: HashMap::new(),
+            wanted: Vec::new(),
+            blank: HashSet::new(),
+        }
+    }
+
+    /// How tall a page is in a list as wide as `width`.
+    pub fn height_of(&self, index: u32, width: f32) -> f32 {
+        let (across, down) = self.sizes.get(index as usize).copied().unwrap_or((1., 1.));
+        (width * down.max(1.) / across.max(1.)).round().max(1.)
+    }
+
+    pub fn picture_of(&self, index: u32) -> Option<Arc<RenderImage>> {
+        self.pictures.get(&index).map(|page| page.picture.clone())
+    }
+
+    /// The list is about to show this page, or keeps it ready next to the
+    /// ones it shows.
+    pub fn want(&mut self, index: u32) {
+        if !self.wanted.contains(&index) {
+            self.wanted.push(index);
+        }
+    }
+
+    /// The width in pixels a page is drawn at for the room there is.
+    fn pixels_across(&self) -> u32 {
+        let (width, scale) = self.room.get();
+        (width * scale).round().max(0.) as u32
+    }
+
+    /// The page to draw next: the wanted one nearest the top of the view
+    /// that has no picture of the right width, those below first.
+    fn next_to_draw(&self) -> Option<u32> {
+        let across = self.pixels_across();
+        let top = self.page;
+        self.wanted
+            .iter()
+            .copied()
+            .filter(|index| !self.blank.contains(index))
+            .filter(|index| {
+                self.pictures
+                    .get(index)
+                    .is_none_or(|page| page.asked != across)
+            })
+            .min_by_key(|&index| {
+                if index >= top {
+                    (index - top) * 2
+                } else {
+                    (top - index) * 2 + 1
+                }
+            })
+    }
+
+    /// Lets go of the pictures furthest from the view while they take more
+    /// memory than allowed. The ones the list wants stay.
+    fn forget_far_pictures(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut dropped = Vec::new();
+        let mut held: usize = self.pictures.values().map(|page| page.bytes).sum();
+        while held > PDF_PICTURES_BYTES {
+            let top = self.page;
+            let furthest = self
+                .pictures
+                .keys()
+                .copied()
+                .filter(|index| !self.wanted.contains(index))
+                .max_by_key(|index| index.abs_diff(top));
+            let Some(page) = furthest.and_then(|index| self.pictures.remove(&index)) else {
+                break;
+            };
+            held -= page.bytes;
+            dropped.push(page.picture);
+        }
+        dropped
+    }
 }
 
 /// The audio or video file under the cursor, and what is known about it.
@@ -132,9 +247,18 @@ pub enum Slider {
 }
 
 const SEEK_STEP: f64 = 10.;
-/// The longer side of a page of a PDF, in pixels: enough to read it in a
-/// large window.
-const PDF_LONG_SIDE: u32 = 1600;
+/// The most pixels one page of a PDF is drawn with. A page wider than that
+/// allows is drawn smaller and stretched.
+const PDF_PAGE_PIXELS: u32 = 6_000_000;
+/// The memory the pictures of one PDF may take before the ones far from the
+/// view are let go.
+const PDF_PICTURES_BYTES: usize = 128 << 20;
+/// How far above and below the view pages are kept drawn, which is a page or
+/// two in a pane beside the list.
+const PDF_OVERDRAW: f32 = 600.;
+/// How many pages of a PDF are measured when it opens. Asking a page its size
+/// takes Windows a moment, and a document seldom changes paper that far in.
+const PDF_PAGES_MEASURED: u32 = 2000;
 const VOLUME_STEP: f64 = 0.1;
 /// The longer side of a thumbnail, in pixels: sharp on a screen at twice the
 /// scale.
@@ -1852,17 +1976,11 @@ impl Estiba {
             _ => None,
         };
         if document.as_ref() != self.pdf.as_ref().map(|pdf| &pdf.path) {
-            let old = self.pdf.take().and_then(|pdf| pdf.picture);
-            self.old_pictures.extend(old);
-            self.pdf = document.map(|path| Pdf {
-                path,
-                page: 0,
-                shown: None,
-                pages: 0,
-                paper: (0., 0.),
-                picture: None,
-                failed: None,
-            });
+            if let Some(old) = self.pdf.take() {
+                self.old_pictures
+                    .extend(old.pictures.into_values().map(|page| page.picture));
+            }
+            self.pdf = document.map(Pdf::new);
         }
         let tab = &self.tabs[self.active];
         let playable = match (&tab.preview, tab.current()) {
@@ -1902,22 +2020,80 @@ impl Estiba {
         }
     }
 
-    /// Run before every frame. Draws the page that was asked for, in the
-    /// background, unless it is the one on show.
+    /// Run before every frame. Opens the document the first time, and after
+    /// that keeps the page at the top of the view and the heights of the
+    /// list in step with what the user did.
     pub fn sync_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(pdf) = &mut self.pdf else {
+            return;
+        };
+        if pdf.failed.is_some() {
+            return;
+        }
+        if !pdf.asked {
+            pdf.asked = true;
+            let path = pdf.path.clone();
+            cx.spawn(async move |this, cx| {
+                let target = path.clone();
+                let outline = cx
+                    .background_spawn(async move { pdf::outline(&target, PDF_PAGES_MEASURED) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(pdf) = &mut this.pdf
+                        && pdf.path == path
+                    {
+                        match outline {
+                            Ok(outline) if outline.pages > 0 && !outline.sizes.is_empty() => {
+                                pdf.pages = outline.pages;
+                                pdf.sizes = outline.sizes;
+                                let first = pdf.sizes[0];
+                                pdf.sizes.resize(outline.pages as usize, first);
+                                pdf.scroll.reset(outline.pages as usize);
+                            }
+                            Ok(_) => pdf.failed = Some(t(pdf::UNREADABLE)),
+                            Err(why) => pdf.failed = Some(t(why)),
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if pdf.pages == 0 {
+            return;
+        }
+        let (width, _) = pdf.room.get();
+        if width != pdf.laid_for {
+            pdf.laid_for = width;
+            pdf.scroll.remeasure();
+        }
+        pdf.page = (pdf.scroll.logical_scroll_top().item_ix as u32).min(pdf.pages - 1);
+        pdf.paper = pdf::millimetres(pdf.sizes[pdf.page as usize]);
+        pdf.wanted.clear();
+    }
+
+    /// Draws the next page the list is waiting for, in the background, one
+    /// at a time. Called when the list has said which pages it shows, and
+    /// again when a page is done.
+    pub fn draw_pdf_pages(&mut self, cx: &mut Context<Self>) {
         let Some(pdf) = &self.pdf else {
             return;
         };
-        if self.pdf_drawing || pdf.failed.is_some() || pdf.shown == Some(pdf.page) {
+        if self.pdf_drawing || pdf.failed.is_some() {
             return;
         }
+        let across = pdf.pixels_across();
+        let Some(index) = pdf.next_to_draw().filter(|_| across > 0) else {
+            return;
+        };
         self.pdf_drawing = true;
-        let (path, page) = (pdf.path.clone(), pdf.page);
+        let path = pdf.path.clone();
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let drawn = cx
                 .background_spawn(async move {
-                    pdf::render(&target, page, PDF_LONG_SIDE).map(|page| {
+                    pdf::render(&target, index, across, PDF_PAGE_PIXELS).map(|page| {
+                        let bytes = page.bgra.len();
                         let picture =
                             image::RgbaImage::from_raw(page.width, page.height, page.bgra).map(
                                 |pixels| {
@@ -1926,7 +2102,7 @@ impl Estiba {
                                     ]))
                                 },
                             );
-                        (page.pages, page.index, page.paper, picture)
+                        (page.size, picture, bytes)
                     })
                 })
                 .await;
@@ -1936,32 +2112,59 @@ impl Estiba {
                     && pdf.path == path
                 {
                     match drawn {
-                        Ok((pages, index, paper, Some(picture))) => {
-                            // Asked for a page past the end, it draws the last.
-                            if pdf.page == page {
-                                pdf.page = index;
+                        Ok((size, Some(picture), bytes)) => {
+                            let page = PagePicture {
+                                picture,
+                                asked: across,
+                                bytes,
+                            };
+                            let old = pdf.pictures.insert(index, page);
+                            this.old_pictures.extend(old.map(|page| page.picture));
+                            // A page past the ones that were measured.
+                            if let Some(known) = pdf.sizes.get_mut(index as usize)
+                                && *known != size
+                            {
+                                *known = size;
+                                let place = index as usize;
+                                pdf.scroll.remeasure_items(place..place + 1);
                             }
-                            pdf.pages = pages;
-                            pdf.paper = paper;
-                            pdf.shown = Some(index);
-                            this.old_pictures.extend(pdf.picture.replace(picture));
+                            this.old_pictures.extend(pdf.forget_far_pictures());
                         }
-                        Ok(_) => pdf.failed = Some(t(pdf::UNREADABLE)),
-                        Err(why) => pdf.failed = Some(t(why)),
+                        // One page that cannot be drawn leaves the others
+                        // on show. The first one says the document cannot.
+                        Err(why) if pdf.pictures.is_empty() && pdf.blank.is_empty() => {
+                            pdf.failed = Some(t(why));
+                        }
+                        _ => {
+                            pdf.blank.insert(index);
+                        }
                     }
                 }
+                this.draw_pdf_pages(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Goes `by` pages forward in the PDF on show, or back. Before the first
-    /// page is drawn the length is not known, and drawing settles it.
+    /// Goes `by` pages forward in the PDF on show, or back. Going back from
+    /// the middle of a page goes to its top first.
     pub fn turn_page(&mut self, by: i32) {
-        if let Some(pdf) = &mut self.pdf {
-            let last = pdf.pages.checked_sub(1).unwrap_or(u32::MAX);
-            pdf.page = pdf.page.saturating_add_signed(by).min(last);
+        if let Some(pdf) = &mut self.pdf
+            && pdf.pages > 0
+        {
+            let top = pdf.scroll.logical_scroll_top();
+            let to = if by < 0 && top.offset_in_item > px(1.) {
+                pdf.page.saturating_add_signed(by + 1)
+            } else {
+                pdf.page.saturating_add_signed(by)
+            }
+            .min(pdf.pages - 1);
+            pdf.scroll.scroll_to(ListOffset {
+                item_ix: to as usize,
+                offset_in_item: px(0.),
+            });
+            pdf.page = to;
         }
     }
 

@@ -27,7 +27,7 @@ use crate::{
     search::What,
     special, sweep, syntax,
     theme::*,
-    ui::{ButtonKind, button, clipped, editing, icon, icon_button},
+    ui::{ButtonKind, button, clipped, editing, icon},
     view_shell::share_meter,
     view_special::tail,
 };
@@ -1713,8 +1713,23 @@ impl Estiba {
                                 }))
                                 .when_some(media.picture.clone(), |area, picture| {
                                     area.child(whole(img(picture)))
+                                })
+                                .when(media.picture.is_none(), |area| {
+                                    area.flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(c(TEXT_3))
+                                        .child(t("Loading…"))
                                 }),
                         )
+                        .children(state.silent.map(|why| {
+                            div()
+                                .flex_none()
+                                .text_size(scaled(12.))
+                                .line_height(scaled(16.))
+                                .text_color(c(TEXT_3))
+                                .child(why)
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -1797,47 +1812,14 @@ impl Estiba {
                 if let Some(reason) = pdf.failed {
                     return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
                 }
-                let turn = |id: &'static str, glyph: &'static str, by: i32, enabled: bool| {
-                    icon_button(id, glyph, enabled).when(enabled, |button| {
-                        button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.turn_page(by);
-                            cx.notify();
-                        }))
-                    })
-                };
                 frame
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(120.))
-                            .rounded(px(4.))
-                            .bg(c(CHROME))
-                            .relative()
-                            .overflow_hidden()
-                            .when_some(pdf.picture.clone(), |area, picture| {
-                                area.child(whole(img(picture)))
-                            }),
-                    )
+                    .child(self.render_pdf_pages(pdf, cx))
                     .when(pdf.pages > 1, |frame| {
-                        frame.child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(turn("pdf-back", "icons/arrow-left.svg", -1, pdf.page > 0))
-                                .child(turn(
-                                    "pdf-forward",
-                                    "icons/arrow-right.svg",
-                                    1,
-                                    pdf.page + 1 < pdf.pages,
-                                ))
-                                .child(div().pl(px(4.)).text_color(c(TEXT_2)).child(tf!(
-                                    "Page {} of {}",
-                                    pdf.page + 1,
-                                    pdf.pages
-                                ))),
-                        )
+                        frame.child(div().flex_none().text_color(c(TEXT_2)).child(tf!(
+                            "Page {} of {}",
+                            pdf.page + 1,
+                            pdf.pages
+                        )))
                     })
                     .child(title)
                     .child(fact_list)
