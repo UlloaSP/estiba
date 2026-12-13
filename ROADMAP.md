@@ -33,6 +33,8 @@ The target is to replace both Windows Explorer and WizTree for daily use.
 - [x] Recycle Bin as a folder, with restore
 - [x] Network shares, WSL and long paths
 - [x] Cloud placeholders (OneDrive) shown as such and never downloaded by a preview or a scan
+- [x] The folders of OneDrive, Dropbox, iCloud Drive and the like in the rail
+- [ ] Google Drive and OneDrive opened straight from their accounts, with no program of theirs installed: sign in from Estiba, then browse, preview, copy and delete there. It needs an app registered with Google and with Microsoft, and Google asks for a verification before more than a hundred people can use one that reads a whole Drive
 - [x] Properties, open with, copy path, open a terminal here
 - [x] Folder sizes measured in the background, without a scan
 - [x] Compare two folders and sync one to the other
