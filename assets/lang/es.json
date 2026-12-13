@@ -768,6 +768,7 @@
   "modified {}": "modificado {}",
   "git: {}": "git: {}",
   "tags: {}": "etiquetas: {}",
+  "First {} line": "Primera {} línea",
   "First {} lines": "Primeras {} líneas",
   "{} of {} names change.": "Cambian {} de {} nombres.",
   "Rename {} items": "Cambiar nombre a {} elementos",
