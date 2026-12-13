@@ -1,9 +1,13 @@
-//! A Markdown file as the blocks of a page: headings, paragraphs, the items
-//! of lists, code, tables and rules, each with the text and what is bold,
-//! slanted, code or a link in it. Without GPUI.
+//! The blocks a page is made of: headings, paragraphs, the items of lists,
+//! code, tables, pictures and rules, each with the text and what is bold,
+//! slanted, code or a link in it. And a Markdown file as such a page. The
+//! other documents that show as a page (`ooxml`, `html`) are read into the
+//! same blocks. Without GPUI but for the picture of a page, which is kept
+//! here as the window draws it once it is decoded.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
+use gpui::RenderImage;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 pub const STRONG: u8 = 1;
@@ -11,10 +15,13 @@ pub const EMPHASIS: u8 = 1 << 1;
 pub const CODE: u8 = 1 << 2;
 pub const LINK: u8 = 1 << 3;
 pub const STRUCK: u8 = 1 << 4;
-const KINDS: usize = 5;
+pub const UNDERLINED: u8 = 1 << 5;
+const KINDS: usize = 6;
 
 /// The most blocks a page is made of. A longer file shows its start.
 pub const MOST_BLOCKS: usize = 1500;
+/// The most pictures a page shows. The rest are left out.
+pub const MOST_PICTURES: usize = 40;
 
 /// A stretch of text, and the parts of it that are marked. The parts are in
 /// order and do not overlap: where two marks meet, one part carries both.
@@ -31,13 +38,165 @@ impl Rich {
             marks: Vec::new(),
         }
     }
+
+    /// The same with words before it.
+    pub fn after(mut self, before: &str) -> Self {
+        self.text.insert_str(0, before);
+        for (range, _) in &mut self.marks {
+            *range = range.start + before.len()..range.end + before.len();
+        }
+        self
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Writes a stretch of text a piece at a time, each piece with its marks.
+#[derive(Default)]
+pub struct Pen {
+    rich: Rich,
+    marks: u8,
+    /// Where the part that carries the marks in force began.
+    since: usize,
+}
+
+impl Pen {
+    /// What is written from now on carries these marks.
+    pub fn set(&mut self, marks: u8) {
+        if marks != self.marks {
+            self.turn();
+            self.marks = marks;
+        }
+    }
+
+    fn turn(&mut self) {
+        let end = self.rich.text.len();
+        if self.marks != 0 && end > self.since {
+            self.rich.marks.push((self.since..end, self.marks));
+        }
+        self.since = end;
+    }
+
+    pub fn push(&mut self, text: &str) {
+        self.rich.text.push_str(text);
+    }
+
+    pub fn text(&self) -> &str {
+        &self.rich.text
+    }
+
+    /// Another stretch after what is written, with the marks it has.
+    pub fn append(&mut self, rich: &Rich) {
+        self.turn();
+        let start = self.rich.text.len();
+        self.rich.text.push_str(&rich.text);
+        self.rich.marks.extend(
+            rich.marks
+                .iter()
+                .map(|(range, marks)| (range.start + start..range.end + start, *marks)),
+        );
+        self.since = self.rich.text.len();
+    }
+
+    /// What was written, without the space at its end.
+    pub fn take(&mut self) -> Rich {
+        self.turn();
+        self.since = 0;
+        let mut rich = std::mem::take(&mut self.rich);
+        let trimmed = rich.text.trim_end().len();
+        rich.text.truncate(trimmed);
+        rich.marks.retain_mut(|(range, _)| {
+            range.end = range.end.min(trimmed);
+            range.start < range.end
+        });
+        rich
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Marker {
     Bullet,
     Number(u64),
+    /// A number written another way: "b.", "iv)", "2.1".
+    Label(String),
     Task(bool),
+}
+
+/// A number as letters, the way a list counts with them: a, b, … z, aa, ab.
+pub fn in_letters(mut number: u64) -> String {
+    let mut letters = Vec::new();
+    while number > 0 {
+        number -= 1;
+        letters.push(b'a' + (number % 26) as u8);
+        number /= 26;
+    }
+    letters.reverse();
+    String::from_utf8(letters).unwrap_or_default()
+}
+
+/// A number in Roman numerals, small. Past what they reach, in digits.
+pub fn in_roman(mut number: u64) -> String {
+    if number == 0 || number >= 4000 {
+        return number.to_string();
+    }
+    const STEPS: [(u64, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut text = String::new();
+    for (value, letters) in STEPS {
+        while number >= value {
+            text.push_str(letters);
+            number -= value;
+        }
+    }
+    text
+}
+
+/// Where the pixels of a picture are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// A picture file as the document carries it.
+    Bytes(Arc<[u8]>),
+    /// A picture file beside the document.
+    File(PathBuf),
+    /// Decoded, as the window draws it.
+    Drawn(Arc<RenderImage>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub source: Source,
+    /// The width and height the document gives it, zero where it gives
+    /// none. Once decoded, the ones it is drawn at where there is room.
+    pub width: f32,
+    pub height: f32,
+    /// What the document says the picture shows.
+    pub says: String,
+}
+
+/// The cells of a spreadsheet as a grid, under the name of the sheet. They
+/// are one part, so that the name stands over the grid wherever the page
+/// puts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    pub name: String,
+    /// What is said under the name: which sheet of how many. Empty when
+    /// the workbook has one.
+    pub note: String,
+    /// The letters of the columns on show.
+    pub columns: Vec<String>,
+    /// The number of each row, and what its cells say.
+    pub rows: Vec<(u32, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +208,8 @@ pub enum Part {
     Rule,
     /// Rows of cells. The first row is the head.
     Table(Vec<Vec<Rich>>),
+    Picture(Picture),
+    Sheet(Sheet),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,11 +229,9 @@ struct Reader {
     lists: Vec<Option<u64>>,
     marker: Option<Marker>,
     quotes: u32,
-    rich: Rich,
-    /// How many marks of each kind are open, and where the part that carries
-    /// the ones open now began.
+    pen: Pen,
+    /// How many marks of each kind are open.
     open: [u8; KINDS],
-    since: usize,
     heading: Option<u8>,
     code: Option<String>,
     table: Option<Vec<Vec<Rich>>>,
@@ -87,39 +246,18 @@ impl Reader {
         })
     }
 
-    /// Ends the part that carries the marks open until now.
-    fn turn(&mut self, change: impl FnOnce(&mut [u8; KINDS])) {
-        let marks = self.marks();
-        let end = self.rich.text.len();
-        if marks != 0 && end > self.since {
-            self.rich.marks.push((self.since..end, marks));
-        }
-        change(&mut self.open);
-        self.since = end;
-    }
-
     fn mark(&mut self, kind: u8, opens: bool) {
         let slot = kind.trailing_zeros() as usize;
-        self.turn(|open| {
-            open[slot] = if opens {
-                open[slot] + 1
-            } else {
-                open[slot].saturating_sub(1)
-            }
-        });
+        self.open[slot] = if opens {
+            self.open[slot] + 1
+        } else {
+            self.open[slot].saturating_sub(1)
+        };
+        self.pen.set(self.marks());
     }
 
     fn take(&mut self) -> Rich {
-        self.turn(|_| {});
-        self.since = 0;
-        let mut rich = std::mem::take(&mut self.rich);
-        let trimmed = rich.text.trim_end().len();
-        rich.text.truncate(trimmed);
-        rich.marks.retain_mut(|(range, _)| {
-            range.end = range.end.min(trimmed);
-            range.start < range.end
-        });
-        rich
+        self.pen.take()
     }
 
     fn block(&mut self, part: Part) {
@@ -143,7 +281,7 @@ impl Reader {
     fn text(&mut self, text: &str) {
         match &mut self.code {
             Some(code) => code.push_str(text),
-            None => self.rich.text.push_str(text),
+            None => self.pen.push(text),
         }
     }
 
@@ -333,7 +471,7 @@ mod tests {
                 let Part::Paragraph(rich) = &block.part else {
                     panic!("{block:?}");
                 };
-                (block.depth, block.marker, rich.text.as_str())
+                (block.depth, block.marker.clone(), rich.text.as_str())
             })
             .collect();
         assert_eq!(
@@ -369,6 +507,34 @@ mod tests {
         assert_eq!(rows[0][1].text, "b");
         assert_eq!(rows[1][1].marks, vec![(0..1, STRONG)]);
         assert_eq!(read.len(), 4);
+    }
+
+    #[test]
+    fn numbers_are_written_as_letters_and_as_roman_numerals() {
+        let letters: Vec<_> = [1, 2, 26, 27, 28, 703].map(in_letters).into();
+        assert_eq!(letters, ["a", "b", "z", "aa", "ab", "aaa"]);
+        let roman: Vec<_> = [1, 4, 9, 14, 40, 1994, 4000].map(in_roman).into();
+        assert_eq!(roman, ["i", "iv", "ix", "xiv", "xl", "mcmxciv", "4000"]);
+    }
+
+    #[test]
+    fn a_pen_keeps_the_marks_of_each_piece() {
+        let mut pen = Pen::default();
+        pen.push("plain ");
+        pen.set(STRONG);
+        pen.push("bold");
+        pen.set(STRONG | UNDERLINED);
+        pen.push(" both ");
+        let mut whole = Pen::default();
+        whole.push("x");
+        whole.append(&pen.take());
+        whole.push("\n");
+        let rich = whole.take().after("1. ");
+        assert_eq!(rich.text, "1. xplain bold both");
+        assert_eq!(
+            rich.marks,
+            vec![(10..14, STRONG), (14..19, STRONG | UNDERLINED)]
+        );
     }
 
     #[test]

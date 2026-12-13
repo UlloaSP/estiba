@@ -1,10 +1,11 @@
-//! The text of an Office document, as Windows reads it for its own search:
-//! Word, Excel and PowerPoint files old and new, their OpenDocument cousins,
-//! and RTF. Without GPUI.
+//! An Office document as a page: Word, Excel and PowerPoint files old and
+//! new, their OpenDocument cousins, and RTF. Without GPUI.
 //!
-//! Windows ships a filter for each of these kinds, and gives the words and
-//! where a paragraph ends. Nothing of the look of the document comes with
-//! them: no headings, no tables, no pictures.
+//! The zipped kinds of today (docx, xlsx, pptx) are read by `ooxml`, with
+//! their headings, lists, tables and pictures. The rest, and a file `ooxml`
+//! makes nothing of, are read as Windows reads them for its own search: it
+//! ships a filter for each of these kinds, and gives the words and where a
+//! paragraph ends. Nothing of the look of the document comes with them.
 
 use std::{
     ffi::c_void,
@@ -29,7 +30,11 @@ use windows::{
     core::{GUID, HSTRING, IUnknown, Interface, PWSTR},
 };
 
-use crate::lang::en;
+use crate::{
+    lang::en,
+    markdown::{Block, Part, Rich},
+    ooxml,
+};
 
 pub const UNREADABLE: &str = en!("Windows could not read the text of this document.");
 pub const LOCKED: &str = en!("This document asks for a password.");
@@ -125,9 +130,31 @@ impl Gathered {
     }
 }
 
+/// The blocks of a document, and whether there was more than is taken.
+pub fn page(path: &Path, stop: &AtomicBool) -> Result<(Vec<Block>, bool), &'static str> {
+    if let Some(page) = ooxml::read(path, stop) {
+        return Ok((page.blocks, page.cut));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(STOPPED);
+    }
+    let text = text(path, stop)?;
+    let blocks = text
+        .paragraphs
+        .into_iter()
+        .map(|paragraph| Block {
+            depth: 0,
+            marker: None,
+            quoted: false,
+            part: Part::Paragraph(Rich::plain(paragraph)),
+        })
+        .collect();
+    Ok((blocks, text.cut))
+}
+
 /// The text of a document. `stop` is looked at between the pieces the filter
 /// hands over.
-pub fn text(path: &Path, stop: &AtomicBool) -> Result<Text, &'static str> {
+fn text(path: &Path, stop: &AtomicBool) -> Result<Text, &'static str> {
     // Windows hands these objects only to a thread that has joined COM, and
     // the threads this runs on come and go.
     static COM: Once = Once::new();

@@ -5650,7 +5650,7 @@ pub fn is_previewable_image(name: &str) -> bool {
 
 /// Whether a file shows as a page and is written as text a person reads.
 pub fn page_and_source(name: &str) -> bool {
-    matches!(DocKind::of(name), Some(DocKind::Markdown))
+    matches!(DocKind::of(name), Some(DocKind::Markdown | DocKind::Html))
 }
 
 pub fn has_extension(name: &str, wanted: &str) -> bool {
