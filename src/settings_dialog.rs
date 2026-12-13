@@ -35,7 +35,7 @@ impl Row {
         match self {
             Row::Start => t("Start with"),
             Row::StartFolder => t("Start folder"),
-            Row::Enter => t("Enter on a picture"),
+            Row::Enter => t("Enter on a file"),
             Row::Space => t("Space"),
             Row::Theme => t("Theme"),
             Row::TextSize => t("Text size"),
@@ -54,7 +54,7 @@ impl Row {
     pub fn values(self) -> Vec<&'static str> {
         let values: &[&str] = match self {
             Row::Start => &[en!("Tabs from last time"), en!("One folder")],
-            Row::Enter => &[en!("Opens it"), en!("Fills the window")],
+            Row::Enter => &[en!("Shows it here"), en!("Opens its program")],
             Row::Space => &[en!("Selects"), en!("Looks")],
             Row::Theme => &[
                 en!("Dark"),
@@ -79,11 +79,13 @@ impl Row {
             }
             (Row::StartFolder, _) => en!("The folder a start opens, until you choose another."),
             (Row::Enter, 0) => en!(
-                "Enter hands a picture to the program Windows opens it with. F fills the window."
+                "Enter shows a picture, music, a video, a PDF, a document or text in Estiba, with \
+                 the whole window. O hands it to its program."
             ),
-            (Row::Enter, _) => {
-                en!("Enter fills the window with a picture. Enter there hands it to its program.")
-            }
+            (Row::Enter, _) => en!(
+                "Enter hands a file to the program Windows opens it with. F shows it in Estiba, \
+                 with the whole window."
+            ),
             (Row::Space, 0) => en!("Space selects the file under the cursor and moves down."),
             (Row::Space, _) => en!(
                 "Space fills the window with a picture and plays or pauses music and video. \
@@ -159,7 +161,7 @@ pub fn chosen(choices: &Choices, row: Row) -> usize {
     match row {
         Row::Start => (choices.start == Start::Folder) as usize,
         Row::StartFolder | Row::Menu | Row::Default => 0,
-        Row::Enter => (choices.enter == OnEnter::Fill) as usize,
+        Row::Enter => (choices.enter == OnEnter::Program) as usize,
         Row::Space => (choices.space == OnSpace::Look) as usize,
         Row::Theme => THEMES
             .iter()
@@ -189,8 +191,8 @@ pub fn choose(choices: &mut Choices, row: Row, value: usize, open: &Path) {
                 choices.start_folder = Some(open.to_path_buf());
             }
         }
-        Row::Enter if value == 0 => choices.enter = OnEnter::Open,
-        Row::Enter => choices.enter = OnEnter::Fill,
+        Row::Enter if value == 0 => choices.enter = OnEnter::Here,
+        Row::Enter => choices.enter = OnEnter::Program,
         Row::Space if value == 0 => choices.space = OnSpace::Select,
         Row::Space => choices.space = OnSpace::Look,
         Row::Theme => choices.theme = THEMES[value.min(THEMES.len() - 1)],
@@ -353,9 +355,9 @@ impl Estiba {
         }
     }
 
-    /// Whether Enter gives what is under the cursor the whole window.
+    /// Whether Enter gives the picture under the cursor the whole window.
     pub fn enter_fills(&self) -> bool {
-        self.choices.enter == OnEnter::Fill
+        self.choices.enter == OnEnter::Here
             && self
                 .tab()
                 .current()
@@ -364,11 +366,7 @@ impl Estiba {
 
     /// The key the menu shows next to an action, which the settings can move.
     pub fn key_of(&self, action: Action) -> &'static str {
-        if action == Action::Open && self.enter_fills() {
-            "L"
-        } else {
-            action.key()
-        }
+        action.key()
     }
 }
 
