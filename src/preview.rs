@@ -32,7 +32,9 @@ use crate::{
     lang::{en, t, tf, tn},
     listing::NOT_ON_THIS_DISK,
     markdown::{self, Block, Part, Rich, Source},
-    markup, office, special, wic,
+    markup, office,
+    slides::{Deck, Show},
+    special, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -157,11 +159,12 @@ pub struct Document {
     /// What a font says about itself, for the list of facts.
     facts: Vec<(&'static str, String)>,
     asked: bool,
-    stop: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
     /// Where the page is scrolled to. Only the blocks on show are drawn.
     pub scroll: ListState,
-    /// The width and height the specimen of a font had at the last draw, and
-    /// the ones it was drawn for.
+    /// The width and height the specimen of a font, or the slides of a
+    /// presentation, had at the last draw, and the ones the specimen was
+    /// drawn for.
     pub room: Rc<Cell<(f32, f32)>>,
     drawn_for: (f32, f32),
 }
@@ -173,12 +176,15 @@ pub enum DocState {
         /// There is more in the file than the page shows.
         cut: bool,
     },
+    /// The slides of a presentation.
+    Deck(Show),
     Specimen(Arc<RenderImage>),
     Failed(&'static str),
 }
 
 enum Made {
     Page(Vec<Block>, bool),
+    Deck(Deck),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
 
@@ -282,6 +288,7 @@ fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
                 _ => None,
             })
             .collect(),
+        DocState::Deck(show) => show.pictures(),
         _ => Vec::new(),
     }
 }
@@ -326,6 +333,12 @@ fn make(
             ))
         }
         DocKind::Office => {
+            if let Some(deck) = office::slides(path, stop) {
+                if deck.slides.is_empty() {
+                    return Err(en!("This presentation has no slides."));
+                }
+                return Ok(Made::Deck(deck));
+            }
             let (blocks, cut) = office::page(path, stop)?;
             Ok(Made::Page(with_pictures(blocks, stop), cut))
         }
@@ -362,6 +375,14 @@ impl Previews {
                 .document
                 .as_ref()
                 .is_some_and(|document| document.scroll.max_offset_for_scrollbar().y > px(0.))
+    }
+
+    /// How many slides the preview shows, when it shows a presentation.
+    pub fn slides(&self) -> Option<usize> {
+        match &self.document.as_ref()?.state {
+            DocState::Deck(show) => Some(show.deck.slides.len()),
+            _ => None,
+        }
     }
 }
 
@@ -767,6 +788,12 @@ impl Estiba {
             return;
         };
         let room = document.room.get();
+        // The slides of a presentation are as large as their room lets them.
+        if let DocState::Deck(show) = &mut document.state
+            && show.begin(room)
+        {
+            document.scroll.remeasure();
+        }
         if document.kind == DocKind::Font {
             // The first draw measures the room. Until then there is no
             // telling how wide the lines may be.
@@ -813,6 +840,13 @@ impl Estiba {
                             blocks: Rc::new(blocks),
                             cut,
                         }
+                    }
+                    // A slide is as tall as the next: none is drawn to
+                    // know how long the list is.
+                    Ok(Made::Deck(deck)) => {
+                        document.scroll =
+                            ListState::new(deck.slides.len(), ListAlignment::Top, px(600.));
+                        DocState::Deck(Show::new(deck))
                     }
                     Ok(Made::Specimen(picture, facts)) => {
                         document.facts = facts;

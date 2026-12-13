@@ -1,7 +1,7 @@
-//! A Word, Excel or PowerPoint file of the zipped kind (docx, xlsx, pptx)
-//! as the blocks of a page: the headings, lists, tables and pictures of a
-//! document, the first sheet of a workbook as a grid, and a presentation
-//! slide by slide. Without GPUI.
+//! A Word or Excel file of the zipped kind (docx, xlsx) as the blocks of a
+//! page: the headings, lists, tables and pictures of a document, and the
+//! first sheet of a workbook as a grid. Without GPUI. A PowerPoint file is
+//! a zip of the same make, which `pptx` reads into slides.
 //!
 //! Such a file is a zip of XML parts. They are read with `markup`, which
 //! asks nothing of them, so a part that is cut short or odd gives what it
@@ -42,7 +42,6 @@ const MOST_TABLE_ROWS: usize = 200;
 /// The most rows and columns of a sheet.
 const MOST_ROWS: usize = 100;
 const MOST_COLUMNS: usize = 20;
-const MOST_SLIDES: usize = 300;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Page {
@@ -75,18 +74,17 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Option<Page> {
     let page = match extension.as_str() {
         "docx" | "docm" => document(&mut package, stop),
         "xlsx" | "xlsm" => workbook(&mut package, stop),
-        "pptx" | "pptm" => presentation(&mut package, stop),
         _ => None,
     }?;
     (!page.blocks.is_empty()).then_some(page)
 }
 
-struct Package<R: Read + Seek> {
+pub(crate) struct Package<R: Read + Seek> {
     zip: ZipArchive<R>,
 }
 
 impl<R: Read + Seek> Package<R> {
-    fn open(file: R) -> Option<Self> {
+    pub(crate) fn open(file: R) -> Option<Self> {
         Some(Package {
             zip: ZipArchive::new(file).ok()?,
         })
@@ -101,13 +99,13 @@ impl<R: Read + Seek> Package<R> {
         Some((bytes, cut))
     }
 
-    fn text(&mut self, name: &str) -> Option<(String, bool)> {
+    pub(crate) fn text(&mut self, name: &str) -> Option<(String, bool)> {
         let (bytes, cut) = self.bytes(name, MOST_XML)?;
         Some((crate::markup::text_of(&bytes), cut))
     }
 
     /// The parts another part points at, by the name it gives each.
-    fn relations(&mut self, part: &str) -> HashMap<String, String> {
+    pub(crate) fn relations(&mut self, part: &str) -> HashMap<String, String> {
         let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
         let Some((xml, _)) = self.text(&format!("{folder}/_rels/{file}.rels")) else {
             return HashMap::new();
@@ -177,7 +175,7 @@ fn on(attributes: &str, name: &str) -> bool {
 
 /// Whether the picture is of a kind that is decoded here. Word also keeps
 /// drawings as EMF and WMF, which only Windows draws.
-fn decodable(name: &str) -> bool {
+pub(crate) fn decodable(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
         matches!(
             extension.to_ascii_lowercase().as_str(),
@@ -1331,322 +1329,6 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
     Some(page)
 }
 
-// A PowerPoint presentation.
-
-#[derive(Clone, Copy, PartialEq)]
-enum Holds {
-    Title,
-    Body,
-    /// The date, the footer and the number of the slide.
-    Furniture,
-    Other,
-}
-
-#[derive(Default)]
-struct Line {
-    pen: Pen,
-    level: u8,
-    /// Whether it says it has a bullet, or says it has none.
-    bullet: Option<bool>,
-    numbered: bool,
-}
-
-struct Shape {
-    holds: Holds,
-    lines: Vec<(u8, Option<bool>, bool, Rich)>,
-}
-
-enum Piece {
-    Shape(Shape),
-    Table(Vec<Vec<Rich>>),
-    Picture(Picture),
-}
-
-fn slide<R: Read + Seek>(
-    package: &mut Package<R>,
-    part: &str,
-    pictures: &mut usize,
-) -> Option<Vec<Piece>> {
-    let (xml, _) = package.text(part)?;
-    let relations = package.relations(part);
-    let mut pieces = Vec::new();
-    let mut shape: Option<Shape> = None;
-    let mut line: Option<Line> = None;
-    let mut table: Option<Table> = None;
-    // The picture that is open: its part, and the size that follows it.
-    let mut picture: Option<(String, (f32, f32), String)> = None;
-    let mut marks = 0;
-    let mut in_run_properties = false;
-    let mut in_text = false;
-    let mut tokens = Tokens::new(&xml);
-    while let Some(token) = tokens.next() {
-        match token {
-            Token::Open {
-                name,
-                attributes,
-                closed,
-            } => match name {
-                "mc:Fallback" if !closed => tokens.skip_past(name),
-                "p:sp" => {
-                    shape = Some(Shape {
-                        holds: Holds::Other,
-                        lines: Vec::new(),
-                    })
-                }
-                "p:ph" => {
-                    if let Some(shape) = &mut shape {
-                        shape.holds = match value(attributes, "type").as_deref() {
-                            Some("title" | "ctrTitle") => Holds::Title,
-                            Some("dt" | "ftr" | "sldNum" | "hdr") => Holds::Furniture,
-                            Some("body" | "obj") | None => Holds::Body,
-                            Some(_) => Holds::Other,
-                        };
-                    }
-                }
-                "p:pic" => picture = Some((String::new(), (0., 0.), String::new())),
-                "p:cNvPr" => {
-                    if let Some((_, _, says)) = &mut picture {
-                        *says = value(attributes, "descr")
-                            .map(|says| says.into_owned())
-                            .unwrap_or_default();
-                    }
-                }
-                "a:blip" => {
-                    if let (Some((part, ..)), Some(relation)) =
-                        (&mut picture, value(attributes, "r:embed"))
-                    {
-                        *part = relations.get(&*relation).cloned().unwrap_or_default();
-                    }
-                }
-                "a:ext" => {
-                    if let Some((_, size, _)) = &mut picture {
-                        *size = (
-                            pixels(number(attributes, "cx").unwrap_or(0.)),
-                            pixels(number(attributes, "cy").unwrap_or(0.)),
-                        );
-                    }
-                }
-                "a:tbl" => table = Some(Table::default()),
-                "a:tr" => {
-                    if let Some(table) = &mut table {
-                        table.row.clear();
-                    }
-                }
-                "a:tc" => {
-                    if let Some(table) = &mut table {
-                        table.cell = Some(Pen::default());
-                    }
-                }
-                "a:p" if !closed => line = Some(Line::default()),
-                "a:pPr" => {
-                    if let Some(line) = &mut line {
-                        line.level = number(attributes, "lvl").unwrap_or(0);
-                    }
-                }
-                "a:buNone" => {
-                    if let Some(line) = &mut line {
-                        line.bullet = Some(false);
-                    }
-                }
-                "a:buChar" | "a:buAutoNum" | "a:buBlip" => {
-                    if let Some(line) = &mut line {
-                        line.bullet = Some(true);
-                        line.numbered = name == "a:buAutoNum";
-                    }
-                }
-                "a:r" | "a:fld" => marks = 0,
-                "a:rPr" => {
-                    let is = |name: &str| value(attributes, name);
-                    marks = if is("b").is_some() && on(attributes, "b") {
-                        STRONG
-                    } else {
-                        0
-                    } | if is("i").is_some() && on(attributes, "i") {
-                        EMPHASIS
-                    } else {
-                        0
-                    } | if is("u").is_some_and(|line| line != "none") {
-                        UNDERLINED
-                    } else {
-                        0
-                    } | if is("strike").is_some_and(|line| line != "noStrike") {
-                        STRUCK
-                    } else {
-                        0
-                    };
-                    in_run_properties = !closed;
-                }
-                "a:hlinkClick" if in_run_properties => marks |= LINK,
-                "a:t" if !closed => in_text = true,
-                "a:br" => {
-                    if let Some(line) = &mut line {
-                        line.pen.push("\n");
-                    }
-                }
-                _ => {}
-            },
-            Token::Close(name) => match name {
-                "a:t" => in_text = false,
-                "a:rPr" => in_run_properties = false,
-                "a:p" => {
-                    let Some(mut line) = line.take() else {
-                        continue;
-                    };
-                    let rich = line.pen.take();
-                    if rich.text.trim().is_empty() {
-                        continue;
-                    }
-                    if let Some(cell) = table.as_mut().and_then(|table| table.cell.as_mut()) {
-                        if !cell.text().is_empty() {
-                            cell.push("\n");
-                        }
-                        cell.append(&rich);
-                    } else if let Some(shape) = &mut shape {
-                        shape
-                            .lines
-                            .push((line.level, line.bullet, line.numbered, rich));
-                    }
-                }
-                "a:tc" => {
-                    if let Some(table) = &mut table
-                        && let Some(mut cell) = table.cell.take()
-                    {
-                        table.row.push(cell.take());
-                    }
-                }
-                "a:tr" => {
-                    if let Some(table) = &mut table
-                        && table.row.iter().any(|cell| !cell.text.is_empty())
-                    {
-                        table.rows.push(std::mem::take(&mut table.row));
-                    }
-                }
-                "a:tbl" => {
-                    if let Some(mut table) = table.take()
-                        && !table.rows.is_empty()
-                    {
-                        table.rows.truncate(MOST_TABLE_ROWS);
-                        pieces.push(Piece::Table(table.rows));
-                    }
-                }
-                "p:sp" => {
-                    if let Some(shape) = shape.take()
-                        && !shape.lines.is_empty()
-                        && shape.holds != Holds::Furniture
-                    {
-                        pieces.push(Piece::Shape(shape));
-                    }
-                }
-                "p:pic" => {
-                    let Some((part, (width, height), says)) = picture.take() else {
-                        continue;
-                    };
-                    if *pictures >= MOST_PICTURES || !decodable(&part) {
-                        continue;
-                    }
-                    if let Some((bytes, false)) = package.bytes(&part, MOST_PICTURE) {
-                        *pictures += 1;
-                        pieces.push(Piece::Picture(Picture {
-                            source: Source::Bytes(Arc::from(bytes)),
-                            width,
-                            height,
-                            says,
-                        }));
-                    }
-                }
-                _ => {}
-            },
-            Token::Text(text) if in_text => {
-                if let Some(line) = &mut line {
-                    line.pen.set(marks);
-                    line.pen.push(&decoded(text));
-                }
-            }
-            Token::Raw(text) if in_text => {
-                if let Some(line) = &mut line {
-                    line.pen.set(marks);
-                    line.pen.push(text);
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(pieces)
-}
-
-fn presentation<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Option<Page> {
-    const SHOW: &str = "ppt/presentation.xml";
-    let (show, _) = package.text(SHOW)?;
-    let relations = package.relations(SHOW);
-    let slides: Vec<&String> = Tokens::new(&show)
-        .filter_map(|token| match token {
-            Token::Open {
-                name: "p:sldId",
-                attributes,
-                ..
-            } => value(attributes, "r:id").and_then(|id| relations.get(&*id)),
-            _ => None,
-        })
-        .collect();
-    let mut page = Page::default();
-    let mut pictures = 0;
-    for (index, part) in slides.iter().enumerate() {
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
-        if page.full() || index >= MOST_SLIDES {
-            page.cut = true;
-            break;
-        }
-        let pieces = slide(package, part, &mut pictures).unwrap_or_default();
-        let number = index + 1;
-        let title = pieces.iter().find_map(|piece| match piece {
-            Piece::Shape(shape) if shape.holds == Holds::Title => Some(
-                shape
-                    .lines
-                    .iter()
-                    .map(|(.., rich)| rich.text.replace('\n', " "))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-            _ => None,
-        });
-        let heading = match title {
-            Some(title) => format!("{number}. {title}"),
-            None => tf!("Slide {}", number.to_string()),
-        };
-        page.push(0, None, Part::Heading(2, Rich::plain(heading)));
-        for piece in pieces {
-            match piece {
-                Piece::Shape(shape) if shape.holds == Holds::Title => {}
-                Piece::Shape(shape) => {
-                    // The body of a slide has bullets unless it says it has
-                    // none. One line alone reads better without.
-                    let by_default = shape.holds == Holds::Body && shape.lines.len() > 1;
-                    let mut counts = [0u64; 9];
-                    for (level, bullet, numbered, rich) in shape.lines {
-                        let level = usize::from(level.min(8));
-                        let marker = match (bullet.unwrap_or(by_default), numbered) {
-                            (true, true) => {
-                                counts[level] += 1;
-                                counts[level + 1..].fill(0);
-                                Some(Marker::Number(counts[level]))
-                            }
-                            (true, false) => Some(Marker::Bullet),
-                            (false, _) => None,
-                        };
-                        let depth = level as u8 + u8::from(marker.is_some());
-                        page.push(depth, marker, Part::Paragraph(rich));
-                    }
-                }
-                Piece::Table(rows) => page.push(0, None, Part::Table(rows)),
-                Piece::Picture(picture) => page.push(0, None, Part::Picture(picture)),
-            }
-        }
-    }
-    Some(page)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Cursor, Write};
@@ -1997,96 +1679,6 @@ mod tests {
         assert!(shown_as(164, Some("0.0%")) == Shown::Percent);
         assert!(shown_as(164, Some("#,##0 \"s\"")) == Shown::Number);
         assert!(shown_as(0, None) == Shown::Number);
-    }
-
-    #[test]
-    fn a_presentation_goes_slide_by_slide() {
-        let show = r#"<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId3"/>
-            <p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>"#;
-        let relations = r#"<Relationships>
-            <Relationship Id="rId2" Target="slides/slide1.xml"/>
-            <Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>"#;
-        let first = r#"<p:sld><p:cSld><p:spTree>
-            <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody>
-                <a:p><a:r><a:rPr lang="en" b="1"/><a:t>Point</a:t></a:r>
-                    <a:r><a:rPr><a:hlinkClick r:id="x"/></a:rPr><a:t> linked</a:t></a:r></a:p>
-                <a:p><a:pPr lvl="1"/><a:r><a:t>Under it</a:t></a:r></a:p>
-                <a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>Bare</a:t></a:r></a:p>
-                <a:p><a:endParaRPr/></a:p></p:txBody></p:sp>
-            <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody>
-                <a:p><a:r><a:t>Second</a:t></a:r><a:br/><a:r><a:t>slide</a:t></a:r></a:p>
-                </p:txBody></p:sp>
-            <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody>
-                <a:p><a:fld><a:t>2</a:t></a:fld></a:p></p:txBody></p:sp>
-            <p:pic><p:nvPicPr><p:cNvPr id="4" descr="A photo"/></p:nvPicPr>
-                <p:blipFill><a:blip r:embed="rId7"/></p:blipFill>
-                <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
-                </p:spPr></p:pic>
-            <p:graphicFrame><a:graphic><a:graphicData><a:tbl>
-                <a:tr><a:tc><a:txBody><a:p><a:r><a:t>k</a:t></a:r></a:p></a:txBody></a:tc>
-                    <a:tc><a:txBody><a:p><a:r><a:t>v</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
-                </a:tbl></a:graphicData></a:graphic></p:graphicFrame>
-        </p:spTree></p:cSld></p:sld>"#;
-        let second = r#"<p:sld><p:cSld><p:spTree><p:sp><p:txBody>
-            <a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>Step</a:t></a:r></a:p>
-            <a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>Next</a:t></a:r></a:p>
-            </p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
-        let slide_relations = r#"<Relationships>
-            <Relationship Id="rId7" Target="../media/photo.jpeg"/></Relationships>"#;
-        let mut package = package(&[
-            ("ppt/presentation.xml", show.as_bytes()),
-            ("ppt/_rels/presentation.xml.rels", relations.as_bytes()),
-            ("ppt/slides/slide1.xml", second.as_bytes()),
-            ("ppt/slides/slide2.xml", first.as_bytes()),
-            (
-                "ppt/slides/_rels/slide2.xml.rels",
-                slide_relations.as_bytes(),
-            ),
-            ("ppt/media/photo.jpeg", b"jpeg"),
-        ]);
-        let page = presentation(&mut package, &going()).unwrap();
-        let parts: Vec<_> = page.blocks.iter().map(|block| &block.part).collect();
-        assert_eq!(
-            parts[0],
-            &Part::Heading(2, Rich::plain("1. Second slide".into()))
-        );
-        let Part::Paragraph(rich) = parts[1] else {
-            panic!("{parts:?}");
-        };
-        assert_eq!(rich.text, "Point linked");
-        assert_eq!(rich.marks, vec![(0..5, STRONG), (5..12, LINK)]);
-        assert_eq!(
-            page.blocks[1..4]
-                .iter()
-                .map(|block| (block.depth, block.marker.clone()))
-                .collect::<Vec<_>>(),
-            vec![
-                (1, Some(Marker::Bullet)),
-                (2, Some(Marker::Bullet)),
-                (0, None)
-            ]
-        );
-        assert_eq!(
-            parts[4],
-            &Part::Picture(Picture {
-                source: Source::Bytes(Arc::from(&b"jpeg"[..])),
-                width: 200.,
-                height: 100.,
-                says: "A photo".into(),
-            })
-        );
-        let Part::Table(rows) = parts[5] else {
-            panic!("{parts:?}");
-        };
-        assert_eq!(rows[0][1].text, "v");
-        assert_eq!(parts[6], &Part::Heading(2, Rich::plain("Slide 2".into())));
-        assert_eq!(
-            page.blocks[7..].iter().map(paragraph).collect::<Vec<_>>(),
-            vec![
-                (1, Some(Marker::Number(1)), "Step"),
-                (1, Some(Marker::Number(2)), "Next")
-            ]
-        );
     }
 
     #[test]
