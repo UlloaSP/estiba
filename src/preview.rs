@@ -33,6 +33,7 @@ use crate::{
     listing::NOT_ON_THIS_DISK,
     markdown::{self, Block, Part, Rich, Source},
     markup, office,
+    sheet::{self, Book},
     slides::{Deck, Show},
     special, wic,
 };
@@ -178,6 +179,8 @@ pub enum DocState {
     },
     /// The slides of a presentation.
     Deck(Show),
+    /// The sheets of a workbook.
+    Sheets(sheet::Show),
     Specimen(Arc<RenderImage>),
     Failed(&'static str),
 }
@@ -185,6 +188,7 @@ pub enum DocState {
 enum Made {
     Page(Vec<Block>, bool),
     Deck(Deck),
+    Book(Book),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
 
@@ -289,6 +293,7 @@ fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
             })
             .collect(),
         DocState::Deck(show) => show.pictures(),
+        DocState::Sheets(show) => show.pictures(),
         _ => Vec::new(),
     }
 }
@@ -339,6 +344,9 @@ fn make(
                 }
                 return Ok(Made::Deck(deck));
             }
+            if let Some(book) = office::book(path, stop)? {
+                return Ok(Made::Book(book));
+            }
             let (blocks, cut) = office::page(path, stop)?;
             Ok(Made::Page(with_pictures(blocks, stop), cut))
         }
@@ -381,6 +389,14 @@ impl Previews {
     pub fn slides(&self) -> Option<usize> {
         match &self.document.as_ref()?.state {
             DocState::Deck(show) => Some(show.deck.slides.len()),
+            _ => None,
+        }
+    }
+
+    /// How many sheets the preview shows, when it shows a workbook.
+    pub fn sheets(&self) -> Option<usize> {
+        match &self.document.as_ref()?.state {
+            DocState::Sheets(show) => Some(show.book.sheets.len()),
             _ => None,
         }
     }
@@ -848,6 +864,7 @@ impl Estiba {
                             ListState::new(deck.slides.len(), ListAlignment::Top, px(600.));
                         DocState::Deck(Show::new(deck))
                     }
+                    Ok(Made::Book(book)) => DocState::Sheets(sheet::Show::new(book)),
                     Ok(Made::Specimen(picture, facts)) => {
                         document.facts = facts;
                         DocState::Specimen(picture)

@@ -36,6 +36,8 @@ pub enum Scope {
     Page,
     /// The folder list, with the slides of a presentation in the preview.
     Slides,
+    /// The folder list, with the sheets of a workbook in the preview.
+    Sheets,
     /// A picture that fills the window.
     Viewer,
     /// That picture, when the settings make Space look at a file.
@@ -70,7 +72,8 @@ impl Scope {
             | Scope::Pdf
             | Scope::Bytes
             | Scope::Page
-            | Scope::Slides => Scope::Browse,
+            | Scope::Slides
+            | Scope::Sheets => Scope::Browse,
             Scope::Looking => Scope::Viewer,
             Scope::Choosing | Scope::Disk => Scope::DiskMode,
             Scope::DiskResults => Scope::Disk,
@@ -318,6 +321,54 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("slides.previous", "Previous slide", &[","], Scope::Slides),
     command("slides.next", "Next slide", &["."], Scope::Slides),
+    command(
+        "sheets.previous",
+        "Previous sheet",
+        &[",", "ctrl+pageup"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.next",
+        "Next sheet",
+        &[".", "ctrl+pagedown"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.up",
+        "Scroll the sheet up",
+        &["ctrl+up"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.down",
+        "Scroll the sheet down",
+        &["ctrl+down"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.left",
+        "Scroll the sheet left",
+        &["ctrl+left"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.right",
+        "Scroll the sheet right",
+        &["ctrl+right"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.start",
+        "Go to the start of the sheet",
+        &["ctrl+home"],
+        Scope::Sheets,
+    ),
+    command(
+        "sheets.end",
+        "Go to the end of the sheet",
+        &["ctrl+end"],
+        Scope::Sheets,
+    ),
     command("browse.filter", "Filter this folder", &["/"], Scope::Browse),
     command(
         "browse.checksums",
@@ -1105,6 +1156,7 @@ impl Estiba {
             Scope::Bytes => list && self.previews.hex.is_some(),
             Scope::Page => list && self.previews.has_page(),
             Scope::Slides => list && self.previews.slides().is_some(),
+            Scope::Sheets => list && self.previews.sheets().is_some(),
             Scope::Viewer => browse && self.viewer.is_some(),
             Scope::Looking => {
                 browse && self.viewer.is_some() && self.choices.space == OnSpace::Look

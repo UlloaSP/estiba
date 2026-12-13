@@ -1,13 +1,14 @@
 //! An Office document as a page: Word, Excel and PowerPoint files old and
 //! new, their OpenDocument cousins, and RTF. Without GPUI.
 //!
-//! The zipped kinds of today (docx, xlsx) are read by `ooxml`, and the
-//! OpenDocument texts and spreadsheets by `odf`, with their headings, lists,
-//! tables and pictures, and a presentation (pptx, odp) is read into slides
-//! by `pptx` and `odp`. The rest, and a file those make nothing of, are
-//! read as Windows reads them for its own search: it
-//! ships a filter for each of these kinds, and gives the words and where a
-//! paragraph ends. Nothing of the look of the document comes with them.
+//! The zipped Word files of today (docx) are read by `ooxml`, and the
+//! OpenDocument texts by `odf`, with their headings, lists, tables and
+//! pictures. A presentation (pptx, odp) is read into slides by `pptx` and
+//! `odp`, and a workbook (xlsx, ods) into sheets by `xlsx` and `ods`. The
+//! rest, and a file those make nothing of, are read as Windows reads them
+//! for its own search: it ships a filter for each of these kinds, and gives
+//! the words and where a paragraph ends. Nothing of the look of the document
+//! comes with them.
 
 use std::{
     ffi::c_void,
@@ -35,8 +36,10 @@ use windows::{
 use crate::{
     lang::en,
     markdown::{Block, Part, Rich},
-    odf, odp, ooxml, pptx,
+    odf, odp, ods, ooxml, pptx,
+    sheet::Book,
     slides::Deck,
+    xlsx,
 };
 
 pub const UNREADABLE: &str = en!("Windows could not read the text of this document.");
@@ -68,6 +71,8 @@ pub fn reads(name: &str) -> bool {
                 | "xls"
                 | "xlsx"
                 | "xlsm"
+                | "xltx"
+                | "xltm"
                 | "ods"
                 | "ots"
                 | "fods"
@@ -150,6 +155,20 @@ pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
         "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => pptx::read(path, stop),
         "odp" | "otp" => odp::read(path, stop),
         _ => None,
+    }
+}
+
+/// The sheets of a workbook of a kind that is read here. `None` for any
+/// other file, and for one that is not what its name says.
+pub fn book(path: &Path, stop: &AtomicBool) -> Result<Option<Book>, &'static str> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("xlsx" | "xlsm" | "xltx" | "xltm") => Ok(xlsx::read(path, stop)),
+        Some("ods" | "ots" | "fods") => ods::read(path, stop).map_err(|odf::Locked| LOCKED),
+        _ => Ok(None),
     }
 }
 

@@ -184,37 +184,6 @@ pub struct Picture {
     pub says: String,
 }
 
-/// One cell of a sheet.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Cell {
-    pub text: String,
-    /// A number, a date or the like, which stands at the right of its
-    /// column.
-    pub figure: bool,
-    /// How many columns at its right it takes as well, where cells are
-    /// merged.
-    pub span: u8,
-    /// It is under the merged cell at its left, and is not drawn.
-    pub covered: bool,
-    /// It is one with the cell under it: no line stands between the two.
-    pub open_below: bool,
-}
-
-/// The cells of a spreadsheet as a grid, under the name of the sheet. They
-/// are one part, so that the name stands over the grid wherever the page
-/// puts it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sheet {
-    pub name: String,
-    /// What is said under the name: how far the sheet goes on past what is
-    /// shown, or that it is empty. Empty when all of it is there.
-    pub note: String,
-    /// The letters of the columns on show.
-    pub columns: Vec<String>,
-    /// The number of each row, and its cells.
-    pub rows: Vec<(u32, Vec<Cell>)>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     /// The level, from one.
@@ -225,7 +194,6 @@ pub enum Part {
     /// Rows of cells. The first row is the head.
     Table(Vec<Vec<Rich>>),
     Picture(Picture),
-    Sheet(Sheet),
 }
 
 #[derive(Clone, Debug, PartialEq)]
