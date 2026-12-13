@@ -73,6 +73,7 @@ mod view_disk;
 mod view_find;
 mod view_jump;
 mod view_palette;
+mod view_pdf;
 mod view_preview;
 mod view_queue;
 mod view_settings;

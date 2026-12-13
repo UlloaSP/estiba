@@ -1,5 +1,5 @@
 //! The pages of a PDF as pictures, drawn by the reader that Windows ships.
-//! Every call opens the file, draws one page and lets go of the file, so a
+//! Every call opens the file, does its work and lets go of the file, so a
 //! PDF in the preview is never held open.
 
 use std::{path::Path, sync::Once};
@@ -26,44 +26,78 @@ const AS_BITMAP: GUID = GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
 /// A page is measured in 96ths of an inch.
 const MM_PER_UNIT: f32 = 25.4 / 96.;
 
-pub struct Page {
-    /// How many pages the document has.
+/// How long a document is, and how large its pages are.
+pub struct Outline {
     pub pages: u32,
-    /// Which one this is, from zero.
-    pub index: u32,
-    /// Width and height of the paper, in millimetres.
-    pub paper: (f32, f32),
+    /// Width and height of the first pages, in 96ths of an inch: as many of
+    /// them as were asked for.
+    pub sizes: Vec<(f32, f32)>,
+}
+
+pub struct Page {
+    /// Width and height of the paper, in 96ths of an inch.
+    pub size: (f32, f32),
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
 }
 
-/// Draws the page at `index`, or the last one if the document is shorter,
-/// with its longer side `long_side` pixels long.
-pub fn render(path: &Path, index: u32, long_side: u32) -> Result<Page, &'static str> {
-    // Windows hands these objects only to a thread that has joined COM, and
-    // the threads this runs on come and go.
+/// A size in 96ths of an inch, in millimetres.
+pub fn millimetres(size: (f32, f32)) -> (f32, f32) {
+    (size.0 * MM_PER_UNIT, size.1 * MM_PER_UNIT)
+}
+
+/// Counts the pages and measures the first `measured` of them.
+pub fn outline(path: &Path, measured: u32) -> Result<Outline, &'static str> {
+    join_com();
+    measure(path, measured).map_err(in_words)
+}
+
+/// Draws the page at `index` `width` pixels wide, or narrower where that
+/// would take more than `pixels` of them.
+pub fn render(path: &Path, index: u32, width: u32, pixels: u32) -> Result<Page, &'static str> {
+    join_com();
+    draw(path, index, width, pixels).map_err(in_words)
+}
+
+/// Windows hands these objects only to a thread that has joined COM, and the
+/// threads this runs on come and go.
+fn join_com() {
     static COM: Once = Once::new();
     COM.call_once(|| unsafe {
         let _ = CoIncrementMTAUsage();
     });
-    draw(path, index, long_side).map_err(|error| {
-        if error.code() == WRONG_PASSWORD {
-            LOCKED
-        } else {
-            UNREADABLE
-        }
-    })
 }
 
-fn draw(path: &Path, index: u32, long_side: u32) -> windows::core::Result<Page> {
+fn in_words(error: windows::core::Error) -> &'static str {
+    if error.code() == WRONG_PASSWORD {
+        LOCKED
+    } else {
+        UNREADABLE
+    }
+}
+
+fn open(path: &Path) -> windows::core::Result<PdfDocument> {
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
-    let document = PdfDocument::LoadFromFileAsync(&file)?.join()?;
+    PdfDocument::LoadFromFileAsync(&file)?.join()
+}
+
+fn measure(path: &Path, measured: u32) -> windows::core::Result<Outline> {
+    let document = open(path)?;
     let pages = document.PageCount()?;
-    let index = index.min(pages.saturating_sub(1));
+    let mut sizes = Vec::with_capacity(pages.min(measured) as usize);
+    for index in 0..pages.min(measured) {
+        let size = document.GetPage(index)?.Size()?;
+        sizes.push((size.Width, size.Height));
+    }
+    Ok(Outline { pages, sizes })
+}
+
+fn draw(path: &Path, index: u32, width: u32, pixels: u32) -> windows::core::Result<Page> {
+    let document = open(path)?;
     let page = document.GetPage(index)?;
     let size = page.Size()?;
-    let (width, height) = scale(size.Width, size.Height, long_side);
+    let (width, height) = scale(size.Width, size.Height, width, pixels);
 
     let options = PdfPageRenderOptions::new()?;
     options.SetDestinationWidth(width)?;
@@ -81,20 +115,23 @@ fn draw(path: &Path, index: u32, long_side: u32) -> windows::core::Result<Page> 
     let (width, height, bgra) =
         read_bitmap(&bitmap).ok_or_else(|| windows::core::Error::from(HRESULT(-1)))?;
     Ok(Page {
-        pages,
-        index,
-        paper: (size.Width * MM_PER_UNIT, size.Height * MM_PER_UNIT),
+        size: (size.Width, size.Height),
         width,
         height,
         bgra,
     })
 }
 
-/// The size in pixels of a page whose longer side is `long_side`.
-fn scale(width: f32, height: f32, long_side: u32) -> (u32, u32) {
-    let longest = width.max(height).max(1.);
-    let side = |length: f32| ((length / longest * long_side as f32).round() as u32).max(1);
-    (side(width), side(height))
+/// The size in pixels of a page drawn `wanted` pixels wide, or as wide as
+/// `pixels` of them allow.
+fn scale(width: f32, height: f32, wanted: u32, pixels: u32) -> (u32, u32) {
+    let shape = height.max(1.) / width.max(1.);
+    let widest = (pixels as f32 / shape).sqrt();
+    let across = (wanted as f32).min(widest).max(1.);
+    (
+        across.round() as u32,
+        ((across * shape).round() as u32).max(1),
+    )
 }
 
 /// Reads an uncompressed bitmap of 24 or 32 bits a pixel into rows of blue,
@@ -136,9 +173,20 @@ mod tests {
 
     #[test]
     fn a_page_keeps_its_shape() {
-        assert_eq!(scale(595., 842., 1600), (1131, 1600));
-        assert_eq!(scale(842., 595., 1600), (1600, 1131));
-        assert_eq!(scale(0., 0., 1600), (1, 1));
+        assert_eq!(scale(595., 842., 1000, 4_000_000), (1000, 1415));
+        assert_eq!(scale(842., 595., 1000, 4_000_000), (1000, 707));
+        assert_eq!(scale(0., 0., 1000, 4_000_000), (1000, 1000));
+    }
+
+    #[test]
+    fn a_page_never_takes_more_pixels_than_allowed() {
+        let (width, height) = scale(595., 842., 4000, 4_000_000);
+        assert!(width * height <= 4_010_000, "{width} by {height}");
+        assert_eq!((width as f32 * 842. / 595.).round() as u32, height);
+        // A strip a hundred times as long as wide is cut down too.
+        let (width, height) = scale(100., 10_000., 2000, 4_000_000);
+        assert_eq!((width, height), (200, 20_000));
+        assert_eq!(scale(0., 0., 0, 4_000_000), (1, 1));
     }
 
     fn bitmap(width: i32, height: i32, bits: u16, rows: &[u8]) -> Vec<u8> {

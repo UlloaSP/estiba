@@ -30,15 +30,18 @@ use windows::{
             },
         },
         Media::MediaFoundation::{
-            CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory,
-            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, IMFSourceReader,
-            MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+            CLSID_MFMediaEngineClassFactory, IMF2DBuffer, IMFMediaBuffer, IMFMediaEngine,
+            IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+            IMFSourceReader, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
             MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-            MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READER_ALL_STREAMS,
-            MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
-            MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_PCM, MFCreateAttributes,
-            MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFSTARTUP_FULL,
-            MFShutdown, MFStartup,
+            MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+            MF_PD_DURATION, MF_SOURCE_READER_ALL_STREAMS,
+            MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+            MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+            MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+            MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
+            MFVideoFormat_RGB32,
         },
         System::{
             Com::{
@@ -60,7 +63,7 @@ use windows::{
     core::{BSTR, GUID, HSTRING, Interface, implement, w},
 };
 
-use crate::lang::{en, t};
+use crate::lang::{en, t, tf};
 
 /// The widest and tallest a video frame is handed over. Larger video is
 /// scaled down by the engine, which is cheaper than moving every pixel.
@@ -75,6 +78,9 @@ const COVER_SIDE: i32 = 256;
 const RELEASE_WAIT: Duration = Duration::from_millis(1500);
 /// How far into a video its still picture is taken, in seconds.
 const POSTER_AT_MOST: f64 = 10.;
+/// How many frames are read past on the way to the one asked for, where a
+/// video has its key frames far apart.
+const SEEK_READS_AT_MOST: usize = 300;
 
 /// Pixels as GPUI wants them: four bytes each, blue first, rows top to bottom.
 pub struct Frame {
@@ -110,6 +116,8 @@ pub struct State {
     pub loaded: bool,
     /// Why the file cannot be played, in words for the user.
     pub failed: Option<&'static str>,
+    /// Why a video plays without its sound, in words for the user.
+    pub silent: Option<&'static str>,
     pub duration: f64,
     pub position: f64,
     pub playing: bool,
@@ -260,6 +268,7 @@ const STILL_PICTURE_CHANGED: [u32; 3] = [11, 17, 1009];
 
 const NO_MEDIA_FOUNDATION: &str = en!("This edition of Windows has no media support installed.");
 const CANNOT_PLAY: &str = en!("Windows cannot play this file.");
+const NO_SOUND: &str = en!("No sound: Windows has no decoder for it.");
 
 #[implement(IMFMediaEngineNotify)]
 struct Notify(Sender<Message>);
@@ -298,9 +307,14 @@ impl Thread {
                 return;
             }
             if MFStartup(MF_VERSION, MFSTARTUP_FULL).is_ok() {
-                if self.play_until_closed().is_err() {
+                // The engine plays a file whole or not at all: sound that
+                // Windows has no decoder for takes the picture with it. What
+                // the engine gives up on gets a second look for its picture.
+                if self.play_until_closed().is_err()
+                    && let Err(why) = self.show_pictures_only()
+                {
                     let mut shared = lock(&self.shared);
-                    shared.state.failed = Some(t(CANNOT_PLAY));
+                    shared.state.failed = Some(why);
                     shared.state.playing = false;
                 }
                 let _ = MFShutdown();
@@ -459,6 +473,149 @@ impl Thread {
         }
     }
 
+    /// Plays the picture of a video without its sound, from frames read one
+    /// by one. Says why when there is no picture to show either.
+    unsafe fn show_pictures_only(&self) -> Result<(), &'static str> {
+        unsafe {
+            let tags = lock(&self.shared).state.tags.clone();
+            let mut pictures = match Pictures::open(&self.path) {
+                Opened::Ready(pictures) => pictures,
+                Opened::NoDecoder(codec) => {
+                    let codec = if tags.video_codec.is_empty() {
+                        codec
+                    } else {
+                        tags.video_codec
+                    };
+                    return Err(if codec.is_empty() {
+                        t(CANNOT_PLAY)
+                    } else {
+                        kept(tf!("Windows has no decoder for {} video.", codec))
+                    });
+                }
+                Opened::Nothing => return Err(t(CANNOT_PLAY)),
+            };
+            let silent = pictures.sound.take().map(|codec| {
+                let codec = if tags.audio_codec.is_empty() {
+                    codec
+                } else {
+                    tags.audio_codec
+                };
+                if codec.is_empty() {
+                    t(NO_SOUND)
+                } else {
+                    kept(tf!("No sound: Windows has no decoder for {}.", codec))
+                }
+            });
+            let duration = pictures.duration;
+
+            // As with the engine, a video opens a little way in and goes
+            // back to the start when it is played.
+            let mut poster = true;
+            let mut position = 0.;
+            let mut playing = false;
+            let mut ended = false;
+            // The moment playing began, and where in the video that was.
+            let mut clock = (Instant::now(), 0.);
+            let mut ahead: Option<(f64, Frame)> = None;
+            let first = pictures.frame_at((duration / 4.).min(POSTER_AT_MOST));
+            {
+                let mut shared = lock(&self.shared);
+                shared.frame = first;
+                shared.state.failed = None;
+                shared.state.silent = silent;
+                shared.state.waveform_done = true;
+            }
+
+            loop {
+                let wait = match (&ahead, playing) {
+                    (Some((due, _)), true) => {
+                        let now = clock.1 + clock.0.elapsed().as_secs_f64();
+                        Duration::from_secs_f64((due - now).clamp(0., 0.04))
+                    }
+                    (None, true) => Duration::ZERO,
+                    (_, false) => Duration::from_millis(40),
+                };
+                let mut wanted_seek = None;
+                let mut message = self.inbox.recv_timeout(wait);
+                // A drag along the track asks for many places, and only the
+                // newest one matters.
+                loop {
+                    match message {
+                        Ok(Message::Play) => {
+                            if poster || ended {
+                                wanted_seek = Some(0.);
+                            }
+                            playing = true;
+                            clock = (Instant::now(), position);
+                        }
+                        Ok(Message::Pause) => playing = false,
+                        Ok(Message::Seek(seconds)) => wanted_seek = Some(seconds),
+                        Ok(Message::Volume(volume)) => {
+                            lock(&self.shared).state.volume = volume.clamp(0., 1.);
+                        }
+                        Ok(Message::Engine(_)) => {}
+                        Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                        Err(RecvTimeoutError::Timeout) => break,
+                    }
+                    message = self.inbox.try_recv().map_err(|_| RecvTimeoutError::Timeout);
+                }
+
+                let mut newest = None;
+                if let Some(seconds) = wanted_seek {
+                    let seconds = seconds.clamp(0., duration);
+                    poster = false;
+                    ended = false;
+                    ahead = None;
+                    newest = pictures.frame_at(seconds);
+                    position = seconds;
+                    clock = (Instant::now(), seconds);
+                }
+                if playing {
+                    let now = clock.1 + clock.0.elapsed().as_secs_f64();
+                    position = now.min(duration);
+                    let mut read = 0;
+                    loop {
+                        if ahead.is_none() {
+                            ahead = pictures.next();
+                            read += 1;
+                        }
+                        let Some((due, frame)) = ahead.take() else {
+                            playing = false;
+                            ended = true;
+                            position = duration;
+                            break;
+                        };
+                        if due > now {
+                            ahead = Some((due, frame));
+                            break;
+                        }
+                        newest = Some(frame);
+                        // A decoder slower than the film: the clock waits
+                        // for it, so the list of commands is still heard.
+                        if read >= 3 {
+                            clock = (Instant::now(), due);
+                            position = due;
+                            break;
+                        }
+                    }
+                }
+
+                let mut shared = lock(&self.shared);
+                if newest.is_some() {
+                    shared.frame = newest;
+                }
+                let state = &mut shared.state;
+                state.loaded = true;
+                state.has_video = true;
+                state.duration = duration;
+                state.position = if poster { 0. } else { position };
+                state.seeking = false;
+                state.ended = ended;
+                state.playing = playing;
+            }
+        }
+    }
+
     /// The slow, optional parts: the cover and the waveform of an audio file.
     /// They get a thread of their own so that play and pause never wait.
     fn start_extras(&self, has_video: bool) {
@@ -564,6 +721,232 @@ impl Surface {
             })
         }
     }
+}
+
+/// What a look for the picture of a video found.
+enum Opened {
+    Ready(Pictures),
+    /// There is a picture, and no decoder for it. Its codec by name, or
+    /// nothing where the name is not known.
+    NoDecoder(String),
+    Nothing,
+}
+
+/// The picture of a video, read a frame at a time with no sound beside it.
+struct Pictures {
+    reader: IMFSourceReader,
+    width: u32,
+    height: u32,
+    /// Rows come bottom first where the buffer cannot say so itself.
+    upwards: bool,
+    /// In seconds.
+    duration: f64,
+    /// The codec of the sound that is left out, by name where it has one.
+    /// `None` for a video that has no sound.
+    sound: Option<String>,
+}
+
+impl Pictures {
+    unsafe fn open(path: &Path) -> Opened {
+        unsafe {
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let codec_of = |reader: &IMFSourceReader, stream: u32| {
+                let native = reader.GetNativeMediaType(stream, 0).ok()?;
+                let subtype = native.GetGUID(&MF_MT_SUBTYPE).ok()?;
+                Some((native, crate::details::codec(&format!("{subtype:?}"))))
+            };
+            let mut attributes = None;
+            let reader = MFCreateAttributes(&mut attributes, 1)
+                .and_then(|()| attributes.ok_or_else(windows::core::Error::empty))
+                .and_then(|attributes| {
+                    // Lets the reader turn what a decoder gives into pixels
+                    // of the kind and the size asked for.
+                    attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+                    MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
+                });
+            let Ok(reader) = reader else {
+                return Opened::Nothing;
+            };
+            let Some((native, codec)) = codec_of(&reader, video) else {
+                return Opened::Nothing;
+            };
+            let sound = codec_of(&reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
+                .map(|(_, codec)| codec);
+            let selected = reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .and_then(|()| reader.SetStreamSelection(video, true));
+            if selected.is_err() {
+                return Opened::Nothing;
+            }
+
+            let size = native.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+            let fitted = fit((size >> 32) as u32, size as u32, FRAME_BOX);
+            let ask = |size: Option<(u32, u32)>| -> windows::core::Result<()> {
+                let wanted = MFCreateMediaType()?;
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                if let Some((width, height)) = size {
+                    wanted.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
+                }
+                reader.SetCurrentMediaType(video, None, &wanted)
+            };
+            // Scaled down where the reader will do it, and whole where not.
+            if fitted.is_none_or(|size| ask(Some(size)).is_err()) && ask(None).is_err() {
+                return Opened::NoDecoder(codec);
+            }
+            let mut pictures = Self {
+                reader,
+                width: 0,
+                height: 0,
+                upwards: false,
+                duration: 0.,
+                sound,
+            };
+            if !pictures.read_shape() {
+                return Opened::NoDecoder(codec);
+            }
+            let length = pictures
+                .reader
+                .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+                .map(|length| PropVariantToInt64WithDefault(&length, 0))
+                .unwrap_or(0);
+            pictures.duration = (length as f64 / 10_000_000.).max(0.);
+            Opened::Ready(pictures)
+        }
+    }
+
+    /// Takes the size of a frame from the reader, which may change it in
+    /// the middle of a file.
+    unsafe fn read_shape(&mut self) -> bool {
+        unsafe {
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let Ok(actual) = self.reader.GetCurrentMediaType(video) else {
+                return false;
+            };
+            let size = actual.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+            self.width = (size >> 32) as u32;
+            self.height = size as u32;
+            self.upwards = actual
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .is_ok_and(|stride| (stride as i32) < 0);
+            self.width > 0 && self.height > 0
+        }
+    }
+
+    /// The next frame and the moment it belongs to, in seconds. `None` at
+    /// the end of the video, and where it cannot be read any further.
+    unsafe fn next(&mut self) -> Option<(f64, Frame)> {
+        unsafe {
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            // A read may come back with news and no frame.
+            for _ in 0..8 {
+                let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+                self.reader
+                    .ReadSample(
+                        video,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut time),
+                        Some(&mut sample),
+                    )
+                    .ok()?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                    && !self.read_shape()
+                {
+                    return None;
+                }
+                if let Some(sample) = sample {
+                    let buffer = sample.ConvertToContiguousBuffer().ok()?;
+                    return Some((time as f64 / 10_000_000., self.copy(&buffer)?));
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return None;
+                }
+            }
+            None
+        }
+    }
+
+    /// The frame on show at `seconds`. A reader lands on the key frame
+    /// before the place asked for, so the frames up to it are read past.
+    unsafe fn frame_at(&mut self, seconds: f64) -> Option<Frame> {
+        unsafe {
+            let position = PROPVARIANT::from((seconds * 10_000_000.) as i64);
+            self.reader
+                .SetCurrentPosition(&GUID::zeroed(), &position)
+                .ok()?;
+            let mut found = None;
+            for _ in 0..SEEK_READS_AT_MOST {
+                let Some((time, frame)) = self.next() else {
+                    break;
+                };
+                found = Some(frame);
+                if time + 0.02 >= seconds {
+                    break;
+                }
+            }
+            found
+        }
+    }
+
+    unsafe fn copy(&self, buffer: &IMFMediaBuffer) -> Option<Frame> {
+        unsafe {
+            let row = self.width as usize * 4;
+            let rows = self.height as usize;
+            let mut bgra = Vec::with_capacity(row * rows);
+            if let Ok(flat) = buffer.cast::<IMF2DBuffer>() {
+                // The top row and the way to the next one, which is
+                // backwards in a picture kept bottom row first.
+                let (mut top, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
+                flat.Lock2D(&mut top, &mut pitch).ok()?;
+                if !top.is_null() && pitch.unsigned_abs() as usize >= row {
+                    for line in 0..rows as isize {
+                        let start = top.offset(line * pitch as isize);
+                        bgra.extend_from_slice(std::slice::from_raw_parts(start, row));
+                    }
+                }
+                let _ = flat.Unlock2D();
+            } else {
+                let (mut data, mut size) = (std::ptr::null_mut(), 0u32);
+                buffer.Lock(&mut data, None, Some(&mut size)).ok()?;
+                let bytes = std::slice::from_raw_parts(data, size as usize);
+                if bytes.len() >= row * rows {
+                    let lines = bytes.chunks_exact(row).take(rows);
+                    if self.upwards {
+                        lines.rev().for_each(|line| bgra.extend_from_slice(line));
+                    } else {
+                        lines.for_each(|line| bgra.extend_from_slice(line));
+                    }
+                }
+                let _ = buffer.Unlock();
+            }
+            if bgra.len() != row * rows {
+                return None;
+            }
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            Some(Frame {
+                width: self.width,
+                height: self.height,
+                bgra,
+            })
+        }
+    }
+}
+
+/// A sentence with the name of a codec in it, kept for as long as Estiba
+/// runs. There are only so many codecs, so only so many sentences.
+fn kept(sentence: String) -> &'static str {
+    static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = kept.iter().find(|known| **known == sentence) {
+        return known;
+    }
+    let sentence: &'static str = sentence.leak();
+    kept.push(sentence);
+    sentence
 }
 
 /// The largest size with the same shape that fits in `inside`, never larger
@@ -825,6 +1208,14 @@ mod tests {
         assert_eq!(fit(640, 360, (1280, 720)), Some((640, 360)));
         assert_eq!(fit(641, 361, (1280, 720)), Some((640, 360)));
         assert_eq!(fit(0, 360, (1280, 720)), None);
+    }
+
+    #[test]
+    fn a_sentence_is_kept_once() {
+        let first = kept("Windows has no decoder for Tide video.".to_string());
+        let second = kept("Windows has no decoder for Tide video.".to_string());
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(first, "Windows has no decoder for Tide video.");
     }
 
     #[test]
