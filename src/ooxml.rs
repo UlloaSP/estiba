@@ -243,7 +243,7 @@ fn styles(xml: &str) -> HashMap<String, Style> {
                             *level = number(attributes, "w:val");
                         }
                     }
-                    "w:rPrChange" | "w:pPrChange" => tokens.skip(name),
+                    "w:rPrChange" | "w:pPrChange" => tokens.skip_past(name),
                     name => {
                         if let Some(mark) = mark_of(name) {
                             if on(attributes, "w:val") {
@@ -358,7 +358,9 @@ fn numbering(xml: &str) -> Numbering {
                 kind = value(attributes, "w:abstractNumId").map(|id| id.into_owned());
                 list = None;
                 if let Some(kind) = &kind {
-                    found.kinds.insert(kind.clone(), (0..9).map(Level::of).collect());
+                    found
+                        .kinds
+                        .insert(kind.clone(), (0..9).map(Level::of).collect());
                 }
             }
             "w:num" => {
@@ -427,8 +429,8 @@ impl Numbering {
         let levels = self.kinds.get(kind)?;
         let start = |level: usize| starts.get(&level).copied().unwrap_or(levels[level].start);
         let counts = self.counts.entry(list.to_string()).or_default();
-        for above in 0..level {
-            counts[above].get_or_insert_with(|| start(above));
+        for (above, count) in counts[..level].iter_mut().enumerate() {
+            count.get_or_insert_with(|| start(above));
         }
         counts[level] = Some(match counts[level] {
             Some(count) => count + 1,
@@ -763,7 +765,10 @@ impl<R: Read + Seek> Word<'_, R> {
             // The same name is a tab stop in the properties of a paragraph.
             "w:tab" if self.run.is_some() && !self.in_run_properties => self.write("    "),
             "w:br" | "w:cr" => {
-                if !matches!(val().as_deref(), Some("page" | "column")) {
+                if !matches!(
+                    value(attributes, "w:type").as_deref(),
+                    Some("page" | "column")
+                ) {
                     self.write("\n");
                 }
             }
@@ -916,7 +921,7 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
                 "mc:Fallback" | "w:del" | "w:moveFrom" | "w:rPrChange" | "w:pPrChange"
                     if !closed =>
                 {
-                    tokens.skip(name)
+                    tokens.skip_past(name)
                 }
                 name => word.open(name, attributes, closed),
             },
@@ -1066,12 +1071,16 @@ fn cell_text(written: &str, shown: Shown, from_1904: bool) -> String {
 
 /// The column and the row a cell says it is at: "BC12" is (55, 12).
 fn place(reference: &str) -> Option<(u32, u32)> {
-    let digits = reference.find(|letter: char| letter.is_ascii_digit())?;
-    let column = reference[..digits].bytes().try_fold(0u32, |column, letter| {
-        letter
-            .is_ascii_alphabetic()
-            .then(|| column * 26 + u32::from(letter.to_ascii_uppercase() - b'A') + 1)
-    })?;
+    let digits = reference
+        .find(|letter: char| letter.is_ascii_digit())
+        .filter(|digits| *digits > 0)?;
+    let column = reference[..digits]
+        .bytes()
+        .try_fold(0u32, |column, letter| {
+            letter
+                .is_ascii_alphabetic()
+                .then(|| column * 26 + u32::from(letter.to_ascii_uppercase() - b'A') + 1)
+        })?;
     Some((column, reference[digits..].parse().ok()?))
 }
 
@@ -1111,7 +1120,8 @@ fn rows_of(
                     if stop.load(Ordering::Relaxed) {
                         return None;
                     }
-                    if rows.len() >= MOST_ROWS && rows.last().is_some_and(|(_, row)| !row.is_empty())
+                    if rows.len() >= MOST_ROWS
+                        && rows.last().is_some_and(|(_, row)| !row.is_empty())
                     {
                         cut = true;
                         break;
@@ -1176,7 +1186,7 @@ fn shared_texts(xml: &str, last: usize) -> Vec<String> {
     let mut found = Vec::new();
     let mut text = String::new();
     let mut taking = false;
-    let mut spoken = 0;
+    let mut spoken = 0u32;
     for token in Tokens::new(xml) {
         match token {
             Token::Open { name, closed, .. } => match local(name) {
@@ -1225,7 +1235,8 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
         };
         match local(name) {
             "workbookPr" => {
-                from_1904 = attribute(attributes, "date1904").is_some() && on(attributes, "date1904")
+                from_1904 =
+                    attribute(attributes, "date1904").is_some() && on(attributes, "date1904")
             }
             "sheet" => {
                 let hidden = value(attributes, "state").is_some_and(|state| state != "visible");
@@ -1262,8 +1273,16 @@ fn workbook<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let first = rows.iter().flat_map(|(_, cells)| cells).map(|cell| cell.0).min()?;
-    let last = rows.iter().flat_map(|(_, cells)| cells).map(|cell| cell.0).max()?;
+    let first = rows
+        .iter()
+        .flat_map(|(_, cells)| cells)
+        .map(|cell| cell.0)
+        .min()?;
+    let last = rows
+        .iter()
+        .flat_map(|(_, cells)| cells)
+        .map(|cell| cell.0)
+        .max()?;
     let shown = (last - first + 1).min(MOST_COLUMNS as u32);
     let mut page = Page {
         blocks: Vec::new(),
@@ -1360,7 +1379,7 @@ fn slide<R: Read + Seek>(
                 attributes,
                 closed,
             } => match name {
-                "mc:Fallback" if !closed => tokens.skip(name),
+                "mc:Fallback" if !closed => tokens.skip_past(name),
                 "p:sp" => {
                     shape = Some(Shape {
                         holds: Holds::Other,
@@ -1850,12 +1869,12 @@ mod tests {
             <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
             <Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/>
             <Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>"#;
-        let styles = r#"<styleSheet><numFmts>
+        let styles = r##"<styleSheet><numFmts>
             <numFmt numFmtId="164" formatCode="yyyy\-mm\-dd\ hh:mm"/>
             <numFmt numFmtId="165" formatCode="#,##0.00 &quot;days&quot;"/></numFmts>
             <cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
             <cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/>
-                <xf numFmtId="9"/><xf numFmtId="165"/></cellXfs></styleSheet>"#;
+                <xf numFmtId="9"/><xf numFmtId="165"/></cellXfs></styleSheet>"##;
         let shared = r#"<sst><si><t>Name</t></si><si><r><t>Ri</t></r><r><t>ch</t></r>
             <rPh><t>spoken</t></rPh></si><si><t>unused</t></si></sst>"#;
         let sheet = r#"<worksheet><sheetData>
@@ -1913,7 +1932,9 @@ mod tests {
     fn a_long_or_wide_sheet_shows_its_start() {
         let mut sheet = String::from("<worksheet><sheetData>");
         for row in 1..=MOST_ROWS + 5 {
-            sheet.push_str(&format!("<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c></row>"));
+            sheet.push_str(&format!(
+                "<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c></row>"
+            ));
         }
         sheet.push_str("</sheetData></worksheet>");
         let wide = "<worksheet><sheetData><row><c r=\"C1\"><v>1</v></c><c r=\"AZ1\"><v>2</v></c>\
@@ -2003,7 +2024,10 @@ mod tests {
             ("ppt/_rels/presentation.xml.rels", relations.as_bytes()),
             ("ppt/slides/slide1.xml", second.as_bytes()),
             ("ppt/slides/slide2.xml", first.as_bytes()),
-            ("ppt/slides/_rels/slide2.xml.rels", slide_relations.as_bytes()),
+            (
+                "ppt/slides/_rels/slide2.xml.rels",
+                slide_relations.as_bytes(),
+            ),
             ("ppt/media/photo.jpeg", b"jpeg"),
         ]);
         let page = presentation(&mut package, &going()).unwrap();
@@ -2043,10 +2067,7 @@ mod tests {
         assert_eq!(rows[0][1].text, "v");
         assert_eq!(parts[6], &Part::Heading(2, Rich::plain("Slide 2".into())));
         assert_eq!(
-            page.blocks[7..]
-                .iter()
-                .map(paragraph)
-                .collect::<Vec<_>>(),
+            page.blocks[7..].iter().map(paragraph).collect::<Vec<_>>(),
             vec![
                 (1, Some(Marker::Number(1)), "Step"),
                 (1, Some(Marker::Number(2)), "Next")
@@ -2056,9 +2077,18 @@ mod tests {
 
     #[test]
     fn a_part_is_found_from_the_one_that_points_at_it() {
-        assert_eq!(beside("word/document.xml", "media/a.png"), "word/media/a.png");
-        assert_eq!(beside("ppt/slides/slide1.xml", "../media/a.png"), "ppt/media/a.png");
-        assert_eq!(beside("xl/workbook.xml", "/xl/worksheets/s.xml"), "xl/worksheets/s.xml");
+        assert_eq!(
+            beside("word/document.xml", "media/a.png"),
+            "word/media/a.png"
+        );
+        assert_eq!(
+            beside("ppt/slides/slide1.xml", "../media/a.png"),
+            "ppt/media/a.png"
+        );
+        assert_eq!(
+            beside("xl/workbook.xml", "/xl/worksheets/s.xml"),
+            "xl/worksheets/s.xml"
+        );
         assert!(decodable("x/IMAGE.JPG") && !decodable("x/image.emf") && !decodable("png"));
     }
 }

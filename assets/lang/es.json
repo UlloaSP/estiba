@@ -446,6 +446,8 @@
   "Windows could not read the text of this document.": "Windows no pudo leer el texto de este documento.",
   "This document asks for a password.": "Este documento pide una contraseña.",
   "This document has no text.": "Este documento no tiene texto.",
+  "The first of {} sheets.": "La primera de {} hojas.",
+  "Slide {}": "Diapositiva {}",
   "Stopped.": "Detenido.",
   "Nothing was copied.": "No se copió nada.",
   "Nothing was moved.": "No se movió nada.",

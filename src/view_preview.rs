@@ -213,7 +213,7 @@ fn page_table(rows: &[Vec<Rich>], id: usize) -> (Stateful<Div>, f32) {
             .when(row == 0, |row| row.font_weight(FontWeight::SEMIBOLD))
             .children(wanted.iter().enumerate().map(|(column, width)| {
                 div()
-                    .flex_grow()
+                    .flex_grow(*width)
                     .flex_basis(scaled(*width))
                     .min_w(scaled(width.min(104.)))
                     .overflow_hidden()
@@ -380,13 +380,7 @@ fn page_block(block: &Block, first: bool, last: bool) -> Div {
                     .max_w(px(picture.width.max(1.)))
                     .aspect_ratio(picture.width.max(1.) / picture.height.max(1.))
                     .relative()
-                    .child(
-                        img(drawn.clone())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                    ),
+                    .child(img(drawn.clone()).absolute().top_0().left_0().size_full()),
             ),
             _ => div(),
         },

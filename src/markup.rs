@@ -81,7 +81,7 @@ impl<'a> Tokens<'a> {
 
     /// Goes past everything inside the element that was just opened, other
     /// elements of the same name included, and past its closing tag.
-    pub fn skip(&mut self, name: &str) {
+    pub fn skip_past(&mut self, name: &str) {
         let mut depth = 1;
         for token in self.by_ref() {
             match token {
@@ -331,9 +331,9 @@ pub fn windows_1252(byte: u8) -> char {
     const HIGH: [char; 32] = [
         '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
         '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}',
-        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}',
-        '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}',
-        '\u{9d}', '\u{17e}', '\u{178}',
+        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}',
+        '\u{178}',
     ];
     match byte {
         0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
@@ -345,13 +345,14 @@ pub fn windows_1252(byte: u8) -> char {
 /// and Windows-1252 when it is neither.
 pub fn text_of(bytes: &[u8]) -> String {
     let wide = |big: bool| {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
             .map(|pair| {
                 if big {
-                    u16::from_be_bytes([pair[0], pair[1]])
+                    u16::from_be_bytes(*pair)
                 } else {
-                    u16::from_le_bytes([pair[0], pair[1]])
+                    u16::from_le_bytes(*pair)
                 }
             })
             .collect();
@@ -419,7 +420,7 @@ mod tests {
         assert_eq!(tokens.next(), Some(Token::Text("after")));
         let mut tokens = Tokens::new("<a><a>in</a>still</a>out");
         tokens.next();
-        tokens.skip("a");
+        tokens.skip_past("a");
         assert_eq!(tokens.next(), Some(Token::Text("out")));
     }
 
@@ -438,7 +439,9 @@ mod tests {
     #[test]
     fn entities_are_read_and_unknown_ones_left() {
         assert_eq!(
-            decoded("a &lt; b &amp;&amp; caf&eacute; &#233;&#xE9; &#150; &nbsp;&copy; &bogus; & &#;"),
+            decoded(
+                "a &lt; b &amp;&amp; caf&eacute; &#233;&#xE9; &#150; &nbsp;&copy; &bogus; & &#;"
+            ),
             "a < b && caf\u{e9} \u{e9}\u{e9} \u{2013} \u{a0}\u{a9} &bogus; & &#;"
         );
         assert_eq!(decoded("&amp"), "&");
@@ -447,7 +450,10 @@ mod tests {
     #[test]
     fn bytes_become_text_whatever_they_are_written_in() {
         assert_eq!(text_of("\u{feff}caf\u{e9}".as_bytes()), "caf\u{e9}");
-        assert_eq!(text_of(&[b'c', b'a', b'f', 0xe9, 0x93]), "caf\u{e9}\u{201c}");
+        assert_eq!(
+            text_of(&[b'c', b'a', b'f', 0xe9, 0x93]),
+            "caf\u{e9}\u{201c}"
+        );
         let mut cut = "a".repeat(100).into_bytes();
         cut.push(0xc3);
         assert!(text_of(&cut).ends_with("a\u{fffd}"));

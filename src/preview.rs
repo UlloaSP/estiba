@@ -192,9 +192,7 @@ fn page_picture(source: &Source) -> Option<(Arc<RenderImage>, (u32, u32))> {
             use std::os::windows::fs::MetadataExt as _;
             let about = std::fs::metadata(path).ok()?;
             // Reading a file that is kept in the cloud would download it.
-            if about.file_attributes() & NOT_ON_THIS_DISK != 0
-                || about.len() > PAGE_PICTURE_BYTES
-            {
+            if about.file_attributes() & NOT_ON_THIS_DISK != 0 || about.len() > PAGE_PICTURE_BYTES {
                 return None;
             }
             read = std::fs::read(path).ok()?;
@@ -253,7 +251,8 @@ fn with_pictures(blocks: Vec<Block>, stop: &AtomicBool) -> Vec<Block> {
                     .then_some(block);
             };
             let kept = drawn.size(0);
-            pixels += u64::from(kept.width.0.unsigned_abs()) * u64::from(kept.height.0.unsigned_abs());
+            pixels +=
+                u64::from(kept.width.0.unsigned_abs()) * u64::from(kept.height.0.unsigned_abs());
             // The size the document gives, or the missing side of it, or
             // the one the picture has.
             let (wide, tall) = (size.0 as f32, size.1 as f32);

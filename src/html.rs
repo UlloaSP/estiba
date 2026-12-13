@@ -45,10 +45,48 @@ const UNSEEN: [&str; 13] = [
 ];
 /// Tags that start on a line of their own and end the paragraph before.
 const BLOCKS: [&str; 42] = [
-    "address", "article", "aside", "blockquote", "body", "caption", "center", "dd", "details",
-    "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
-    "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "menu", "nav", "ol", "p",
-    "pre", "section", "summary", "table", "td", "th", "tr", "ul", "dialog",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "li",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "summary",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+    "dialog",
 ];
 const KINDS: usize = 6;
 
@@ -384,10 +422,11 @@ impl Reader<'_> {
 
     fn end_row(&mut self) {
         self.end_cell();
-        if let Some(table) = self.tables.last_mut()
-            && table.row.iter().any(|cell| !cell.text.is_empty())
-        {
-            table.rows.push(std::mem::take(&mut table.row));
+        if let Some(table) = self.tables.last_mut() {
+            let row = std::mem::take(&mut table.row);
+            if row.iter().any(|cell| !cell.text.is_empty()) {
+                table.rows.push(row);
+            }
         }
     }
 
@@ -465,7 +504,8 @@ impl Reader<'_> {
             }
             "li" => {
                 self.paragraph();
-                let asked = attribute(attributes, "value").and_then(|value| value.trim().parse().ok());
+                let asked =
+                    attribute(attributes, "value").and_then(|value| value.trim().parse().ok());
                 self.marker = Some(match self.lists.last_mut() {
                     Some(List {
                         counted: Some(kind),
@@ -624,7 +664,9 @@ impl Reader<'_> {
             "dt" | "dd" => self.open_above(&["dt", "dd"], &["dl"]),
             "tr" => self.open_above(&["tr"], &["table"]),
             "td" | "th" => self.open_above(&CELLS, &["tr", "table"]),
-            "thead" | "tbody" | "tfoot" => self.open_above(&["thead", "tbody", "tfoot"], &["table"]),
+            "thead" | "tbody" | "tfoot" => {
+                self.open_above(&["thead", "tbody", "tfoot"], &["table"])
+            }
             name if BLOCKS.contains(&name) => {
                 self.open_above(&["p"], &["td", "th", "li", "blockquote", "div", "table"])
             }
@@ -903,7 +945,10 @@ mod tests {
         let Part::Picture(beside) = &read[3] else {
             panic!("{read:?}");
         };
-        assert_eq!(beside.source, Source::File(folder.join("pics").join("a b.PNG")));
+        assert_eq!(
+            beside.source,
+            Source::File(folder.join("pics").join("a b.PNG"))
+        );
         assert_eq!(beside.height, 30.);
         assert_eq!(read[4], plain("far"));
         let Part::Picture(above) = &read[5] else {
@@ -919,7 +964,12 @@ mod tests {
     fn a_page_that_is_not_well_formed_is_read_all_the_same() {
         assert_eq!(
             parts("<p>one<p>two</b></p></div><div>three<span>four</div>five<svg><text>no</svg>six"),
-            vec![plain("one"), plain("two"), plain("threefour"), plain("fivesix")]
+            vec![
+                plain("one"),
+                plain("two"),
+                plain("threefour"),
+                plain("fivesix")
+            ]
         );
         assert_eq!(parts("<b>never closed <i>and cut"), {
             let mut pen = Pen::default();
@@ -929,7 +979,10 @@ mod tests {
             pen.push("and cut");
             vec![Part::Paragraph(pen.take())]
         });
-        assert_eq!(parts("<head><meta charset=utf-8><p>no body tag"), vec![plain("no body tag")]);
+        assert_eq!(
+            parts("<head><meta charset=utf-8><p>no body tag"),
+            vec![plain("no body tag")]
+        );
         assert_eq!(parts("a < b and <3 & c"), vec![plain("a < b and <3 & c")]);
         assert_eq!(parts(""), vec![]);
     }
@@ -943,7 +996,10 @@ mod tests {
 
     #[test]
     fn what_a_page_carries_is_decoded() {
-        assert_eq!(base64("aGVsbG8gd29ybGQ=").as_deref(), Some(&b"hello world"[..]));
+        assert_eq!(
+            base64("aGVsbG8gd29ybGQ=").as_deref(),
+            Some(&b"hello world"[..])
+        );
         assert_eq!(base64("aGVs\nbG8").as_deref(), Some(&b"hello"[..]));
         assert_eq!(base64("a*b"), None);
         assert_eq!(unescaped("a%20b%2"), b"a b%2");
