@@ -5264,6 +5264,8 @@ impl Estiba {
             }
             "," if self.pdf.is_some() => self.turn_page(-1),
             "." if self.pdf.is_some() => self.turn_page(1),
+            "," if self.previews.slides().is_some() => self.turn_slide(-1),
+            "." if self.previews.slides().is_some() => self.turn_slide(1),
             "," if self.previews.hex.is_some() => self.hex_page(-1),
             "." if self.previews.hex.is_some() => self.hex_page(1),
             "," if self.previews.has_page() => self.document_page(-1.),

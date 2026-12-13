@@ -1,6 +1,7 @@
 //! The previews that have a module of their own: the bytes of a file, the
 //! checksums of one, a picture only Windows decodes, and a document: a page
-//! of Markdown, the text of an Office file, the specimen of a font.
+//! of Markdown, the text of an Office file, the specimen of a font. The
+//! slides of a presentation are in `view_slides`.
 
 use std::{rc::Rc, sync::atomic::Ordering};
 

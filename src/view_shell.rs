@@ -1006,6 +1006,17 @@ impl Estiba {
                 ("/", en!("Filter")),
                 ("F5", en!("Look again")),
             ],
+            Mode::Browse
+                if self.wide && self.previews.slides().is_some_and(|slides| slides > 1) =>
+            {
+                &[
+                    ("Esc", en!("Back to the lists")),
+                    (", .", en!("Previous, next slide")),
+                    ("↑ ↓", en!("Other files")),
+                    ("I", en!("Details")),
+                    ("M", en!("Mark for deletion")),
+                ]
+            }
             Mode::Browse if self.wide && on_page => &[
                 ("Esc", en!("Back to the lists")),
                 ("C", source),
@@ -1081,6 +1092,16 @@ impl Estiba {
             ],
             Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
                 (", .", en!("Back, forward in the bytes")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("#", en!("Checksums")),
+                ("M", en!("Mark for deletion")),
+                ("Space", en!("Select")),
+                ("F2", en!("Rename")),
+                ("/", en!("Filter")),
+            ],
+            Mode::Browse if self.previews.slides().is_some_and(|slides| slides > 1) => &[
+                (", .", en!("Previous, next slide")),
                 ("F", en!("Fill the window")),
                 ("I", en!("Details")),
                 ("#", en!("Checksums")),

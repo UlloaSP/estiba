@@ -1,9 +1,10 @@
 //! An Office document as a page: Word, Excel and PowerPoint files old and
 //! new, their OpenDocument cousins, and RTF. Without GPUI.
 //!
-//! The zipped kinds of today (docx, xlsx, pptx) are read by `ooxml`, and the
+//! The zipped kinds of today (docx, xlsx) are read by `ooxml`, and the
 //! OpenDocument texts and spreadsheets by `odf`, with their headings, lists,
-//! tables and pictures. The rest, and a file those make nothing of, are
+//! tables and pictures, and a presentation (pptx, odp) is read into slides
+//! by `pptx` and `odp`. The rest, and a file those make nothing of, are
 //! read as Windows reads them for its own search: it
 //! ships a filter for each of these kinds, and gives the words and where a
 //! paragraph ends. Nothing of the look of the document comes with them.
@@ -34,7 +35,8 @@ use windows::{
 use crate::{
     lang::en,
     markdown::{Block, Part, Rich},
-    odf, ooxml,
+    odf, odp, ooxml, pptx,
+    slides::Deck,
 };
 
 pub const UNREADABLE: &str = en!("Windows could not read the text of this document.");
@@ -72,7 +74,12 @@ pub fn reads(name: &str) -> bool {
                 | "ppt"
                 | "pptx"
                 | "pptm"
+                | "ppsx"
+                | "ppsm"
+                | "potx"
+                | "potm"
                 | "odp"
+                | "otp"
         )
     })
 }
@@ -132,6 +139,17 @@ impl Gathered {
     fn done(mut self) -> Text {
         self.end_paragraph();
         self.text
+    }
+}
+
+/// The slides of a presentation of a kind that is read here. `None` for any
+/// other file, and for one that is not what its name says.
+pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => pptx::read(path, stop),
+        "odp" | "otp" => odp::read(path, stop),
+        _ => None,
     }
 }
 
@@ -286,6 +304,7 @@ mod tests {
     #[test]
     fn documents_are_known_by_their_names() {
         assert!(reads("Report.DOCX") && reads("sums.ods") && reads("talk.ppt"));
+        assert!(reads("talk.odp") && reads("Template.OTP") && reads("show.ppsx"));
         assert!(!reads("notes.txt") && !reads("docx"));
     }
 }
