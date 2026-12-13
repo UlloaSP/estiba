@@ -143,6 +143,7 @@ impl Estiba {
                 .rounded_t(px(6.))
                 .text_color(c(if active { TEXT } else { TEXT_2 }))
                 .when(active, |tab| tab.bg(c(DECK)))
+                .cursor_pointer()
                 .when(!active, |tab| tab.hover(|style| style.bg(c(TAB_HOVER))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mode = Mode::Browse;
@@ -161,6 +162,7 @@ impl Estiba {
                             .items_center()
                             .justify_center()
                             .rounded(px(3.))
+                            .cursor_pointer()
                             .hover(|style| style.bg(c(RAISED)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -229,6 +231,7 @@ impl Estiba {
                     .items_center()
                     .justify_center()
                     .rounded_t(px(6.))
+                    .cursor_pointer()
                     .hover(|style| style.bg(c(TAB_HOVER)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.mode = Mode::Browse;
@@ -721,6 +724,7 @@ impl Estiba {
                             .rounded(px(3.))
                             .invisible()
                             .group_hover(group, |style| style.visible())
+                            .cursor_pointer()
                             .hover(|style| style.bg(c(RAISED)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -767,6 +771,7 @@ impl Estiba {
                             .rounded(px(3.))
                             .invisible()
                             .group_hover(group, |style| style.visible())
+                            .cursor_pointer()
                             .hover(|style| style.bg(c(RAISED)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -962,6 +967,12 @@ impl Estiba {
                 ("/", en!("Filter")),
                 ("F5", en!("Look again")),
             ],
+            Mode::Browse if self.wide && !on_picture => &[
+                ("Esc", en!("Back to the lists")),
+                ("↑ ↓", en!("Other files")),
+                ("I", en!("Details")),
+                ("M", en!("Mark for deletion")),
+            ],
             Mode::Browse if !self.jobs.is_empty() => &[
                 ("Esc", en!("Stop")),
                 ("Ctrl+J", en!("Copies")),
@@ -980,12 +991,16 @@ impl Estiba {
                 ),
                 (", .", en!("Back, forward 10 s")),
                 ("- +", en!("Volume")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
                 ("/", en!("Filter")),
             ],
             Mode::Browse if self.pdf.as_ref().is_some_and(|pdf| pdf.pages > 1) => &[
                 (", .", en!("Previous, next page")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
                 ("F2", en!("Rename")),
@@ -1020,6 +1035,8 @@ impl Estiba {
             ],
             Mode::Browse if self.previews.hex.as_ref().is_some_and(|hex| hex.scrolls()) => &[
                 (", .", en!("Back, forward in the bytes")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
                 ("#", en!("Checksums")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
@@ -1028,6 +1045,9 @@ impl Estiba {
             ],
             Mode::Browse if self.previews.page_scrolls() => &[
                 (", .", en!("Back, forward in the document")),
+                ("F", en!("Fill the window")),
+                ("C", en!("Source")),
+                ("I", en!("Details")),
                 ("#", en!("Checksums")),
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
@@ -1086,6 +1106,9 @@ impl Estiba {
             Mode::Browse => &[
                 ("M", en!("Mark for deletion")),
                 ("Space", en!("Select")),
+                ("F", en!("Fill the window")),
+                ("I", en!("Details")),
+                ("W", en!("Wrap lines")),
                 ("Ctrl+C", en!("Copy")),
                 ("F2", en!("Rename")),
                 ("Z", en!("Compress to zip")),
@@ -1345,8 +1368,9 @@ impl Estiba {
                 .rounded(px(3.))
                 .text_color(c(label))
                 .when(focused, |row| row.bg(c(BONE)))
+                .when(enabled, |row| row.cursor_pointer())
                 .when(enabled && !focused, |row| {
-                    row.cursor_pointer().hover(|style| style.bg(c(HOVER)))
+                    row.hover(|style| style.bg(c(HOVER)))
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if this.action_enabled(action) {

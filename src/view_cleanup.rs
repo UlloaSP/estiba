@@ -249,6 +249,7 @@ impl Estiba {
                         .bg(c(RAISED))
                         .text_size(scaled(12.))
                         .text_color(c(TEXT))
+                        .cursor_pointer()
                         .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -296,6 +297,7 @@ impl Estiba {
                 .items_center()
                 .justify_center()
                 .rounded(px(3.))
+                .cursor_pointer()
                 .hover(move |style| style.bg(c(button_hover)))
                 .child(icon(glyph, 14., secondary))
         };
@@ -541,6 +543,7 @@ impl Estiba {
                 .gap(px(12.))
                 .rounded(px(3.))
                 .when(cursor, |row| row.bg(c(TRAIL)))
+                .cursor_pointer()
                 .when(!cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.cleanup.held.cursor = index;
@@ -885,6 +888,7 @@ impl Estiba {
                         .items_center()
                         .justify_center()
                         .rounded(px(3.))
+                        .cursor_pointer()
                         .hover(move |style| {
                             style.bg(c(if on_bone { METER_TRACK_ON_BONE } else { RAISED }))
                         })
@@ -1175,6 +1179,7 @@ impl Estiba {
                         .bg(c(RAISED))
                         .text_size(scaled(12.))
                         .text_color(c(TEXT))
+                        .cursor_pointer()
                         .hover(|style| style.bg(c(RAISED_HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -1221,6 +1226,7 @@ impl Estiba {
                 .items_center()
                 .justify_center()
                 .rounded(px(3.))
+                .cursor_pointer()
                 .hover(move |style| style.bg(c(button_hover)))
                 .child(icon(glyph, 14., secondary))
         };

@@ -43,6 +43,7 @@ impl Estiba {
                         list_item(
                             div()
                                 .id(("command", index))
+                                .cursor_pointer()
                                 .h(px(row_h()))
                                 .px(px(8.))
                                 .flex()
@@ -73,7 +74,7 @@ impl Estiba {
                                         .text_size(scaled(11.))
                                         .text_color(c(if asking { ON_BONE } else { quiet }))
                                         .when(!on_cursor, |keys| {
-                                            keys.hover(|style| style.bg(c(RAISED)))
+                                            keys.cursor_pointer().hover(|style| style.bg(c(RAISED)))
                                         })
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
@@ -95,7 +96,9 @@ impl Estiba {
                                         .rounded(px(3.))
                                         .when(!changed, |button| button.invisible())
                                         .when(changed && !on_cursor, |button| {
-                                            button.hover(|style| style.bg(c(RAISED)))
+                                            button
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(c(RAISED)))
                                         })
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
