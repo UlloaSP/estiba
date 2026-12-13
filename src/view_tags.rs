@@ -55,6 +55,7 @@ impl Estiba {
                         };
                         let row = div()
                             .id(("tag-row", index))
+                            .cursor_pointer()
                             .h(px(row_h()))
                             .px(px(8.))
                             .flex()

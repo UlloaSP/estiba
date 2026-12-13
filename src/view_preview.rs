@@ -8,20 +8,136 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, ParentElement, ScrollEvent, SharedString, Stateful,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText,
-    UnderlineStyle, canvas, div, img, list, prelude::FluentBuilder, px,
+    UnderlineStyle, canvas, div, img, list, prelude::FluentBuilder, px, relative,
 };
 
 use crate::{
     app::Estiba,
-    files::{self, Entry, format_size, format_time},
+    files::{self, Entry, format_size},
     hex,
     lang::{t, tf},
     markdown::{self, Block, Marker, Part, Rich},
     preview::{DocKind, DocState, Hex, PictureState, Room, Sum, SumState, hex_line_h},
     theme::*,
-    ui::{clipped, icon, meter},
-    view_browse::{message, nothing_to_show, whole},
+    ui::{clipped, icon, meter, tip, tool_button},
+    view_browse::{message, whole},
 };
+
+/// What stands around what a preview shows: the name with its buttons, a
+/// line that says what the file is, and under it, when asked for, all that
+/// is known of it. What the preview shows gets the room that is left.
+pub(crate) struct Around {
+    pub frame: Div,
+    pub head: Div,
+    pub summary: String,
+    pub facts: AnyElement,
+    /// A file with something to show keeps its facts away until asked.
+    pub show_facts: bool,
+    pub sums: Option<AnyElement>,
+    pub actions: AnyElement,
+    /// Whether the buttons stay under what is shown: the ones of the
+    /// Recycle Bin and of an archive do, and the others are in the head.
+    pub keep_actions: bool,
+}
+
+impl Around {
+    /// The name, with the line under it and what goes at its right end.
+    fn top(head: Div, summary: String, right: Option<String>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .child(head)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .text_size(scaled(12.))
+                    .line_height(scaled(16.))
+                    .text_color(c(TEXT_3))
+                    .child(clipped(summary).flex_1())
+                    .children(right.map(|right| div().flex_none().child(right))),
+            )
+    }
+
+    /// With what the file shows in the room between the name and the rest.
+    pub fn show(self, right: Option<String>, content: impl IntoElement) -> AnyElement {
+        self.frame
+            .child(Self::top(self.head, self.summary, right))
+            .child(content)
+            .when(self.show_facts, |frame| {
+                frame.child(
+                    div()
+                        .id("preview-facts")
+                        .flex_none()
+                        .max_h(relative(0.4))
+                        .overflow_y_scroll()
+                        .child(self.facts),
+                )
+            })
+            .children(self.sums)
+            .when(self.keep_actions, |frame| frame.child(self.actions))
+            .into_any_element()
+    }
+
+    /// For a file the preview cannot draw: its icon, why there is nothing
+    /// more, and what is known of it.
+    pub fn nothing(self, entry: &Entry, why: String) -> AnyElement {
+        self.frame
+            .child(self.head)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .size(px(56.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(c(LINE_2))
+                            .child(icon(entry.category.icon(), 24., entry.category.color())),
+                    )
+                    .child(
+                        div()
+                            .max_w(scaled(360.))
+                            .text_center()
+                            .text_color(c(TEXT_2))
+                            .child(why),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(scaled(320.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(self.facts)
+                            .children(self.sums),
+                    )
+                    .child(self.actions),
+            )
+            .into_any_element()
+    }
+
+    /// For what is a list itself: the facts stay, and the list is under them.
+    pub fn list(self, content: impl IntoElement) -> AnyElement {
+        self.frame
+            .child(self.head)
+            .child(self.facts)
+            .child(content)
+            .into_any_element()
+    }
+}
 
 /// A stretch of a page with its bold, slanted, underlined, struck, code and
 /// linked parts.
@@ -340,40 +456,12 @@ fn in_groups(sum: &str) -> String {
 }
 
 impl Estiba {
-    /// The name at the top of the preview. For a file, the button that asks
-    /// for its checksums is beside it.
-    pub fn preview_title(&self, entry: &Entry, cx: &mut Context<Self>) -> Div {
-        let name = div()
-            .flex_1()
-            .min_w_0()
-            .text_size(scaled(15.))
-            .line_height(scaled(20.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(entry.name.clone());
-        div()
-            .flex()
-            .items_start()
-            .gap(px(8.))
-            .child(name)
-            .children(self.checksum_button(cx))
-    }
-
     /// The button that asks for the checksums of the file under the cursor.
     /// A folder has none, and neither has a file kept in the cloud.
     pub fn checksum_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         self.can_checksum().then(|| {
-            div()
-                .id("preview-checksums")
-                .size(scaled(22.))
-                .my(px(-1.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|style| style.bg(c(RAISED)))
-                .child(icon("icons/hash.svg", 14., TEXT_2))
+            tool_button("preview-checksums", "icons/hash.svg", false)
+                .tooltip(tip(t("Checksums"), self.first_key("browse.checksums")))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.checksums(cx);
                     cx.notify();
@@ -469,21 +557,13 @@ impl Estiba {
 
     /// A Markdown file as a page, the text of an Office document, or the
     /// specimen of a font.
-    pub fn render_document(
-        &self,
-        frame: Div,
-        title: impl IntoElement,
-        entry: &Entry,
-        fact_list: impl IntoElement,
-        actions: impl IntoElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub fn render_document(&self, around: Around, entry: &Entry) -> AnyElement {
         let document = self.previews.document.as_ref();
         let Some(document) = document.filter(|document| document.path == entry.path) else {
-            return frame.into_any_element();
+            return around.frame.into_any_element();
         };
         if let DocState::Failed(reason) = document.state {
-            return nothing_to_show(frame, entry, title, reason.into(), fact_list, actions);
+            return around.nothing(entry, reason.into());
         }
         if document.kind == DocKind::Font {
             let room = document.room.clone();
@@ -491,99 +571,63 @@ impl Estiba {
                 DocState::Specimen(picture) => Some(picture.clone()),
                 _ => None,
             };
-            return frame
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(120.))
-                        .rounded(px(4.))
-                        .bg(c(CHROME))
-                        .relative()
-                        .overflow_hidden()
-                        .child(
-                            // Measures the room, which decides where the
-                            // lines of the specimen break.
-                            canvas(
-                                move |bounds, window, _| {
-                                    let measured = (
-                                        f32::from(bounds.size.width).floor(),
-                                        f32::from(bounds.size.height).floor(),
-                                    );
-                                    if room.replace(measured) != measured {
-                                        window.request_animation_frame();
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
+            return around.show(
+                None,
+                div()
+                    .flex_1()
+                    .min_h(px(120.))
+                    .rounded(px(4.))
+                    .bg(c(CHROME))
+                    .relative()
+                    .overflow_hidden()
+                    .child(
+                        // Measures the room, which decides where the
+                        // lines of the specimen break.
+                        canvas(
+                            move |bounds, window, _| {
+                                let measured = (
+                                    f32::from(bounds.size.width).floor(),
+                                    f32::from(bounds.size.height).floor(),
+                                );
+                                if room.replace(measured) != measured {
+                                    window.request_animation_frame();
+                                }
+                            },
+                            |_, _, _, _| {},
                         )
-                        .when_some(picture, |area, picture| area.child(whole(img(picture)))),
-                )
-                .child(title)
-                .child(fact_list)
-                .child(actions)
-                .into_any_element();
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .when_some(picture, |area, picture| area.child(whole(img(picture)))),
+            );
         }
         let (blocks, cut) = match &document.state {
             DocState::Page { blocks, cut } => (blocks.clone(), *cut),
             _ => (Rc::new(Vec::new()), false),
         };
-        let kind = match document.kind {
-            DocKind::Markdown => "Markdown".to_string(),
-            _ => files::kind(entry),
-        };
-        frame
-            .child(title)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap(px(12.))
-                    .text_size(scaled(12.))
-                    .line_height(scaled(16.))
-                    .text_color(c(TEXT_3))
-                    .child(clipped(tf!(
-                        "{}, {}, modified {}",
-                        kind,
-                        format_size(entry.size),
-                        format_time(entry.modified)
-                    )))
-                    .when(cut, |line| {
-                        line.child(div().flex_none().child(t("The start of it")))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded(px(4.))
-                    .bg(c(CHROME))
-                    .overflow_hidden()
-                    .child(
-                        list(document.scroll.clone(), move |index, _, _| {
-                            page_block(&blocks[index], index == 0, index + 1 == blocks.len())
-                                .into_any_element()
-                        })
-                        .size_full(),
-                    ),
-            )
-            .children(self.render_checksums(entry, cx))
-            .into_any_element()
+        around.show(
+            cut.then(|| t("The start of it").to_string()),
+            div()
+                .flex_1()
+                .min_h_0()
+                .rounded(px(4.))
+                .bg(c(CHROME))
+                .overflow_hidden()
+                .child(
+                    list(document.scroll.clone(), move |index, _, _| {
+                        page_block(&blocks[index], index == 0, index + 1 == blocks.len())
+                            .into_any_element()
+                    })
+                    .size_full(),
+                ),
+        )
     }
 
     /// The bytes of a file as lines of offset, hex and text. Only the lines
     /// that fit are drawn: the wheel and the keys change which.
-    pub fn render_hex(
-        &self,
-        frame: Div,
-        title: impl IntoElement,
-        entry: &Entry,
-        hex: &Hex,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub fn render_hex(&self, around: Around, hex: &Hex, cx: &mut Context<Self>) -> AnyElement {
         let per_line = hex.per_line();
         let digits = hex.digits();
         let room = hex.room.clone();
@@ -615,88 +659,62 @@ impl Estiba {
                     .child(text)
             });
 
-        frame
-            .child(title)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .text_size(scaled(12.))
-                    .line_height(scaled(16.))
-                    .text_color(c(TEXT_3))
-                    .child(
-                        clipped(tf!(
-                            "{}, {}, modified {}",
-                            files::kind(entry),
-                            format_size(hex.size),
-                            format_time(entry.modified)
-                        ))
-                        .flex_1(),
-                    )
-                    // Under a kilobyte the size on the left is already exact.
-                    .when(hex.size >= 1024, |line| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .child(files::plural(hex.size, "byte", "bytes")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("hex-preview")
-                    .flex_1()
-                    .min_h_0()
-                    .py(px(8.))
-                    .px(px(10.))
-                    .rounded(px(4.))
-                    .bg(c(CHROME))
-                    .font_family(MONO_FONT)
-                    .text_size(scaled(12.))
-                    .line_height(px(hex_line_h()))
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                        this.hex_wheel(event.delta);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                // Measures the room for the next draw, which
-                                // decides how many bytes go on a line and how
-                                // many lines are read.
-                                canvas(
-                                    move |bounds, window, _| {
-                                        let style = window.text_style();
-                                        let size = style.font_size.to_pixels(window.rem_size());
-                                        let text = window.text_system();
-                                        let advance = text
-                                            .em_advance(text.resolve_font(&style.font()), size)
-                                            .map_or(0., f32::from);
-                                        let measured = Room {
-                                            width: f32::from(bounds.size.width),
-                                            height: f32::from(bounds.size.height),
-                                            advance,
-                                        };
-                                        if room.replace(measured) != measured {
-                                            window.request_animation_frame();
-                                        }
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
+        // Under a kilobyte the size on the left is already exact.
+        let bytes = (hex.size >= 1024).then(|| files::plural(hex.size, "byte", "bytes"));
+        around.show(
+            bytes,
+            div()
+                .id("hex-preview")
+                .flex_1()
+                .min_h_0()
+                .py(px(8.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .bg(c(CHROME))
+                .font_family(MONO_FONT)
+                .text_size(scaled(12.))
+                .line_height(px(hex_line_h()))
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    this.hex_wheel(event.delta);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size_full()
+                        .relative()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            // Measures the room for the next draw, which
+                            // decides how many bytes go on a line and how
+                            // many lines are read.
+                            canvas(
+                                move |bounds, window, _| {
+                                    let style = window.text_style();
+                                    let size = style.font_size.to_pixels(window.rem_size());
+                                    let text = window.text_system();
+                                    let advance = text
+                                        .em_advance(text.resolve_font(&style.font()), size)
+                                        .map_or(0., f32::from);
+                                    let measured = Room {
+                                        width: f32::from(bounds.size.width),
+                                        height: f32::from(bounds.size.height),
+                                        advance,
+                                    };
+                                    if room.replace(measured) != measured {
+                                        window.request_animation_frame();
+                                    }
+                                },
+                                |_, _, _, _| {},
                             )
-                            .children(lines),
-                    ),
-            )
-            .children(self.render_checksums(entry, cx))
-            .into_any_element()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                        .children(lines),
+                ),
+        )
     }
 }

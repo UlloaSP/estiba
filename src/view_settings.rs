@@ -86,6 +86,7 @@ impl Estiba {
                         let on = value == now;
                         div()
                             .id((row.label(), value))
+                            .cursor_pointer()
                             .h(scaled(24.))
                             .px(px(10.))
                             .flex()
@@ -109,6 +110,7 @@ impl Estiba {
             };
             div()
                 .id(("setting", index))
+                .cursor_pointer()
                 .h(px(line))
                 .px(px(10.))
                 .flex()

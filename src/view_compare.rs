@@ -157,6 +157,7 @@ impl Estiba {
                                 .gap(px(8.))
                                 .rounded(px(3.))
                                 .when(on_cursor, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                                .cursor_pointer()
                                 .when(!on_cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     if let Some(comparison) = &mut this.compare {
@@ -223,6 +224,7 @@ impl Estiba {
                 let on = way == comparison.way;
                 div()
                     .id(("compare-way", index))
+                    .cursor_pointer()
                     .h(scaled(22.))
                     .px(px(8.))
                     .flex()

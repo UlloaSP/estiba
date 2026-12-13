@@ -422,6 +422,7 @@ impl Estiba {
                                 .rounded(px(3.))
                                 .when(on_bone, |row| row.bg(c(BONE)))
                                 .when(at_cursor && !on_bone, |row| row.bg(c(RAISED)))
+                                .cursor_pointer()
                                 .when(!at_cursor, |row| row.hover(|style| style.bg(c(HOVER))))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                     this.disk.pane = Pane::Tree;
@@ -1156,6 +1157,7 @@ impl Estiba {
                                         .gap(px(8.))
                                         .rounded(px(3.))
                                         .when(on_bone, |row| row.bg(c(BONE)).text_color(c(ON_BONE)))
+                                        .cursor_pointer()
                                         .when(!on_bone, |row| row.hover(|style| style.bg(c(HOVER))))
                                         .on_click(cx.listener(
                                             move |this, event: &ClickEvent, _, cx| {

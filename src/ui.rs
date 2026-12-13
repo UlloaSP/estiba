@@ -1,9 +1,9 @@
 //! Small shared pieces of the interface.
 
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Stateful, Styled, Svg, Window, div, prelude::FluentBuilder, px,
-    svg,
+    AnyView, App, AppContext as _, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, Stateful, Styled, Svg,
+    Window, div, prelude::FluentBuilder, px, svg,
 };
 
 use crate::theme::*;
@@ -134,6 +134,55 @@ pub fn icon_button(id: &'static str, icon_path: &'static str, enabled: bool) -> 
             button.cursor_pointer().hover(|style| style.bg(c(RAISED)))
         })
         .when(!enabled, |button| button.opacity(0.45))
+}
+
+/// A small button of the head of a preview or of a list: an icon alone, on
+/// a darker square when what it switches is on.
+pub fn tool_button(id: &'static str, icon_path: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(scaled(24.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .when(on, |button| button.bg(c(RAISED)))
+        .hover(|style| style.bg(c(RAISED)))
+        .child(icon(icon_path, 14., if on { TEXT } else { TEXT_2 }))
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(c(DECK))
+            .border_1()
+            .border_color(c(LINE_2))
+            .font_family(UI_FONT)
+            .text_size(scaled(12.))
+            .line_height(scaled(16.))
+            .text_color(c(TEXT))
+            .child(self.0.clone())
+    }
+}
+
+/// What a button with only an icon says when the pointer rests on it: what
+/// it does, and its key when it has one.
+pub fn tip(
+    text: impl Into<SharedString>,
+    key: Option<String>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = match key {
+        Some(key) => format!("{} ({key})", text.into()).into(),
+        None => text.into(),
+    };
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
 /// A label that is cut with an ellipsis instead of wrapping.
