@@ -456,7 +456,10 @@ impl Category {
             "flac" | "mp3" | "wav" | "m4a" | "ogg" | "opus" | "aac" | "bank" | "wem" | "wma"
             | "aiff" | "mid" => Category::Audio,
             "pdf" | "docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt" | "odt" | "txt" | "md"
-            | "csv" | "epub" | "lrcat" | "rtf" | "log" => Category::Documents,
+            | "csv" | "epub" | "lrcat" | "rtf" | "log" | "ods" | "ott" | "ots" | "fodt"
+            | "fods" | "odp" | "otp" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => {
+                Category::Documents
+            }
             "zip" | "7z" | "rar" | "tar" | "gz" | "cab" | "iso" | "img" | "vhdx" | "vhd"
             | "wim" | "esd" | "msp" | "crate" | "xz" | "bz2" | "zst" | "tgz" | "pak" | "vmdk" => {
                 Category::Archives

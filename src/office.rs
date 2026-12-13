@@ -1,10 +1,11 @@
 //! An Office document as a page: Word, Excel and PowerPoint files old and
 //! new, their OpenDocument cousins, and RTF. Without GPUI.
 //!
-//! The zipped kinds of today (docx, xlsx) are read by `ooxml`, with their
-//! headings, lists, tables and pictures, and a presentation (pptx, odp) is
-//! read into slides by `pptx` and `odp`. The rest, and a file those make
-//! nothing of, are read as Windows reads them for its own search: it
+//! The zipped kinds of today (docx, xlsx) are read by `ooxml`, and the
+//! OpenDocument texts and spreadsheets by `odf`, with their headings, lists,
+//! tables and pictures, and a presentation (pptx, odp) is read into slides
+//! by `pptx` and `odp`. The rest, and a file those make nothing of, are
+//! read as Windows reads them for its own search: it
 //! ships a filter for each of these kinds, and gives the words and where a
 //! paragraph ends. Nothing of the look of the document comes with them.
 
@@ -34,7 +35,7 @@ use windows::{
 use crate::{
     lang::en,
     markdown::{Block, Part, Rich},
-    odp, ooxml, pptx,
+    odf, odp, ooxml, pptx,
     slides::Deck,
 };
 
@@ -62,10 +63,14 @@ pub fn reads(name: &str) -> bool {
                 | "docm"
                 | "rtf"
                 | "odt"
+                | "ott"
+                | "fodt"
                 | "xls"
                 | "xlsx"
                 | "xlsm"
                 | "ods"
+                | "ots"
+                | "fods"
                 | "ppt"
                 | "pptx"
                 | "pptm"
@@ -152,6 +157,11 @@ pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
 pub fn page(path: &Path, stop: &AtomicBool) -> Result<(Vec<Block>, bool), &'static str> {
     if let Some(page) = ooxml::read(path, stop) {
         return Ok((page.blocks, page.cut));
+    }
+    match odf::read(path, stop) {
+        Ok(Some(page)) => return Ok((page.blocks, page.cut)),
+        Ok(None) => {}
+        Err(odf::Locked) => return Err(LOCKED),
     }
     if stop.load(Ordering::Relaxed) {
         return Err(STOPPED);

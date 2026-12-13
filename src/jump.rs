@@ -192,6 +192,10 @@ impl Estiba {
                 .bookmarks
                 .iter()
                 .any(|bookmark| places::same(&bookmark.path, folder))
+            || self
+                .clouds
+                .iter()
+                .any(|cloud| places::same(&cloud.path, folder))
     }
 
     /// Keeps the open folder in the rail, or takes it out again.
@@ -333,12 +337,18 @@ impl Estiba {
     }
 
     fn fixed_places(&self) -> impl Iterator<Item = Place> {
-        self.bookmarks.iter().map(|bookmark| Place {
+        let clouds = self.clouds.iter().map(|cloud| Place {
+            path: cloud.path.clone(),
+            label: cloud.name.clone(),
+            icon: "icons/cloud.svg",
+            kind: PlaceKind::Fixed,
+        });
+        clouds.chain(self.bookmarks.iter().map(|bookmark| Place {
             path: bookmark.path.clone(),
             label: t(bookmark.label).to_string(),
             icon: bookmark.icon,
             kind: PlaceKind::Fixed,
-        })
+        }))
     }
 
     fn own_places(&self) -> impl Iterator<Item = Place> {

@@ -333,7 +333,7 @@ impl Palette {
         // What uses a style may be see-through itself.
         match (&paint.ink, holder) {
             (Ink::Holder, Some(holder)) if holder & 0xff != 0xff => {
-                colour & !0xff | (colour & 0xff) * (holder & 0xff) / 0xff
+                (colour & !0xff) | ((colour & 0xff) * (holder & 0xff) / 0xff)
             }
             _ => colour,
         }

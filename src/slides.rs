@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(text, fits);
         text.shrink_into(400., 100.);
         let size = text.paragraphs[0].runs[0].size;
-        assert!(size < 40. && size >= 20., "{size}");
+        assert!((20. ..40.).contains(&size), "{size}");
         assert_eq!(text.paragraphs[0].size, size);
         assert_eq!(text.paragraphs[0].before, 10. * size / 40.);
         assert!(text.tall_at(400. - 14.4, 1.) <= 100. - 7.2);
