@@ -33,12 +33,10 @@ use crate::{
     listing::NOT_ON_THIS_DISK,
     markdown::{self, Block, Part, Rich, Source},
     markup, office,
-    paper::{self, Laid, Sheets},
+    paper::{Asked, Sheets},
     sheet::{self, Book},
     slides::{Deck, Show},
-    special,
-    view_paper::Fonts,
-    wic,
+    special, view_paper, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -194,7 +192,8 @@ enum Made {
     Page(Vec<Block>, bool),
     Deck(Deck),
     Book(Book),
-    Paper(Laid),
+    /// The hold on a text document whose first pages are laid out.
+    Paper(Asked),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
 
@@ -355,14 +354,10 @@ fn make(
             if let Some(book) = office::book(path, stop)? {
                 return Ok(Made::Book(book));
             }
-            if let Some(paper) = office::paper(path, stop)? {
-                // The lines are broken with the fonts of this machine, here
-                // and not in the window.
-                let mut fonts = Fonts::new(fonts);
-                let laid = paper::lay_out(&paper, &mut fonts, stop).ok_or(office::STOPPED)?;
-                if !laid.pages.is_empty() {
-                    return Ok(Made::Paper(laid));
-                }
+            // The first pages of a text document: the rest are laid out
+            // as the view gets near them.
+            if let Some(asked) = view_paper::open(path, fonts, stop)? {
+                return Ok(Made::Paper(asked));
             }
             let (blocks, cut) = office::page(path, stop)?;
             Ok(Made::Page(with_pictures(blocks, stop), cut))
@@ -897,13 +892,14 @@ impl Estiba {
                         DocState::Deck(Show::new(deck))
                     }
                     Ok(Made::Book(book)) => DocState::Book(sheet::Show::new(book)),
-                    // A page is as tall as its paper says, so all are
-                    // measured without one being drawn.
-                    Ok(Made::Paper(laid)) => {
+                    // A page is as tall as its paper says, so all there are
+                    // are measured without one being drawn.
+                    Ok(Made::Paper(asked)) => {
+                        let sheets = Sheets::new(asked);
                         document.scroll =
-                            ListState::new(laid.pages.len(), ListAlignment::Top, px(600.))
+                            ListState::new(sheets.pages.len(), ListAlignment::Top, px(600.))
                                 .measure_all();
-                        DocState::Paper(Sheets::new(laid))
+                        DocState::Paper(sheets)
                     }
                     Ok(Made::Specimen(picture, facts)) => {
                         document.facts = facts;
@@ -1026,14 +1022,24 @@ impl Estiba {
 
     /// Goes one screen of the document forward, or back.
     pub fn document_page(&mut self, by: f32) {
-        if let Some(document) = &self.previews.document {
+        if let Some(document) = &mut self.previews.document {
             let scroll = &document.scroll;
             let screen = (scroll.viewport_bounds().size.height - px(40.)).max(px(40.));
             // No further than the last screen: the end of the page stays at
             // the bottom of its room.
-            let left =
-                scroll.max_offset_for_scrollbar().y + scroll.scroll_px_offset_for_scrollbar().y;
-            scroll.scroll_by((screen * by).min(left.max(px(0.))));
+            let left = (scroll.max_offset_for_scrollbar().y
+                + scroll.scroll_px_offset_for_scrollbar().y)
+                .max(px(0.));
+            scroll.scroll_by((screen * by).min(left));
+            // The pages of a document that are not laid out yet are gone
+            // to as they come.
+            if let DocState::Paper(sheets) = &mut document.state {
+                sheets.owe(if by < 0. {
+                    -1.
+                } else {
+                    f32::from(screen * by - left).max(0.)
+                });
+            }
         }
     }
 

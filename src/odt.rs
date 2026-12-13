@@ -8,6 +8,9 @@
 //! the one it gives as its parent, and all over what the document says a
 //! paragraph is like where no style does. The paper is that of the master
 //! page a paragraph style names, which starts a page with it.
+//!
+//! The styles are read whole and at once. The text is read a block at a
+//! time, as whoever lays it out takes it.
 
 use std::{
     collections::HashMap,
@@ -22,7 +25,7 @@ use std::{
 };
 
 use crate::{
-    docx::{Letters, Setting, inner},
+    docx::{Letters, Setting, each},
     markdown::{in_letters, in_roman},
     markup::text_of,
     odf::Locked,
@@ -30,8 +33,8 @@ use crate::{
     ooxml::{Package, decodable},
     paper::{
         Across, Align, Anchor, Block, Caps, Cell, Down, Edge, Item, Joined, Kept, Kind, Leading,
-        MOST_BLOCKS, MOST_LETTERS, Paper, Paragraph, Picture, Place, Raise, Row, Section, Stop,
-        Tab, Table,
+        MOST_BLOCKS, MOST_LETTERS, Paper, Paragraph, Picture, Place, Raise, Row, STRETCH, Section,
+        Stop, Tab, Table,
     },
     slides::{BLACK, Element, Node, bullet_sign},
 };
@@ -425,6 +428,9 @@ struct Reader<'a, 't> {
     book: &'a Book<'t>,
     fonts: &'a HashMap<String, Arc<str>>,
     stop: &'a AtomicBool,
+    /// Who takes what is read, a block or so at a time, and says whether
+    /// to go on.
+    sink: &'a mut dyn FnMut(&mut Paper) -> bool,
     paper: Paper,
     settled: HashMap<String, Rc<Styled>>,
     /// What is read is a head or a foot.
@@ -642,6 +648,14 @@ impl<'t> Reader<'_, 't> {
     fn count(&mut self, letters: usize) {
         self.letters += letters;
         if self.letters >= MOST_LETTERS || self.blocks >= MOST_BLOCKS {
+            self.full = true;
+        }
+    }
+
+    /// Hands over what was read so far. The reading ends where nobody
+    /// wants more.
+    fn flush(&mut self) {
+        if !(self.sink)(&mut self.paper) {
             self.full = true;
         }
     }
@@ -882,6 +896,7 @@ impl<'t> Reader<'_, 't> {
             indent,
             align,
             share: 0.,
+            goes_on: false,
         }));
     }
 
@@ -1299,8 +1314,10 @@ impl<'t> Reader<'_, 't> {
         // How many more rows the cell of each column goes down, and how
         // many columns it is wide.
         let mut down: Vec<(usize, usize)> = Vec::new();
+        let in_text = !self.margin && self.depth == 0;
+        let count = rows.len();
         self.depth += 1;
-        for (raw, head) in rows {
+        for (number, (raw, head)) in rows.into_iter().enumerate() {
             if self.full || self.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -1409,26 +1426,26 @@ impl<'t> Reader<'_, 't> {
                 }
             }
             table.rows.push(row);
-        }
-        // A cell that covers rows has its lines and its ground on all of them.
-        let mut above = std::collections::HashMap::new();
-        for row in &mut table.rows {
-            let mut column = 0;
-            for cell in &mut row.cells {
-                match cell.joined {
-                    Joined::Starts => {
-                        above.insert(column, (cell.edges, cell.fill));
-                    }
-                    Joined::GoesOn => {
-                        if let Some((edges, fill)) = above.get(&column) {
-                            (cell.edges, cell.fill) = (*edges, *fill);
-                        }
-                    }
-                    Joined::No => {}
-                }
-                column += cell.span.max(1);
+            // A long table of the text is handed over a stretch at a time,
+            // between two rows that share no cell.
+            if in_text
+                && table.rows.len() >= STRETCH
+                && number + 1 < count
+                && down.iter().all(|(more, _)| *more == 0)
+            {
+                same_as_above(&mut table.rows);
+                let rows = std::mem::take(&mut table.rows);
+                self.paper.blocks.append(out);
+                self.paper.blocks.push(Block::Table(Table {
+                    rows,
+                    ..table.clone()
+                }));
+                table.goes_on = true;
+                self.begun = true;
+                self.flush();
             }
         }
+        same_as_above(&mut table.rows);
         self.depth -= 1;
         if !table.rows.is_empty() {
             out.push(Block::Table(table));
@@ -1525,6 +1542,28 @@ impl<'t> Reader<'_, 't> {
     }
 }
 
+/// Gives a cell that covers rows its lines and its ground on all of them.
+fn same_as_above(rows: &mut [Row]) {
+    let mut above = HashMap::new();
+    for row in rows {
+        let mut column = 0;
+        for cell in &mut row.cells {
+            match cell.joined {
+                Joined::Starts => {
+                    above.insert(column, (cell.edges, cell.fill));
+                }
+                Joined::GoesOn => {
+                    if let Some((edges, fill)) = above.get(&column) {
+                        (cell.edges, cell.fill) = (*edges, *fill);
+                    }
+                }
+                Joined::No => {}
+            }
+            column += cell.span.max(1);
+        }
+    }
+}
+
 /// What base64 stands for: the pictures of a flat file are written so.
 fn from_base64(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
@@ -1606,14 +1645,23 @@ struct Parts<'x> {
     masters: &'x str,
     of_text: &'x str,
     of_margins: &'x str,
+    /// From where the text starts to the end of its file.
     body: &'x str,
+    /// How many pages the file says it has.
+    said: Option<usize>,
 }
 
 impl<'x> Parts<'x> {
     /// Takes the parts of one file. `text` says it is the one with the
-    /// text, and `styles` the one with the named styles.
+    /// text, and `styles` the one with the named styles. The text is taken
+    /// from where it starts and not looked through: it is the last part
+    /// of its file, and is read as the pages are asked for.
     fn take(&mut self, xml: &'x str, root: &str, text: bool, styles: bool) {
-        for (name, source) in inner(xml, root) {
+        let (before, body) = match xml.find("<office:body").filter(|_| text) {
+            Some(at) => xml.split_at(at),
+            None => (xml, ""),
+        };
+        for (name, source) in each(before, root) {
             match name {
                 "office:font-face-decls" => self.fonts.push(source),
                 "office:styles" if styles => self.named = source,
@@ -1626,17 +1674,42 @@ impl<'x> Parts<'x> {
                         self.of_margins = source;
                     }
                 }
-                "office:body" if text => self.body = source,
+                "office:meta" => self.said = pages_said(source).or(self.said),
                 _ => {}
             }
+        }
+        if text {
+            self.body = body;
         }
     }
 }
 
-fn document(parts: &Parts, cut: bool, stop: &AtomicBool) -> Option<Paper> {
-    let text = inner(parts.body, "office:body")
-        .into_iter()
-        .find_map(|(name, source)| (name == "office:text").then_some(source))?;
+/// How many pages a document says it had when it was last written, from
+/// what it says about itself.
+fn pages_said(meta: &str) -> Option<usize> {
+    const NAME: &str = "meta:page-count=";
+    let said = &meta[meta.find(NAME)? + NAME.len()..];
+    let quote = said.chars().next()?;
+    said[quote.len_utf8()..]
+        .split(quote)
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|pages| *pages > 0)
+}
+
+/// Reads a document from its parts: its styles at once, and its text a
+/// block at a time, each handed to `sink` as it is read.
+fn document(
+    parts: &Parts,
+    cut: bool,
+    stop: &AtomicBool,
+    sink: &mut dyn FnMut(&mut Paper) -> bool,
+) -> Option<Paper> {
+    if !parts.body.contains("<office:text") {
+        return None;
+    }
     let trees = [parts.named, parts.masters, parts.of_text, parts.of_margins].map(Element::parse);
     let mut book = Book::default();
     book.index(trees[0].elements().next(), 0);
@@ -1647,6 +1720,7 @@ fn document(parts: &Parts, cut: bool, stop: &AtomicBool) -> Option<Paper> {
     let mut paper = Paper {
         tab: 35.4,
         cut,
+        said: parts.said,
         ..Paper::default()
     };
     for source in &parts.fonts {
@@ -1666,6 +1740,7 @@ fn document(parts: &Parts, cut: bool, stop: &AtomicBool) -> Option<Paper> {
         book: &book,
         fonts: &names,
         stop,
+        sink,
         paper,
         settled: HashMap::new(),
         margin: false,
@@ -1685,7 +1760,7 @@ fn document(parts: &Parts, cut: bool, stop: &AtomicBool) -> Option<Paper> {
     };
     reader.paper.sections[0] = reader.section("Standard");
     let mut blocks = Vec::new();
-    for (_, source) in inner(text, "office:text") {
+    for (_, source) in each(parts.body, "office:text") {
         if stop.load(Ordering::Relaxed) {
             return None;
         }
@@ -1695,29 +1770,45 @@ fn document(parts: &Parts, cut: bool, stop: &AtomicBool) -> Option<Paper> {
         }
         let tree = Element::parse(source);
         reader.blocks(&tree, None, &mut blocks);
+        // What stands before the first paragraph waits for it: that one
+        // can still say what paper the text begins on.
+        if reader.begun {
+            reader.paper.blocks.append(&mut blocks);
+            reader.flush();
+        }
     }
     if stop.load(Ordering::Relaxed) {
         return None;
     }
+    reader.paper.blocks.append(&mut blocks);
     for note in std::mem::take(&mut reader.ended) {
-        blocks.extend(note);
+        reader.paper.blocks.extend(note);
     }
-    let mut paper = reader.paper;
-    paper.blocks = blocks;
-    Some(paper)
+    Some(reader.paper)
 }
 
 /// A file that is one XML document, with its styles and its text.
-fn flat(xml: &str, cut: bool, stop: &AtomicBool) -> Option<Paper> {
+fn flat(
+    xml: &str,
+    cut: bool,
+    stop: &AtomicBool,
+    sink: &mut dyn FnMut(&mut Paper) -> bool,
+) -> Option<Paper> {
     let mut parts = Parts::default();
     parts.take(xml, "office:document", true, true);
-    document(&parts, cut, stop)
+    document(&parts, cut, stop, sink)
 }
 
-fn package<R: Read + Seek>(
-    package: &mut Package<R>,
-    stop: &AtomicBool,
-) -> Result<Option<Paper>, Locked> {
+/// What is read of a zip: the part with the text, whether it was cut, the
+/// part with the styles, and the one that says how many pages there were.
+struct Zipped {
+    content: String,
+    cut: bool,
+    styles: String,
+    meta: String,
+}
+
+fn zipped<R: Read + Seek>(package: &mut Package<R>) -> Result<Option<Zipped>, Locked> {
     // A file with a password says how each part is locked, or is one
     // locked part.
     let locked = package.has("encrypted-package")
@@ -1730,18 +1821,39 @@ fn package<R: Read + Seek>(
     let Some((content, cut)) = package.text("content.xml") else {
         return Ok(None);
     };
-    let styles = package
-        .text("styles.xml")
-        .map(|(styles, _)| styles)
-        .unwrap_or_default();
-    let mut parts = Parts::default();
-    parts.take(&styles, "office:document-styles", false, true);
-    parts.take(&content, "office:document-content", true, false);
-    Ok(document(&parts, cut, stop))
+    let mut part = |name: &str| package.text(name).map(|(xml, _)| xml).unwrap_or_default();
+    Ok(Some(Zipped {
+        content,
+        cut,
+        styles: part("styles.xml"),
+        meta: part("meta.xml"),
+    }))
 }
 
-/// An OpenDocument text as paper. `None` when the file is not one.
-pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Paper>, Locked> {
+impl Zipped {
+    fn document(
+        &self,
+        stop: &AtomicBool,
+        sink: &mut dyn FnMut(&mut Paper) -> bool,
+    ) -> Option<Paper> {
+        let mut parts = Parts::default();
+        parts.take(&self.styles, "office:document-styles", false, true);
+        parts.take(&self.content, "office:document-content", true, false);
+        parts.said = pages_said(&self.meta);
+        document(&parts, self.cut, stop, sink)
+    }
+}
+
+/// Reads an OpenDocument text as paper, a block at a time: `sink` is given
+/// the paper each time it has gained a block or a stretch of a table,
+/// takes those from it, and says whether to go on. What comes back is the
+/// paper with what `sink` was not given. `None` when the file is not one
+/// or the reading is stopped.
+pub fn open(
+    path: &Path,
+    stop: &AtomicBool,
+    sink: &mut dyn FnMut(&mut Paper) -> bool,
+) -> Result<Option<Paper>, Locked> {
     let is_flat = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -1751,16 +1863,19 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Paper>, Locked> {
     };
     let file = BufReader::new(file);
     if !is_flat {
-        return match Package::open(file) {
-            Some(mut zip) => package(&mut zip, stop),
-            None => Ok(None),
+        // The file is let go before its text is read, which can take as
+        // long as the document is on show.
+        let Some(read) = Package::open(file).map(|mut zip| zipped(&mut zip)) else {
+            return Ok(None);
         };
+        return Ok(read?.and_then(|zipped| zipped.document(stop, sink)));
     }
     let mut bytes = Vec::new();
     if file.take(MOST_XML).read_to_end(&mut bytes).is_err() {
         return Ok(None);
     }
-    Ok(flat(&text_of(&bytes), bytes.len() as u64 == MOST_XML, stop))
+    let cut = bytes.len() as u64 == MOST_XML;
+    Ok(flat(&text_of(&bytes), cut, stop, sink))
 }
 
 #[cfg(test)]
@@ -1781,7 +1896,14 @@ mod tests {
              <office:master-styles>{masters}</office:master-styles>\
              <office:body><office:text>{text}</office:text></office:body></office:document>"
         );
-        flat(&xml, false, &AtomicBool::new(false)).unwrap()
+        flat(&xml, false, &AtomicBool::new(false), &mut |_| true).unwrap()
+    }
+
+    fn package<R: Read + Seek>(
+        package: &mut Package<R>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Paper>, Locked> {
+        Ok(zipped(package)?.and_then(|zipped| zipped.document(stop, &mut |_| true)))
     }
 
     fn paragraphs(blocks: &[Block]) -> Vec<&Paragraph> {

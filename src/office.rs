@@ -180,20 +180,38 @@ pub fn book(path: &Path, stop: &AtomicBool) -> Result<Option<Book>, &'static str
     }
 }
 
-/// A text document of a kind that is read with its look, as the paper it
-/// prints on. `None` for any other file, and for one that is not what its
-/// name says or has nothing on it: such a one is read as a page.
-pub fn paper(path: &Path, stop: &AtomicBool) -> Result<Option<Paper>, &'static str> {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    let paper = match extension.as_deref() {
-        Some("docx" | "docm" | "dotx" | "dotm") => docx::read(path, stop),
-        Some("odt" | "ott" | "fodt") => odt::read(path, stop).map_err(|odf::Locked| LOCKED)?,
+/// The kind of text document a file says it is, of those that are read
+/// with their look.
+fn paper_kind(path: &Path) -> Option<bool> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "docx" | "docm" | "dotx" | "dotm" => Some(true),
+        "odt" | "ott" | "fodt" => Some(false),
         _ => None,
-    };
-    Ok(paper.filter(|paper| !paper.blocks.is_empty()))
+    }
+}
+
+/// Whether a file is a text document of a kind that is read with its
+/// look, as the paper it prints on.
+pub fn is_paper(path: &Path) -> bool {
+    paper_kind(path).is_some()
+}
+
+/// Reads such a document a block at a time, for whoever lays it out as it
+/// comes: `sink` is given the paper each time it has gained a block, takes
+/// what it wants of it, and says whether to go on. What comes back is the
+/// paper with what `sink` did not take. `None` for any other file, and
+/// for one that is not what its name says: such a one is read as a page.
+pub fn paper(
+    path: &Path,
+    stop: &AtomicBool,
+    sink: &mut dyn FnMut(&mut Paper) -> bool,
+) -> Result<Option<Paper>, &'static str> {
+    match paper_kind(path) {
+        Some(true) => Ok(docx::open(path, stop, sink)),
+        Some(false) => odt::open(path, stop, sink).map_err(|odf::Locked| LOCKED),
+        None => Ok(None),
+    }
 }
 
 /// The blocks of a document, and whether there was more than is taken.
