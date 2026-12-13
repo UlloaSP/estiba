@@ -20,7 +20,7 @@ use std::{
 
 use gpui::{
     AppContext as _, ClipboardItem, Context, ListAlignment, ListState, Pixels, RenderImage,
-    ScrollDelta, SharedString, SvgRenderer, px,
+    ScrollDelta, SharedString, SvgRenderer, TextSystem, px,
 };
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader, Limits, imageops};
 
@@ -33,8 +33,11 @@ use crate::{
     listing::NOT_ON_THIS_DISK,
     markdown::{self, Block, Part, Rich, Source},
     markup, office,
+    paper::{self, Laid, Sheets},
     slides::{Deck, Show},
-    special, wic,
+    special,
+    view_paper::Fonts,
+    wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -178,6 +181,8 @@ pub enum DocState {
     },
     /// The slides of a presentation.
     Deck(Show),
+    /// The pages of a text document.
+    Paper(Sheets),
     Specimen(Arc<RenderImage>),
     Failed(&'static str),
 }
@@ -185,6 +190,7 @@ pub enum DocState {
 enum Made {
     Page(Vec<Block>, bool),
     Deck(Deck),
+    Paper(Laid),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
 
@@ -289,6 +295,7 @@ fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
             })
             .collect(),
         DocState::Deck(show) => show.pictures(),
+        DocState::Paper(sheets) => sheets.pictures(),
         _ => Vec::new(),
     }
 }
@@ -300,6 +307,7 @@ fn make(
     room: (f32, f32),
     stop: &AtomicBool,
     drawings: &SvgRenderer,
+    fonts: Arc<TextSystem>,
 ) -> Result<Made, &'static str> {
     const WORDLESS: &str = en!("This file has no text to show.");
     match kind {
@@ -339,6 +347,15 @@ fn make(
                 }
                 return Ok(Made::Deck(deck));
             }
+            if let Some(paper) = office::paper(path, stop)? {
+                // The lines are broken with the fonts of this machine, here
+                // and not in the window.
+                let mut fonts = Fonts::new(fonts);
+                let laid = paper::lay_out(&paper, &mut fonts, stop).ok_or(office::STOPPED)?;
+                if !laid.pages.is_empty() {
+                    return Ok(Made::Paper(laid));
+                }
+            }
             let (blocks, cut) = office::page(path, stop)?;
             Ok(Made::Page(with_pictures(blocks, stop), cut))
         }
@@ -353,11 +370,19 @@ fn make(
 }
 
 impl Previews {
-    /// Whether the preview is a page of text, which the keys go through.
+    /// Whether the preview is a page of text or the pages of a document,
+    /// which the keys go through.
     pub fn has_page(&self) -> bool {
+        self.document.as_ref().is_some_and(|document| {
+            matches!(document.state, DocState::Page { .. } | DocState::Paper(_))
+        })
+    }
+
+    /// Whether the preview shows a document as the pages it prints on.
+    pub fn paper(&self) -> bool {
         self.document
             .as_ref()
-            .is_some_and(|document| matches!(document.state, DocState::Page { .. }))
+            .is_some_and(|document| matches!(document.state, DocState::Paper(_)))
     }
 
     /// Has the specimen of a font drawn again. It is a picture in the colour
@@ -794,6 +819,12 @@ impl Estiba {
         {
             document.scroll.remeasure();
         }
+        // The pages of a document are as wide as their room.
+        if let DocState::Paper(sheets) = &mut document.state
+            && sheets.begin(room.0)
+        {
+            document.scroll.remeasure();
+        }
         if document.kind == DocKind::Font {
             // The first draw measures the room. Until then there is no
             // telling how wide the lines may be.
@@ -812,11 +843,12 @@ impl Estiba {
         self.previews.reading = true;
         let (path, kind, stop) = (document.path.clone(), document.kind, document.stop.clone());
         let drawings = cx.svg_renderer();
+        let fonts = cx.text_system().clone();
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_spawn({
                     let stop = stop.clone();
-                    async move { make(&path, kind, room, &stop, &drawings) }
+                    async move { make(&path, kind, room, &stop, &drawings, fonts) }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -847,6 +879,14 @@ impl Estiba {
                         document.scroll =
                             ListState::new(deck.slides.len(), ListAlignment::Top, px(600.));
                         DocState::Deck(Show::new(deck))
+                    }
+                    // A page is as tall as its paper says, so all are
+                    // measured without one being drawn.
+                    Ok(Made::Paper(laid)) => {
+                        document.scroll =
+                            ListState::new(laid.pages.len(), ListAlignment::Top, px(600.))
+                                .measure_all();
+                        DocState::Paper(Sheets::new(laid))
                     }
                     Ok(Made::Specimen(picture, facts)) => {
                         document.facts = facts;

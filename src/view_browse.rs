@@ -2078,6 +2078,7 @@ impl Estiba {
             Preview::Document if self.previews.slides().is_some() => {
                 self.render_slides(around, entry, cx)
             }
+            Preview::Document if self.previews.paper() => self.render_paper(around, entry, cx),
             Preview::Document => self.render_document(around, entry),
             Preview::Folder { entries, error } => {
                 let folders = entries.iter().filter(|child| child.is_dir).count() as u64;

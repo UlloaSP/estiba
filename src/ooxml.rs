@@ -105,6 +105,10 @@ impl<R: Read + Seek> Package<R> {
         Some((bytes, cut))
     }
 
+    pub(crate) fn has(&mut self, name: &str) -> bool {
+        self.zip.by_name(name).is_ok()
+    }
+
     pub(crate) fn text(&mut self, name: &str) -> Option<(String, bool)> {
         let (bytes, cut) = self.bytes(name, MOST_XML)?;
         Some((crate::markup::text_of(&bytes), cut))
