@@ -1027,6 +1027,8 @@ pub struct Estiba {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub drives: Vec<Drive>,
+    /// The folders cloud storage keeps on this computer.
+    pub clouds: Vec<crate::cloud::Folder>,
     pub bookmarks: Vec<Bookmark>,
     pub show_hidden: bool,
     pub input: Option<Input>,
@@ -1171,6 +1173,7 @@ impl Estiba {
             active,
             tabs,
             drives: files::drives(false),
+            clouds: crate::cloud::folders(),
             bookmarks: files::bookmarks(),
             show_hidden: false,
             input: None,
@@ -2808,6 +2811,7 @@ impl Estiba {
         self.drives.retain(|drive| drive.far);
         self.drives.extend(files::drives(false));
         self.drives.sort_by_key(|drive| drive.letter);
+        self.clouds = crate::cloud::folders();
         self.far.drives_read = false;
         self.unwatched.clear();
     }

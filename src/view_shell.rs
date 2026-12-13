@@ -655,6 +655,32 @@ impl Estiba {
                 })
         });
 
+        let clouds = self.clouds.iter().enumerate().map(|(index, cloud)| {
+            let current = dir.starts_with(&cloud.path);
+            let path = cloud.path.clone();
+            div()
+                .id(("cloud", index))
+                .mx(px(4.))
+                .px(px(8.))
+                .h(px(row_h()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(narrow, |row| row.justify_center())
+                .when(current, |row| row.bg(c(TRAIL)))
+                .when(!current, |row| row.hover(|style| style.bg(c(HOVER))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mode = Mode::Browse;
+                    this.open_place(path.clone(), cx);
+                    cx.notify();
+                }))
+                .child(icon("icons/cloud.svg", 16., TEXT_2))
+                .when(!narrow, |row| row.child(clipped(cloud.name.clone())))
+        });
+
         let bookmarks = self.bookmarks.iter().enumerate().map(|(index, bookmark)| {
             let current = dir == &bookmark.path;
             let path = bookmark.path.clone();
@@ -805,6 +831,10 @@ impl Estiba {
             .when(!narrow, |rail| rail.child(heading(t("Drives"))))
             .when(narrow, |rail| rail.pt(px(8.)))
             .children(drives)
+            .when(!narrow && !self.clouds.is_empty(), |rail| {
+                rail.child(heading(t("Cloud")))
+            })
+            .children(clouds)
             .when(!narrow, |rail| rail.child(heading(t("Bookmarks"))))
             .when(narrow, |rail| {
                 rail.child(div().my(px(8.)).mx(px(8.)).h(px(1.)).bg(c(LINE)))

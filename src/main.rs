@@ -9,6 +9,7 @@ mod caution;
 mod checksum;
 mod cleanup;
 mod clip;
+mod cloud;
 mod commands;
 mod compare;
 mod deleted;
