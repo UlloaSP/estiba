@@ -15,15 +15,14 @@ use std::{
     io::{BufReader, Seek},
     path::Path,
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::{
     ooxml::{Package, decodable},
     slides::{
-        Align, Anchor, Bullet, Cell, Deck, Element, Fill, Frame, Inside, MOST_LETTERS,
-        MOST_PARAGRAPHS, MOST_SHAPES, MOST_SLIDES, MOST_TABLE_COLUMNS, MOST_TABLE_ROWS, Paragraph,
-        Round, Row, Run, Shape, Slide, Table, Text, WHITE, bullet_sign, counted, family_here,
+        Align, Anchor, Bullet, Cell, Deck, Element, Fill, Frame, Inside, MOST_PARAGRAPHS,
+        MOST_SHAPES, MOST_SLIDES, MOST_TABLE_COLUMNS, MOST_TABLE_ROWS, Paragraph, Reader, Round,
+        Row, Run, Shape, Slide, Table, Text, WHITE, bullet_sign, counted, family_here,
     },
 };
 
@@ -1721,79 +1720,99 @@ fn slide<R: std::io::Read + Seek>(
     Some(Slide { ground, shapes })
 }
 
-fn deck<R: std::io::Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Option<Deck> {
-    const SHOW: &str = "ppt/presentation.xml";
-    let (show, _) = package.text(SHOW)?;
-    let relations = package.relations(SHOW);
-    let tree = Element::parse(&show);
-    let root = tree.child("p:presentation")?;
-    let side = |name: &str, usual: f32| {
-        root.child("p:sldSz")
-            .and_then(|size| points(size, name))
-            .filter(|side| (10. ..=20_000.).contains(side))
-            .unwrap_or(usual)
-    };
-    let mut deck = Deck {
-        size: (side("cx", 720.), side("cy", 540.)),
-        ..Deck::default()
-    };
-    let usual = list(root.child("p:defaultTextStyle"));
-    let looks = package
-        .text("ppt/tableStyles.xml")
-        .map(|(xml, _)| looks(&xml))
-        .unwrap_or_default();
-    let parts: Vec<&String> = root
-        .child("p:sldIdLst")
-        .into_iter()
-        .flat_map(|slides| slides.all("p:sldId"))
-        .filter_map(|slide| relations.get(&*slide.get("r:id")?))
-        .collect();
-    let mut known = Known::default();
-    let mut letters = 0;
-    for (index, part) in parts.iter().enumerate() {
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
-        if index >= MOST_SLIDES || letters >= MOST_LETTERS {
-            deck.cut = true;
-            break;
-        }
-        let slide = slide(
-            package,
-            part,
-            &mut known,
-            &usual,
-            &looks,
-            index + 1,
-            &mut deck,
-        )
-        .unwrap_or_else(|| Slide {
-            ground: Fill::Solid(WHITE),
-            shapes: Vec::new(),
-        });
-        letters += slide
-            .shapes
-            .iter()
-            .map(|shape| match &shape.inside {
-                Inside::Text(text) => text.letters(),
-                Inside::Table(table) => table
-                    .rows
-                    .iter()
-                    .flat_map(|row| &row.cells)
-                    .map(|cell| cell.text.letters())
-                    .sum(),
-                Inside::Nothing => 0,
-            })
-            .sum::<usize>();
-        deck.slides.push(slide);
-    }
-    Some(deck)
+/// A presentation that is open: what its slides have in common, and the
+/// part each of them is in. A slide is read from its own part when it is
+/// asked for, whatever was read before it. The layouts and masters it
+/// names are read with the first slide that names them.
+struct Opened<'a, R: std::io::Read + Seek> {
+    package: &'a mut Package<R>,
+    size: (f32, f32),
+    /// The part of each slide, in the order of the presentation.
+    parts: Vec<String>,
+    /// The presentation has more slides than are taken.
+    cut: bool,
+    /// What the presentation says of any text.
+    usual: List,
+    looks: HashMap<String, Look>,
+    known: Known,
 }
 
-/// The slides of a presentation. `None` when the file is not one.
-pub fn read(path: &Path, stop: &AtomicBool) -> Option<Deck> {
+impl<'a, R: std::io::Read + Seek> Opened<'a, R> {
+    /// `None` when the file is no presentation.
+    fn new(package: &'a mut Package<R>) -> Option<Self> {
+        const SHOW: &str = "ppt/presentation.xml";
+        let (show, _) = package.text(SHOW)?;
+        let relations = package.relations(SHOW);
+        let tree = Element::parse(&show);
+        let root = tree.child("p:presentation")?;
+        let side = |name: &str, usual: f32| {
+            root.child("p:sldSz")
+                .and_then(|size| points(size, name))
+                .filter(|side| (10. ..=20_000.).contains(side))
+                .unwrap_or(usual)
+        };
+        let mut parts = root
+            .child("p:sldIdLst")
+            .into_iter()
+            .flat_map(|slides| slides.all("p:sldId"))
+            .filter_map(|slide| relations.get(&*slide.get("r:id")?));
+        let taken: Vec<String> = parts.by_ref().take(MOST_SLIDES).cloned().collect();
+        let cut = parts.next().is_some();
+        let looks = package
+            .text("ppt/tableStyles.xml")
+            .map(|(xml, _)| looks(&xml))
+            .unwrap_or_default();
+        Some(Opened {
+            size: (side("cx", 720.), side("cy", 540.)),
+            parts: taken,
+            cut,
+            usual: list(root.child("p:defaultTextStyle")),
+            looks,
+            known: Known::default(),
+            package,
+        })
+    }
+}
+
+impl<R: std::io::Read + Seek> Reader for Opened<'_, R> {
+    fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    /// Every slide is a part of its own, so the presentation says how
+    /// many there are before one is read.
+    fn find(&mut self) -> (usize, Option<bool>) {
+        (self.parts.len(), Some(!self.cut))
+    }
+
+    fn slide(&mut self, index: usize, deck: &mut Deck) -> Slide {
+        self.parts
+            .get(index)
+            .and_then(|part| {
+                slide(
+                    self.package,
+                    part,
+                    &mut self.known,
+                    &self.usual,
+                    &self.looks,
+                    index + 1,
+                    deck,
+                )
+            })
+            .unwrap_or_else(|| Slide {
+                ground: Fill::Solid(WHITE),
+                shapes: Vec::new(),
+            })
+    }
+}
+
+/// Opens a presentation for `serve`, which asks it for the slides it
+/// wants for as long as it wants any. `None` when the file is not one.
+pub fn open(path: &Path, serve: &mut dyn FnMut(&mut dyn Reader)) -> Option<()> {
     let file = BufReader::new(File::open(path).ok()?);
-    deck(&mut Package::open(file)?, stop)
+    let mut package = Package::open(file)?;
+    serve(&mut Opened::new(&mut package)?);
+    Some(())
 }
 
 #[cfg(test)]
@@ -1812,8 +1831,9 @@ mod tests {
         Package::open(Cursor::new(zip.finish().unwrap().into_inner())).unwrap()
     }
 
-    fn going() -> AtomicBool {
-        AtomicBool::new(false)
+    /// The presentation read in one go.
+    fn deck<R: std::io::Read + Seek>(package: &mut Package<R>) -> Option<Deck> {
+        Some(crate::slides::whole(&mut Opened::new(package)?))
     }
 
     fn relations(of: &[(&str, &str)]) -> String {
@@ -1952,7 +1972,7 @@ mod tests {
               <a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>Plain</a:t></a:r></a:p>
               <a:p><a:endParaRPr sz="1200"/></a:p></p:txBody></p:sp>
             </p:spTree></p:cSld></p:sld>"#]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         assert_eq!(deck.size, (720., 540.));
         let slide = &deck.slides[0];
         // The white of the theme through the map of the master.
@@ -2042,7 +2062,7 @@ mod tests {
             r#"<p:sld><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId2"/></a:blipFill></p:bgPr></p:bg>
             <p:spTree/></p:cSld></p:sld>"#,
         ]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         let dark = &deck.slides[0];
         assert_eq!(dark.ground, Fill::Blend(0x661919FF, 0x000000FF, 90.));
         assert_eq!(dark.shapes.len(), 1);
@@ -2089,7 +2109,7 @@ mod tests {
             <p:pic><p:blipFill><a:blip r:embed="rId3"/></p:blipFill>
               <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="127000" cy="127000"/></a:xfrm></p:spPr></p:pic>
             </p:spTree></p:cSld></p:sld>"#]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         // After the two the master and the layout put behind.
         let shapes = &deck.slides[0].shapes[2..];
         assert_eq!(shapes.len(), 5);
@@ -2177,7 +2197,7 @@ mod tests {
             <p:graphicFrame><p:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/></p:xfrm>
               <a:graphic><a:graphicData><c:chart r:id="rId5"/></a:graphicData></a:graphic></p:graphicFrame>
             </p:spTree></p:cSld></p:sld>"#]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         let shapes = &deck.slides[0].shapes[2..];
         assert_eq!(shapes.len(), 2);
         let text = text_of(&shapes[0]);
@@ -2257,19 +2277,13 @@ mod tests {
     fn a_long_presentation_shows_its_start_and_a_file_that_is_none_gives_nothing() {
         let slide = r#"<p:sld><p:cSld><p:spTree/></p:cSld></p:sld>"#;
         let slides = vec![slide; MOST_SLIDES + 2];
-        let deck_read = deck(&mut show(&slides), &going()).unwrap();
-        assert_eq!((deck_read.slides.len(), deck_read.cut), (MOST_SLIDES, true));
+        let mut long = show(&slides);
+        let mut long = Opened::new(&mut long).unwrap();
+        assert_eq!(long.find(), (MOST_SLIDES, Some(false)));
         // No slides is a presentation still.
-        let empty = deck(&mut show(&[]), &going()).unwrap();
+        let empty = deck(&mut show(&[])).unwrap();
         assert!(empty.slides.is_empty() && !empty.cut);
-        assert!(
-            deck(
-                &mut package(&[("word/document.xml", "<w:document/>")]),
-                &going()
-            )
-            .is_none()
-        );
-        assert!(deck(&mut show(&[slide]), &AtomicBool::new(true)).is_none());
+        assert!(deck(&mut package(&[("word/document.xml", "<w:document/>")])).is_none());
         // A slide whose part is missing is an empty one, not the end.
         let mut package = package(&[
             (
@@ -2281,7 +2295,7 @@ mod tests {
                 &relations(&[("rId1", "slides/gone.xml")]),
             ),
         ]);
-        let lone = deck(&mut package, &going()).unwrap();
+        let lone = deck(&mut package).unwrap();
         assert_eq!(
             lone.slides,
             [Slide {
@@ -2289,5 +2303,36 @@ mod tests {
                 shapes: Vec::new()
             }]
         );
+    }
+
+    #[test]
+    fn a_slide_read_out_of_turn_is_the_slide_read_in_its_turn() {
+        let plain = r#"<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Said</a:t></a:r><a:fld type="slidenum"><a:t>9</a:t></a:fld></a:p></p:txBody>
+            </p:sp></p:spTree></p:cSld></p:sld>"#;
+        let pictured = r#"<p:sld><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId2"/></a:blipFill></p:bgPr></p:bg>
+            <p:spTree/></p:cSld></p:sld>"#;
+        let slides = [plain, pictured, plain];
+        let in_turn = deck(&mut show(&slides)).unwrap();
+        assert_eq!(in_turn.pictures.len(), 2);
+
+        let mut package = show(&slides);
+        let mut opened = Opened::new(&mut package).unwrap();
+        // How many there are is known before one is read.
+        assert_eq!(opened.find(), (3, Some(true)));
+        let mut read = Deck {
+            size: opened.size(),
+            ..Deck::default()
+        };
+        for index in [1, 2, 0, 1] {
+            let slide = opened.slide(index, &mut read);
+            assert_eq!(
+                crate::slides::named(&slide, &read.pictures),
+                crate::slides::named(&in_turn.slides[index], &in_turn.pictures)
+            );
+        }
+        // The pictures are listed as they were come upon, each once.
+        assert_eq!(read.pictures.len(), 2);
+        assert_eq!(read.pictures[0], in_turn.pictures[1]);
     }
 }

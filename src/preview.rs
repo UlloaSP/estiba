@@ -35,8 +35,8 @@ use crate::{
     markup, office,
     paper::{Asked, Sheets},
     sheet,
-    slides::{Deck, Show},
-    special, view_paper, wic,
+    slides::{self, Show},
+    special, view_paper, view_slides, wic,
 };
 
 /// The height of a line of bytes, the same as a line of code.
@@ -190,7 +190,8 @@ pub enum DocState {
 
 enum Made {
     Page(Vec<Block>, bool),
-    Deck(Deck),
+    /// The hold on a presentation whose first slides are read.
+    Deck(slides::Asked),
     Book(sheet::Feed),
     /// The hold on a text document whose first pages are laid out.
     Paper(Asked),
@@ -345,11 +346,10 @@ fn make(
             ))
         }
         DocKind::Office => {
-            if let Some(deck) = office::slides(path, stop) {
-                if deck.slides.is_empty() {
-                    return Err(en!("This presentation has no slides."));
-                }
-                return Ok(Made::Deck(deck));
+            // The first slides of a presentation: the rest are read as
+            // the view gets near them.
+            if let Some(asked) = view_slides::open(path, stop)? {
+                return Ok(Made::Deck(asked));
             }
             if let Some(book) = office::book(path, stop)? {
                 return Ok(Made::Book(book));
@@ -408,7 +408,7 @@ impl Previews {
     /// How many slides the preview shows, when it shows a presentation.
     pub fn slides(&self) -> Option<usize> {
         match &self.document.as_ref()?.state {
-            DocState::Deck(show) => Some(show.deck.slides.len()),
+            DocState::Deck(show) => Some(show.count()),
             _ => None,
         }
     }
@@ -884,12 +884,13 @@ impl Estiba {
                             cut,
                         }
                     }
-                    // A slide is as tall as the next: none is drawn to
-                    // know how long the list is.
-                    Ok(Made::Deck(deck)) => {
+                    // A slide is as tall as the next: none is drawn, or
+                    // read, to know how long the list is.
+                    Ok(Made::Deck(asked)) => {
+                        let show = Show::new(asked);
                         document.scroll =
-                            ListState::new(deck.slides.len(), ListAlignment::Top, px(600.));
-                        DocState::Deck(Show::new(deck))
+                            ListState::new(show.count(), ListAlignment::Top, px(600.));
+                        DocState::Deck(show)
                     }
                     Ok(Made::Book(book)) => DocState::Book(sheet::Show::new(book)),
                     // A page is as tall as its paper says, so all there are

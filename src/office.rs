@@ -44,7 +44,7 @@ use crate::{
     paper::Paper,
     pptx,
     sheet::Feed,
-    slides::Deck,
+    slides::Reader,
     xlsx,
 };
 
@@ -155,14 +155,29 @@ impl Gathered {
     }
 }
 
-/// The slides of a presentation of a kind that is read here. `None` for any
-/// other file, and for one that is not what its name says.
-pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
+/// The kind of presentation a file says it is, of those that are read
+/// here.
+fn deck_kind(path: &Path) -> Option<bool> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
-        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => pptx::read(path, stop),
-        "odp" | "otp" => odp::read(path, stop),
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Some(true),
+        "odp" | "otp" => Some(false),
         _ => None,
+    }
+}
+
+/// Whether a file is a presentation of a kind that is read here.
+pub fn is_deck(path: &Path) -> bool {
+    deck_kind(path).is_some()
+}
+
+/// Opens such a presentation for `serve`, which asks it for the slides it
+/// wants for as long as it wants any. `None` for any other file, and for
+/// one that is not what its name says: `serve` is not called then.
+pub fn deck(path: &Path, serve: &mut dyn FnMut(&mut dyn Reader)) -> Option<()> {
+    match deck_kind(path)? {
+        true => pptx::open(path, serve),
+        false => odp::open(path, serve),
     }
 }
 
