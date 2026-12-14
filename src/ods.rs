@@ -7,12 +7,20 @@
 //! Such a file writes beside each value the text its cell shows, and that
 //! text is what is taken. A cell that has none is written by the format of
 //! its style. The body may be of any length, and is gone through a piece
-//! at a time.
+//! at a time, as far as the view asks.
+//!
+//! All the sheets are in one part, one after the other, and a packed part
+//! cannot be entered in the middle. So the reader goes past the sheets
+//! before the one on show by looking for where each ends, reads of that
+//! one the rows that are asked for, and stays there. A sheet further on is
+//! reached from where it is, and one further back, or rows further back,
+//! from the start of the part. A second reader goes through the part once
+//! behind it, by the tags alone and keeping nothing, for the names of the
+//! sheets after that one and how many rows each has.
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
-    io::{BufReader, Read, Seek},
+    io::Read,
     path::Path,
     sync::{
         Arc,
@@ -29,9 +37,9 @@ use crate::{
     odf::Locked,
     ooxml::decodable,
     sheet::{
-        Across, Axis, BLACK, BOTTOM, Book, COLUMNS, Cell, Down, Edge, Font, LEFT, Line, MOST_CELLS,
-        MOST_MERGED, MOST_PICTURES, MOST_SHEETS, OF_THE_CELL, Placed, RIGHT, ROWS, Row, Sheet,
-        Style, TOP, Text, Value, kept, pieces,
+        Across, Ask, Axis, BLACK, BOTTOM, Book, COLUMNS, Cell, Down, Edge, Feed, Font, LEFT, Line,
+        MOST_MERGED, MOST_PICTURES, MOST_SHEETS, OF_THE_CELL, Origin, Out, Part, Pieces, Placed,
+        RIGHT, ROWS, Row, Sheet, Source, Spot, Step, Style, TOP, Text, Value, kept, spot,
     },
     slides::{PictureFile, family_here},
 };
@@ -42,6 +50,16 @@ const MOST_BLANK_RUN: u32 = 256;
 const MOST_BLANK_ROWS: u32 = 1000;
 /// The most of the part that says how the file was last looked at.
 const MOST_SETTINGS: u64 = 8 << 20;
+/// The most texts with parts in fonts of their own that are kept.
+const MOST_TEXTS: u32 = 3_000_000;
+/// As far ahead as rows are read and kept rather than read and let go:
+/// past the stretch read before the rows asked for.
+const NEAR: u32 = BEFORE + 500;
+/// How many rows before the ones asked for are read with them when the
+/// reader starts over: going back costs the way from the start.
+const BEFORE: u32 = 2000;
+/// How many rows past the ones asked for the copies of one row are kept.
+const AFTER: u32 = 5000;
 
 const CELL: usize = 0;
 const COLUMN: usize = 1;
@@ -475,9 +493,63 @@ struct Stands {
     style: u32,
 }
 
+/// What is known of a sheet of the file, whichever reader found it.
+struct Known {
+    /// How it looks, without its rows.
+    sheet: Sheet,
+    /// The rows before this one were read at some time, and so was what
+    /// stands before the rows.
+    passed: u32,
+    listed: bool,
+    /// The columns and rows that hold something, of those read.
+    seen: (u32, u32),
+    /// All of it was read from its first row to its last.
+    whole: bool,
+    /// How many rows hold something, by their tags: as far as they were
+    /// gone through, and whether that was to the end.
+    counted: u32,
+    changed: bool,
+}
+
+impl Known {
+    /// The sheet as it is known by now.
+    fn look(&self) -> Sheet {
+        let merged = self.sheet.merged_to();
+        let rows = if self.whole {
+            self.seen.1
+        } else {
+            self.seen.1.max(self.counted)
+        };
+        let mut look = self.sheet.clone();
+        look.used = (
+            self.seen.0.max(merged.0).min(COLUMNS),
+            rows.max(merged.1).min(ROWS),
+        );
+        look
+    }
+}
+
+/// The sheet the reader of the rows is after.
+#[derive(Clone, Debug, PartialEq)]
+enum Want {
+    /// The one the file was last on.
+    Last,
+    First,
+    At(usize),
+}
+
 /// The sheet that is being read.
 struct Open {
-    sheet: Sheet,
+    /// Its place among the sheets.
+    at: usize,
+    /// The rows before this one were read before, and so was what stands
+    /// before the rows: what they say of the sheet is known.
+    before: u32,
+    listed: bool,
+    /// Nothing of it was passed over so far.
+    all: bool,
+    /// The open row is passed over: nothing of it is kept.
+    passing: bool,
     /// The style each stretch of columns gives a cell that names none.
     column_styles: Vec<(u32, u32, u32)>,
     /// The next column, of those the sheet lists or of the open row.
@@ -534,8 +606,31 @@ struct Reading<'a> {
     entry: Option<String>,
     item: Option<String>,
     in_body: bool,
-    /// How many cells may still be kept.
-    room: usize,
+    /// The sheets that are not hidden, as far as they were found.
+    known: Vec<Known>,
+    /// How many of them were found, with those past the most that show.
+    found: usize,
+    /// How many of them the reader came to this time through the part.
+    tables: usize,
+    want: Want,
+    /// Of the sheet that is wanted, the rows from this one are kept, and
+    /// the copies of one row to before that one.
+    from: u32,
+    upto: u32,
+    /// The rows read since they were last handed over, and the row they
+    /// are read from.
+    rows: Vec<Row>,
+    read_to: u32,
+    /// Where the rows stop being kept this time: copies of a row were left
+    /// out there.
+    short: Option<u32>,
+    /// What is ready for the window: a sheet, rows of it, and from which
+    /// row to before which they are all there is.
+    handed: Vec<(usize, Vec<Row>, u32, u32)>,
+    /// How many texts with fonts of their own were made.
+    texts: u32,
+    /// What stands before the body was read the first time through.
+    to_body: bool,
     sheet: Option<Open>,
     /// An element whose insides are passed over, and how deep in it.
     skip: Option<(String, u32)>,
@@ -615,7 +710,18 @@ impl<'a> Reading<'a> {
             entry: None,
             item: None,
             in_body: false,
-            room: MOST_CELLS,
+            known: Vec::new(),
+            found: 0,
+            tables: 0,
+            want: Want::Last,
+            from: 0,
+            upto: AFTER,
+            rows: Vec::new(),
+            read_to: 0,
+            short: None,
+            handed: Vec::new(),
+            texts: 0,
+            to_body: false,
             sheet: None,
             skip: None,
             past: false,
@@ -743,7 +849,11 @@ impl<'a> Reading<'a> {
             return;
         }
         let row = open.row;
+        let sheet = &mut self.known[open.at].sheet;
         if stands.covered {
+            if open.passing {
+                return;
+            }
             // A cell under a merged one has the look of that one.
             let under = open.merges.iter().find(|(merge, _)| {
                 (merge[0]..=merge[2]).contains(&first) && (merge[1]..=merge[3]).contains(&row)
@@ -760,17 +870,23 @@ impl<'a> Reading<'a> {
             return;
         }
         let mut style = stands.style;
-        if (stands.wide > 1 || stands.tall > 1) && open.sheet.merged.len() < MOST_MERGED {
+        if (stands.wide > 1 || stands.tall > 1) && sheet.merged.len() < MOST_MERGED {
             let merge = [
                 first,
                 row,
                 first.saturating_add(stands.wide - 1).min(COLUMNS - 1),
                 row.saturating_add(stands.tall - 1).min(ROWS - 1),
             ];
-            open.sheet.merged.push(merge);
+            // One of a row that was read before is known already.
+            if row > open.before || (row == open.before && !sheet.merged.contains(&merge)) {
+                sheet.merged.push(merge);
+            }
             if self.book.style(style).shows_when_empty() {
                 open.merges.push((merge, style));
             }
+        }
+        if open.passing {
+            return;
         }
         let text = text.trim_end_matches([' ', '\n']);
         let value = match (stands.kind, text.is_empty()) {
@@ -798,12 +914,13 @@ impl<'a> Reading<'a> {
                 Some("false") => Value::Bool(false),
                 _ => Value::Blank,
             },
-            (_, false) if !runs.is_empty() => {
+            (_, false) if !runs.is_empty() && self.texts < MOST_TEXTS => {
                 self.book.texts.push(Text {
                     text: kept(text).into(),
                     runs: runs.into(),
                 });
-                Value::Shared(self.book.texts.len() as u32 - 1)
+                self.texts += 1;
+                Value::Shared(self.texts - 1)
             }
             (_, false) => Value::Text(kept(text).into()),
             (_, true) => match stands
@@ -890,6 +1007,8 @@ impl<'a> Reading<'a> {
         let cells = std::mem::take(&mut open.cells);
         let next = open.row;
         open.merges.retain(|(merge, _)| merge[3] >= next);
+        let known = &mut self.known[open.at];
+        known.passed = known.passed.max(next);
         if open.hidden || (cells.is_empty() && open.row_shows.is_none()) {
             return;
         }
@@ -899,20 +1018,34 @@ impl<'a> Reading<'a> {
         } else {
             repeated.min(MOST_BLANK_ROWS)
         };
-        let cost = cells.len().max(1);
-        for index in first..first + copies {
-            if self.room < cost {
-                self.room = 0;
-                open.sheet.cut = Some((index, None));
-                self.past = true;
-                break;
-            }
-            self.room -= cost;
-            open.sheet.filled.push(Row {
-                index,
-                style: open.row_shows,
-                cells: cells.clone(),
-            });
+        let mut row = Row {
+            index: first + copies - 1,
+            style: open.row_shows,
+            cells,
+        };
+        Sheet::reach(&mut known.seen, &row);
+        if self.short.is_some() {
+            return;
+        }
+        // Of the copies of a row, those the view may come to soon.
+        let end = (first + copies).min(self.upto.max(first + 1));
+        for index in first.max(self.from)..end {
+            row.index = index;
+            self.rows.push(row.clone());
+        }
+        if end < first + copies {
+            self.short = Some(end);
+        }
+    }
+
+    /// Hands over the rows read of a sheet, which are all there is of it
+    /// to before `end`.
+    fn hand(&mut self, at: usize, end: u32) {
+        let end = self.short.unwrap_or(end);
+        if end > self.read_to {
+            let rows = std::mem::take(&mut self.rows);
+            self.handed.push((at, rows, self.read_to, end));
+            self.read_to = end;
         }
     }
 
@@ -922,14 +1055,45 @@ impl<'a> Reading<'a> {
         let Some(open) = self.sheet.take() else {
             return;
         };
-        let mut sheet = open.sheet;
-        if let Some(view) = self.views.get(&sheet.name) {
-            let frozen = |(frozen, at): (bool, u32)| if frozen { at } else { 0 };
-            sheet.frozen = (frozen(view.frozen[0]), frozen(view.frozen[1]));
-            sheet.lines = view.lines.unwrap_or(true);
+        let known = &mut self.known[open.at];
+        known.passed = ROWS;
+        known.listed = true;
+        known.whole |= open.all && self.short.is_none();
+        known.changed = true;
+        self.hand(open.at, u32::MAX);
+    }
+
+    /// Leaves the sheet that is open for another one, or for other rows
+    /// of it: the rest of it is passed over.
+    fn leave(&mut self) {
+        if self.sheet.take().is_some() {
+            self.past = true;
         }
-        sheet.settle();
-        self.book.sheets.push(sheet);
+        self.skip = None;
+        self.rows.clear();
+        self.short = None;
+    }
+
+    /// Starts over at the start of the part.
+    fn rewind(&mut self) {
+        self.leave();
+        self.past = false;
+        self.tables = 0;
+        self.in_body = false;
+        self.to_body = true;
+        self.open_look = None;
+        self.open_data = None;
+        self.item = None;
+    }
+
+    /// Goes on in the open sheet for rows further down: the ones before
+    /// them are read and let go.
+    fn ahead(&mut self, first: u32) {
+        if let Some(open) = &mut self.sheet {
+            open.all = false;
+        }
+        self.rows.clear();
+        (self.from, self.read_to) = (first, first);
     }
 
     /// What is said of how the file was last looked at.
@@ -956,17 +1120,9 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn open_table(&mut self, attributes: &str) {
-        let look = self.look(TABLE, attribute(attributes, "table:style-name").as_deref());
-        if look.hidden {
-            self.past = true;
-            return;
-        }
-        if self.book.sheets.len() >= MOST_SHEETS {
-            self.book.more += 1;
-            self.past = true;
-            return;
-        }
+    /// Notes a sheet that was not known: its name, its tab and how it
+    /// was last looked at.
+    fn list(&mut self, attributes: &str, look: &Look) {
         let name = attribute(attributes, "table:name").unwrap_or_default();
         let mut sheet = Sheet::new(
             name.into_owned(),
@@ -974,12 +1130,80 @@ impl<'a> Reading<'a> {
             Axis::new(self.usual[ROW].size.unwrap_or(17.)),
         );
         sheet.tab = look.tab;
-        if self.room == 0 {
-            sheet.cut = Some((0, None));
-            self.past = true;
+        if let Some(view) = self.views.get(&sheet.name) {
+            let frozen = |(frozen, at): (bool, u32)| if frozen { at } else { 0 };
+            // Never more than is there.
+            sheet.frozen = (
+                frozen(view.frozen[0]).min(COLUMNS / 2),
+                frozen(view.frozen[1]).min(ROWS / 2),
+            );
+            sheet.lines = view.lines.unwrap_or(true);
         }
-        self.sheet = Some(Open {
+        self.known.push(Known {
             sheet,
+            passed: 0,
+            listed: false,
+            seen: (0, 0),
+            whole: false,
+            counted: 0,
+            changed: true,
+        });
+    }
+
+    /// The place among the sheets of one that opens, which is noted when
+    /// it is new. `None` for one that is hidden or past the most that show.
+    fn table(&mut self, attributes: &str, at: usize) -> Option<usize> {
+        let look = self.look(TABLE, attribute(attributes, "table:style-name").as_deref());
+        if look.hidden {
+            return None;
+        }
+        self.found = self.found.max(at + 1);
+        if at >= MOST_SHEETS {
+            return None;
+        }
+        if at == self.known.len() {
+            self.list(attributes, &look);
+        }
+        Some(at)
+    }
+
+    fn open_table(&mut self, attributes: &str) {
+        // Passed over, unless it is the one to read.
+        self.past = true;
+        let at = self.table(attributes, self.tables);
+        // A hidden one has no place among the sheets.
+        self.tables += usize::from(at.is_some() || self.tables >= MOST_SHEETS);
+        let Some(at) = at else {
+            return;
+        };
+        let Some(known) = self.known.get(at) else {
+            return;
+        };
+        let wanted = match &self.want {
+            Want::Last => self
+                .active
+                .as_ref()
+                .is_none_or(|active| *active == known.sheet.name),
+            Want::First => true,
+            Want::At(wanted) => *wanted == at,
+        };
+        if !wanted {
+            return;
+        }
+        if self.want != Want::At(at) {
+            self.want = Want::At(at);
+            self.book.on = at;
+        }
+        self.past = false;
+        self.rows.clear();
+        self.read_to = self.from;
+        self.short = None;
+        self.sheet = Some(Open {
+            at,
+            before: known.passed,
+            listed: known.listed,
+            all: self.from == 0,
+            passing: false,
             column_styles: Vec::new(),
             column: 0,
             row: 0,
@@ -1018,10 +1242,11 @@ impl<'a> Reading<'a> {
             match name {
                 "draw:frame" if !closed && open.frame.is_none() => {
                     // A picture in a cell is placed from the corner of it.
+                    let sheet = &self.known[open.at].sheet;
                     let (left, top) = if open.in_row {
                         (
-                            open.sheet.columns.start(open.column.min(COLUMNS)),
-                            open.sheet.rows.start(open.row.min(ROWS)),
+                            sheet.columns.start(open.column.min(COLUMNS)),
+                            sheet.rows.start(open.row.min(ROWS)),
                         )
                     } else {
                         (0., 0.)
@@ -1035,12 +1260,13 @@ impl<'a> Reading<'a> {
                 }
                 "draw:image" => {
                     let file = value("xlink:href");
+                    let sheet = &mut self.known[open.at].sheet;
                     if let (Some([x, y, wide, tall]), Some(file), false) =
                         (open.frame, file, self.flat)
                         && wide >= 1.
                         && tall >= 1.
                         && decodable(&file)
-                        && open.sheet.pictures.len() < MOST_PICTURES
+                        && sheet.pictures.len() < MOST_PICTURES
                     {
                         let part = file.trim_start_matches("./").to_string();
                         let share = (wide as f32 / 1920.).clamp(0.02, 1.);
@@ -1064,13 +1290,17 @@ impl<'a> Reading<'a> {
                                 self.book.pictures.len() - 1
                             }
                         };
-                        open.sheet.pictures.push(Placed {
+                        let placed = Placed {
                             picture,
                             x,
                             y,
                             wide: wide as f32,
                             tall: tall as f32,
-                        });
+                        };
+                        // The rows may be read more than once.
+                        if !sheet.pictures.contains(&placed) {
+                            sheet.pictures.push(placed);
+                        }
                         // One picture a frame: the rest of it is other
                         // ways of drawing the same.
                         open.frame = Some([x, y, 0., 0.]);
@@ -1111,16 +1341,20 @@ impl<'a> Reading<'a> {
                 let Some(open) = &mut self.sheet else {
                     return;
                 };
+                let sheet = &mut self.known[open.at].sheet;
                 if hidden {
-                    open.sheet.columns.set(first, last, 0.);
+                    sheet.columns.set(first, last, 0.);
                 } else if let Some(width) = width {
-                    open.sheet.columns.set(first, last, width.round());
+                    sheet.columns.set(first, last, width.round());
                 }
                 if let Some(cells) = cells {
                     open.column_styles.push((first, last, cells));
                 }
-                if let Some(shows) = shows {
-                    open.sheet.column_styles.push((first, last, shows));
+                if let Some(shows) = shows
+                    && !open.listed
+                {
+                    sheet.column_styles.push((first, last, shows));
+                    sheet.column_styles.sort_by_key(|(first, _, _)| *first);
                 }
             }
             "table:table-row" => {
@@ -1141,10 +1375,13 @@ impl<'a> Reading<'a> {
                 open.row_shows = shows;
                 let first = open.row.min(ROWS - 1);
                 let last = first.saturating_add(open.repeated - 1).min(ROWS - 1);
+                open.passing = self.short.is_some() || last < self.from;
+                let known = &mut self.known[open.at];
+                known.listed = true;
                 if open.hidden {
-                    open.sheet.rows.set(first, last, 0.);
+                    known.sheet.rows.set(first, last, 0.);
                 } else if let Some(height) = height {
-                    open.sheet.rows.set(first, last, height.round());
+                    known.sheet.rows.set(first, last, height.round());
                 }
                 if closed {
                     self.end_row();
@@ -1214,7 +1451,7 @@ impl<'a> Reading<'a> {
                     open.text.push('\n');
                 }
                 open.lines += 1;
-                open.taking = !closed;
+                open.taking = !closed && !open.passing;
             }
             "text:s" if open.taking => {
                 let spaces = number::<usize>(attributes, "text:c").unwrap_or(1);
@@ -1398,6 +1635,14 @@ impl<'a> Reading<'a> {
 
     fn read(&mut self, piece: &str) {
         let mut piece = piece;
+        if self.to_body {
+            // The styles before the body are read already.
+            match piece.find("<office:body") {
+                Some(body) => piece = &piece[body..],
+                None => return,
+            }
+            self.to_body = false;
+        }
         if self.past {
             // All that is asked of the rest of a sheet is where it ends.
             match piece.find("</table:table>") {
@@ -1438,12 +1683,16 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// Goes through a part. The answer is whether it was not told to stop.
+    /// Goes through a short part. The answer is whether it was not told to
+    /// stop.
     fn part(&mut self, part: impl Read, stop: &AtomicBool) -> bool {
-        pieces(part, |piece| {
+        let mut pieces = Pieces::new(part);
+        while let Some(piece) = pieces.next() {
             self.read(piece);
-            !stop.load(Ordering::Relaxed)
-        });
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
         self.skip = None;
         self.open_look = None;
         self.open_data = None;
@@ -1451,57 +1700,309 @@ impl<'a> Reading<'a> {
         !stop.load(Ordering::Relaxed)
     }
 
-    fn done(mut self) -> Option<Book> {
-        // A file cut short leaves its last sheet open.
-        self.end_row();
-        self.end_table();
-        let mut book = self.book;
-        if book.sheets.is_empty() {
-            return None;
+    /// Goes through a piece of the body by its tags alone, for the sheets
+    /// it opens and how many rows of each hold something.
+    fn scan(&mut self, piece: &str, seen: &mut Seen) {
+        const TABLE: &str = "<table:table ";
+        const ROW: &str = "<table:table-row";
+        const END: &str = "</table:table>";
+        let find = |tag: &str, from: usize| piece[from..].find(tag).map(|found| from + found);
+        // A tag of a row, and not of what is named like one.
+        let row_from = |mut from: usize| {
+            loop {
+                let found = find(ROW, from)?;
+                from = found + ROW.len();
+                if piece[from..].starts_with([' ', '>', '/']) {
+                    return Some(found);
+                }
+            }
+        };
+        let (mut table, mut row, mut end) = (find(TABLE, 0), row_from(0), find(END, 0));
+        let mut at = 0;
+        loop {
+            let next = [table, row, end].into_iter().flatten().min();
+            let upto = next.unwrap_or(piece.len());
+            // What stands before the next tag is of the open row.
+            if seen.in_row && piece[at..upto].contains("<text:p") {
+                seen.last = seen.row;
+            }
+            let Some(next) = next else {
+                break;
+            };
+            let tag_end = piece[next..]
+                .find('>')
+                .map_or(piece.len(), |close| next + close + 1);
+            if end == Some(next) {
+                if let Some(index) = seen.open.take().flatten() {
+                    self.count(index, seen.last);
+                }
+                seen.in_row = false;
+                end = find(END, tag_end);
+            } else if table == Some(next) {
+                // A sheet inside a cell of another is of that one.
+                if seen.open.is_none() {
+                    let attributes = &piece[next + TABLE.len()..tag_end - 1];
+                    let index = self.table(attributes, seen.tables);
+                    seen.tables += usize::from(index.is_some() || seen.tables >= MOST_SHEETS);
+                    seen.open = Some(index);
+                    (seen.row, seen.last, seen.in_row) = (0, 0, false);
+                }
+                table = find(TABLE, tag_end);
+            } else {
+                let attributes = &piece[next + ROW.len()..tag_end - 1];
+                let copies = if attributes.contains("rows-repeated") {
+                    number::<u32>(attributes, "table:number-rows-repeated").unwrap_or(1)
+                } else {
+                    1
+                };
+                seen.row = seen.row.saturating_add(copies.max(1)).min(ROWS);
+                seen.in_row = true;
+                row = row_from(tag_end);
+            }
+            at = tag_end;
         }
-        book.on = self
-            .active
-            .and_then(|active| book.sheets.iter().position(|sheet| sheet.name == active))
-            .unwrap_or(0);
-        Some(book)
+        if let Some(Some(index)) = seen.open {
+            self.count(index, seen.last);
+        }
+    }
+
+    /// Notes how many rows of a sheet hold something, by their tags.
+    fn count(&mut self, index: usize, rows: u32) {
+        if let Some(known) = self.known.get_mut(index)
+            && known.counted < rows
+        {
+            known.counted = rows;
+            known.changed = true;
+        }
     }
 }
 
-fn package<R: Read + Seek>(
-    mut zip: ZipArchive<R>,
-    locale: &Locale,
-    stop: &AtomicBool,
-) -> Result<Option<Book>, Locked> {
-    // A file with a password says how each part is locked, or is one
-    // locked part.
-    let mut manifest = Vec::new();
-    if let Ok(part) = zip.by_name("META-INF/manifest.xml") {
-        let _ = part.take(4 << 20).read_to_end(&mut manifest);
-    }
-    if zip.by_name("encrypted-package").is_ok() || text_of(&manifest).contains("encryption-data") {
-        return Err(Locked);
-    }
-    let mut reading = Reading::new(locale, false);
-    if let Ok(part) = zip.by_name("settings.xml") {
-        reading.part(part.take(MOST_SETTINGS), stop);
-    }
-    if let Ok(part) = zip.by_name("styles.xml") {
-        reading.named_only = true;
-        reading.part(part, stop);
-        reading.named_only = false;
-    }
-    let Ok(part) = zip.by_name("content.xml") else {
-        return Ok(None);
-    };
-    if !reading.part(part, stop) {
-        return Ok(None);
-    }
-    Ok(reading.done())
+/// Where the reader that goes by the tags alone is.
+#[derive(Default)]
+struct Seen {
+    /// How many sheets that are not hidden it came to.
+    tables: usize,
+    /// The open one: its place among the sheets, when it has one.
+    open: Option<Option<usize>>,
+    /// The row after the open one, and the one after the last that holds
+    /// something.
+    row: u32,
+    last: u32,
+    in_row: bool,
 }
 
-/// The workbook of a file whose name says it is one. `None` when the file
-/// is not what its name says, or when told to stop.
-pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Book>, Locked> {
+/// An OpenDocument spreadsheet as it is read: a step at a time, what the
+/// view asks.
+struct Workbook {
+    reading: Reading<'static>,
+    origin: Origin,
+    /// Where the body is in the zip. A file that is one XML document is
+    /// its own body.
+    spot: Option<Spot>,
+    /// The reader of the rows, and whether it is at the end of the part.
+    body: Option<Pieces<Part>>,
+    ended: bool,
+    /// The reader that goes through the part behind it.
+    scout: Option<(Pieces<Part>, Seen)>,
+    scouted: bool,
+}
+
+impl Workbook {
+    fn open(
+        origin: Origin,
+        flat: bool,
+        locale: &'static Locale,
+        stop: &AtomicBool,
+    ) -> Result<Option<Workbook>, Locked> {
+        let mut reading = Reading::new(locale, flat);
+        let mut spot = None;
+        if !flat {
+            let Some(mut zip) = origin.open().and_then(|file| ZipArchive::new(file).ok()) else {
+                return Ok(None);
+            };
+            // A file with a password says how each part is locked, or is
+            // one locked part.
+            let mut manifest = Vec::new();
+            if let Ok(part) = zip.by_name("META-INF/manifest.xml") {
+                let _ = part.take(4 << 20).read_to_end(&mut manifest);
+            }
+            if zip.by_name("encrypted-package").is_ok()
+                || text_of(&manifest).contains("encryption-data")
+            {
+                return Err(Locked);
+            }
+            if let Ok(part) = zip.by_name("settings.xml") {
+                reading.part(part.take(MOST_SETTINGS), stop);
+            }
+            if let Ok(part) = zip.by_name("styles.xml") {
+                reading.named_only = true;
+                reading.part(part, stop);
+                reading.named_only = false;
+            }
+            spot = self::spot(&mut zip, "content.xml");
+            if spot.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Workbook {
+            reading,
+            origin,
+            spot,
+            body: None,
+            ended: false,
+            scout: None,
+            scouted: false,
+        }))
+    }
+
+    /// The body from its start.
+    fn body(&self) -> Option<Pieces<Part>> {
+        let part: Part = match self.spot {
+            Some(spot) => self.origin.part(spot)?,
+            None => Box::new(self.origin.open()?),
+        };
+        Some(Pieces::new(part))
+    }
+
+    /// Hands over what the readers found since the last time.
+    fn hand(&mut self, out: &mut Out) {
+        let reading = &mut self.reading;
+        reading.book.more = reading.found.saturating_sub(MOST_SHEETS);
+        out.lists(&mut reading.book);
+        for (at, known) in reading.known.iter_mut().enumerate() {
+            if std::mem::take(&mut known.changed) {
+                out.sheet(at, known.look());
+            }
+        }
+        for (at, rows, first, end) in reading.handed.drain(..) {
+            out.rows(at, rows, first, end);
+        }
+    }
+
+    /// Has the reader of the rows be where it can go on to the rows of a
+    /// sheet from `first`.
+    fn aim(&mut self, sheet: usize, first: u32, end: u32) {
+        let reading = &mut self.reading;
+        reading.upto = end.saturating_add(AFTER);
+        let open = reading.sheet.as_ref().map(|open| open.at);
+        if open == Some(sheet) && reading.want == Want::At(sheet) {
+            if reading.short.is_none() && first >= reading.read_to {
+                if first > reading.read_to.saturating_add(NEAR) {
+                    reading.ahead(first);
+                }
+                return;
+            }
+        } else if !self.ended && sheet >= reading.tables {
+            // It is further on in the part.
+            reading.leave();
+            if reading.want != Want::At(sheet) || reading.from > first {
+                (reading.want, reading.from) = (Want::At(sheet), first);
+            }
+            return;
+        }
+        // Back to the start: the rows are behind, or the sheet is.
+        reading.rewind();
+        reading.want = Want::At(sheet);
+        reading.from = first.saturating_sub(BEFORE);
+        self.body = None;
+        self.ended = false;
+    }
+
+    /// Takes the reader of the rows a piece further. Whether there was one.
+    fn read_on(&mut self, out: &mut Out) -> bool {
+        if self.body.is_none() && !self.ended {
+            self.body = self.body();
+        }
+        let reading = &mut self.reading;
+        let Some(piece) = self.body.as_mut().and_then(Pieces::next) else {
+            // A file cut short leaves its last sheet open.
+            reading.end_row();
+            reading.end_table();
+            self.ended = true;
+            self.hand(out);
+            return false;
+        };
+        reading.read(piece);
+        if let Some(open) = &reading.sheet {
+            let (at, row) = (open.at, open.row);
+            reading.known[at].changed = true;
+            reading.hand(at, row);
+        }
+        self.hand(out);
+        true
+    }
+
+    /// Goes a piece further through the part behind the reader of the
+    /// rows. Whether there was something left to look for.
+    fn look_on(&mut self, out: &mut Out) -> bool {
+        if self.scouted {
+            return false;
+        }
+        if self.scout.is_none() {
+            self.scout = self.body().map(|body| (body, Seen::default()));
+        }
+        let piece = self.scout.as_mut().and_then(|(body, seen)| {
+            let piece = body.next()?;
+            Some((piece, seen))
+        });
+        match piece {
+            Some((piece, seen)) => self.reading.scan(piece, seen),
+            None => {
+                self.scouted = true;
+                self.scout = None;
+            }
+        }
+        self.hand(out);
+        true
+    }
+}
+
+impl Source for Workbook {
+    fn step(&mut self, ask: Option<Ask>, out: &mut Out) -> Step {
+        let ask = ask.or(match self.reading.want {
+            Want::At(sheet) => Some(Ask {
+                sheet,
+                first: 0,
+                last: 60,
+            }),
+            _ => None,
+        });
+        let Some(ask) = ask else {
+            // The sheet the file was last on is yet to be found.
+            if !self.read_on(out) {
+                if self.reading.known.is_empty() || self.reading.want == Want::First {
+                    return Step::Nothing;
+                }
+                // It is not there: the first one, then.
+                self.reading.rewind();
+                self.reading.want = Want::First;
+                (self.body, self.ended) = (None, false);
+            }
+            return Step::More;
+        };
+        if ask.sheet >= self.reading.known.len() {
+            return Step::Rest;
+        }
+        if let Some((first, end)) = out.missing(ask) {
+            self.aim(ask.sheet, first, end);
+            if !self.read_on(out) && out.missing(ask).is_some_and(|gap| gap.0 == first) {
+                // The part ends before them: there is nothing there.
+                out.rows(ask.sheet, Vec::new(), first, u32::MAX);
+            }
+            return Step::More;
+        }
+        if self.look_on(out) {
+            Step::Behind
+        } else {
+            Step::Rest
+        }
+    }
+}
+
+/// The workbook of a file whose name says it is one, read as far as its
+/// first rows. `None` when the file is not what its name says, or when
+/// told to stop.
+pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Feed>, Locked> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -1511,19 +2012,9 @@ pub fn read(path: &Path, stop: &AtomicBool) -> Result<Option<Book>, Locked> {
         Some("fods") => true,
         _ => return Ok(None),
     };
-    let Ok(file) = File::open(path) else {
-        return Ok(None);
-    };
-    let file = BufReader::new(file);
-    let locale = Locale::here();
-    if !flat {
-        return match ZipArchive::new(file) {
-            Ok(zip) => package(zip, locale, stop),
-            Err(_) => Ok(None),
-        };
-    }
-    let mut reading = Reading::new(locale, true);
-    Ok(reading.part(file, stop).then(|| reading.done()).flatten())
+    let origin = Origin::File(path.to_path_buf());
+    let book = Workbook::open(origin, flat, Locale::here(), stop)?;
+    Ok(book.and_then(|book| Feed::start(book, stop)))
 }
 
 #[cfg(test)]
@@ -1532,15 +2023,26 @@ mod tests {
 
     use super::*;
 
-    fn read_parts(parts: &[(&str, &[u8])]) -> Result<Option<Book>, Locked> {
+    /// A file as it is read: its first rows are there.
+    fn feed(origin: Origin, flat: bool) -> Result<Option<Feed>, Locked> {
+        let stop = AtomicBool::new(false);
+        let locale: &'static Locale = Box::leak(Box::new(Locale::english()));
+        let book = Workbook::open(origin, flat, locale, &stop)?;
+        Ok(book.and_then(|book| Feed::start(book, &stop)))
+    }
+
+    fn zipped(parts: &[(&str, &[u8])]) -> Origin {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, bytes) in parts {
             zip.start_file(*name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(bytes).unwrap();
         }
-        let zip = ZipArchive::new(Cursor::new(zip.finish().unwrap().into_inner())).unwrap();
-        package(zip, &Locale::english(), &AtomicBool::new(false))
+        Origin::Held(zip.finish().unwrap().into_inner().into())
+    }
+
+    fn read_parts(parts: &[(&str, &[u8])]) -> Result<Option<Book>, Locked> {
+        Ok(feed(zipped(parts), false)?.map(|feed| feed.whole()))
     }
 
     const STYLES: &str = r##"<office:document-styles><office:font-face-decls>
@@ -1745,13 +2247,25 @@ mod tests {
             <table:table-row table:number-rows-repeated="5"><table:table-cell office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell></table:table-row>
             </table:table>"##;
         let styles = r##"<style:style style:name="box" style:family="table-cell"><style:table-cell-properties fo:border="2.5pt double #000000"/></style:style>"##;
-        let book = read_parts(&[
-            ("settings.xml", settings.as_bytes()),
-            ("styles.xml", STYLES.as_bytes()),
-            ("content.xml", content(styles, body).as_bytes()),
-        ])
+        let feed = feed(
+            zipped(&[
+                ("settings.xml", settings.as_bytes()),
+                ("styles.xml", STYLES.as_bytes()),
+                ("content.xml", content(styles, body).as_bytes()),
+            ]),
+            false,
+        )
         .unwrap()
         .unwrap();
+        let book = feed.whole();
+        // Of a row that stands for five a million rows down, one copy is
+        // kept until the view goes there.
+        assert_eq!(
+            book.sheets[1].filled.len(),
+            2 + MOST_BLANK_ROWS as usize + 1
+        );
+        feed.rows(1, 1_048_000, 1_048_020);
+        let book = feed.book().clone();
         assert_eq!(book.on, 1);
         assert!(book.sheets[0].lines && book.sheets[0].frozen == (0, 0));
         let sheet = &book.sheets[1];
@@ -1862,9 +2376,10 @@ mod tests {
             <table:table table:name="A"><table:shapes><draw:frame svg:x="1in" svg:y="1in" svg:width="2in" svg:height="1in"><draw:image><office:binary-data>AAAA</office:binary-data><text:p>no</text:p></draw:image></draw:frame></table:shapes>
               <table:table-row><table:table-cell office:value-type="string"><text:p>a</text:p></table:table-cell></table:table-row></table:table>
             <table:table table:name="B"><table:table-row><table:table-cell office:value-type="string"><text:p>b</text:p>"##;
-        let mut reading = Reading::new(Locale::here(), true);
-        assert!(reading.part(flat.as_bytes(), &AtomicBool::new(false)));
-        let book = reading.done().unwrap();
+        let book = feed(Origin::Held(flat.as_bytes().into()), true)
+            .unwrap()
+            .unwrap()
+            .whole();
         assert_eq!(book.on, 1);
         let names: Vec<&str> = book
             .sheets
@@ -1876,6 +2391,69 @@ mod tests {
         let cell = &book.sheets[1].filled[0].cells[0];
         assert_eq!(cell.value, Value::Text("b".into()));
         assert!(book.font(book.style(cell.style).font).bold);
+    }
+
+    #[test]
+    fn a_sheet_is_read_when_it_is_asked_for_and_as_far_as_it_is() {
+        let settings = r#"<office:document-settings><office:settings>
+            <config:config-item config:name="ActiveTable" config:type="string">Two</config:config-item>
+            </office:settings></office:document-settings>"#;
+        let table = |name: &str, rows: u32| {
+            let mut table = format!(r#"<table:table table:name="{name}">"#);
+            for row in 0..rows {
+                table.push_str(&format!(
+                    r#"<table:table-row><table:table-cell office:value-type="string"><text:p>{name} {row}</text:p></table:table-cell></table:table-row>"#
+                ));
+            }
+            table
+                + r#"<table:table-row table:number-rows-repeated="1000000"><table:table-cell/></table:table-row></table:table>"#
+        };
+        let body = table("One", 3) + &table("Two", 30_000) + &table("Three", 700);
+        let feed = feed(
+            zipped(&[
+                ("settings.xml", settings.as_bytes()),
+                ("styles.xml", STYLES.as_bytes()),
+                ("content.xml", content("", &body).as_bytes()),
+            ]),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        feed.settle();
+        let text = |sheet: usize, row: u32| {
+            let book = feed.book();
+            match &book.sheets[sheet].row(row)?.cells[0].value {
+                Value::Text(text) => Some(text.to_string()),
+                _ => None,
+            }
+        };
+        let known = |sheet: usize, row: u32| feed.book().sheets[sheet].known.has(row);
+        {
+            // The sheet the file was last on has its first rows. The others
+            // have their tabs and how many rows hold something, and no row.
+            let book = feed.book();
+            let names: Vec<&str> = book.sheets.iter().map(|sheet| &*sheet.name).collect();
+            assert_eq!((names, book.on), (vec!["One", "Two", "Three"], 1));
+            let rows: Vec<u32> = book.sheets.iter().map(|sheet| sheet.used.1).collect();
+            assert_eq!(rows, [3, 30_000, 700]);
+            let kept: Vec<usize> = book.sheets.iter().map(|sheet| sheet.filled.len()).collect();
+            assert!(kept[0] == 0 && kept[2] == 0 && (100..20_000).contains(&kept[1]));
+        }
+        assert_eq!(text(1, 0).as_deref(), Some("Two 0"));
+        assert!(!known(0, 0) && known(1, 100) && !known(1, 25_000) && !known(2, 0));
+        // Further down, then a sheet further on, then one further back.
+        feed.rows(1, 25_000, 25_040);
+        assert_eq!(text(1, 25_020).as_deref(), Some("Two 25020"));
+        assert!(known(1, 24_990) && !known(1, 15_000));
+        feed.rows(2, 0, 40);
+        assert_eq!(text(2, 699).as_deref(), Some("Three 699"));
+        assert!(known(2, 2_000_000));
+        feed.rows(0, 0, 40);
+        assert_eq!(text(0, 2).as_deref(), Some("One 2"));
+        // And rows that were passed.
+        feed.rows(1, 15_000, 15_040);
+        assert_eq!(text(1, 15_010).as_deref(), Some("Two 15010"));
+        assert!(known(1, 13_500) && !known(1, 5_000));
     }
 
     #[test]

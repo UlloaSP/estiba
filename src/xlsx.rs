@@ -5,14 +5,23 @@
 //!
 //! The file is a zip of XML parts. The styles, the theme and the list of
 //! sheets are small and read as trees. A sheet and the texts the workbook
-//! shares may be of any length, and are gone through a piece at a time.
+//! shares may be of any length, and are gone through a piece at a time, as
+//! far as the view asks: the rows in view and a little more, and of the
+//! texts as many as those rows name. A sheet nobody opens is not read.
+//!
+//! A sheet writes what is merged and where its pictures lie after its
+//! rows, and a packed part cannot be entered in the middle. So a second
+//! reader goes through the sheet on show behind the first one, by its tags
+//! alone and keeping nothing, for how many rows there are, how tall they
+//! are and what follows them. The first one passes rows the same way when
+//! the view jumps far ahead, and starts over when it goes back to rows
+//! that were let go of.
 
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{BufReader, Read, Seek},
+    io::{Read, Seek},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use crate::{
@@ -20,9 +29,10 @@ use crate::{
     numfmt::{self, Format, Locale},
     ooxml::{Package, decodable},
     sheet::{
-        Across, Axis, BLACK, BOTTOM, Book, COLUMNS, Cell, Down, Edge, Font, INDEXED, LEFT, Line,
-        MOST_CELLS, MOST_MERGED, MOST_PICTURES, MOST_SHEETS, OF_THE_CELL, Placed, RIGHT, ROWS, Row,
-        Sheet, Style, TOP, Text, Value, WHITE, kept, mixed, pieces, place, range, tinted,
+        Across, Ask, Axis, BLACK, BOTTOM, Book, Bytes, COLUMNS, Cell, Down, Edge, Feed, Font,
+        INDEXED, LEFT, Line, MOST_MERGED, MOST_PICTURES, MOST_SHEETS, OF_THE_CELL, Origin, Out,
+        Part, Pieces, Placed, RIGHT, ROWS, Row, Sheet, Source, Spot, Step, Style, TOP, Text, Value,
+        WHITE, kept, mixed, place, range, tinted,
     },
     slides::{Element, family_here},
 };
@@ -310,18 +320,56 @@ fn styles(xml: &str, palette: &mut Palette, locale: &Locale, book: &mut Book) {
 }
 
 /// The texts a workbook shares between its cells, each with the fonts of
-/// its parts.
-fn shared_texts(part: impl Read, palette: &Palette, book: &mut Book, stop: &AtomicBool) {
-    let usual = book.font(0).clone();
-    let mut fonts: HashMap<String, u32> = HashMap::new();
-    let mut text = String::new();
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut taking = false;
-    // How it is said aloud in Japanese, which is not what it says.
-    let mut spoken = 0u32;
-    let mut look: Option<String> = None;
-    let mut font = OF_THE_CELL;
-    pieces(part, |piece| {
+/// its parts, read as far as the cells that are read name them.
+struct Texts {
+    part: Option<Pieces<Part>>,
+    /// How many are read.
+    count: usize,
+    usual: Font,
+    fonts: HashMap<String, u32>,
+    text: String,
+    runs: Vec<(u32, u32)>,
+    taking: bool,
+    /// How it is said aloud in Japanese, which is not what it says.
+    spoken: u32,
+    look: Option<String>,
+    font: u32,
+}
+
+impl Texts {
+    fn new(part: Option<Part>, usual: Font) -> Texts {
+        Texts {
+            part: part.map(Pieces::new),
+            count: 0,
+            usual,
+            fonts: HashMap::new(),
+            text: String::new(),
+            runs: Vec::new(),
+            taking: false,
+            spoken: 0,
+            look: None,
+            font: OF_THE_CELL,
+        }
+    }
+
+    /// Reads a piece more into the texts of `book`. Whether there was one.
+    fn more(&mut self, palette: &Palette, book: &mut Book) -> bool {
+        let Texts {
+            part,
+            count,
+            usual,
+            fonts,
+            text,
+            runs,
+            taking,
+            spoken,
+            look,
+            font,
+        } = self;
+        let Some(piece) = part.as_mut().and_then(Pieces::next) else {
+            *part = None;
+            return false;
+        };
         let mut tokens = Tokens::new(piece);
         while let Some(token) = tokens.next() {
             match token {
@@ -329,52 +377,57 @@ fn shared_texts(part: impl Read, palette: &Palette, book: &mut Book, stop: &Atom
                     "si" => {
                         text.clear();
                         runs.clear();
-                        font = OF_THE_CELL;
+                        *font = OF_THE_CELL;
                         if closed {
                             book.texts.push(Text::default());
+                            *count += 1;
                         }
                     }
-                    "r" => font = OF_THE_CELL,
+                    "r" => *font = OF_THE_CELL,
                     "rPr" if !closed => {
                         let inside = tokens.until_close(name);
-                        look = Some(inside.to_string());
+                        *look = Some(inside.to_string());
                     }
-                    "rPh" if !closed => spoken += 1,
-                    "t" if !closed && spoken == 0 => {
+                    "rPh" if !closed => *spoken += 1,
+                    "t" if !closed && *spoken == 0 => {
                         if let Some(look) = look.take() {
-                            font = *fonts.entry(look).or_insert_with_key(|look| {
+                            *font = *fonts.entry(look).or_insert_with_key(|look| {
                                 let tree = Element::parse(look);
-                                book.font_like(font_of(&tree, palette, &usual))
+                                book.font_like(font_of(&tree, palette, usual))
                             });
                         }
-                        if font != OF_THE_CELL || !runs.is_empty() {
-                            runs.push((text.len() as u32, font));
+                        if *font != OF_THE_CELL || !runs.is_empty() {
+                            runs.push((text.len() as u32, *font));
                         }
-                        taking = true;
+                        *taking = true;
                     }
                     _ => {}
                 },
                 Token::Close(name) => match local(name) {
-                    "t" => taking = false,
-                    "r" => look = None,
-                    "rPh" => spoken = spoken.saturating_sub(1),
+                    "t" => *taking = false,
+                    "r" => *look = None,
+                    "rPh" => *spoken = spoken.saturating_sub(1),
                     "si" => {
-                        let all = kept(&text);
+                        let all = kept(text);
                         runs.retain(|(start, _)| (*start as usize) < all.len());
                         book.texts.push(Text {
                             text: all.into(),
-                            runs: std::mem::take(&mut runs).into(),
+                            runs: std::mem::take(runs).into(),
                         });
+                        *count += 1;
                     }
                     _ => {}
                 },
-                Token::Text(piece) if taking => text.push_str(&decoded(piece)),
-                Token::Raw(piece) if taking => text.push_str(piece),
+                Token::Text(piece) if *taking => text.push_str(&decoded(piece)),
+                Token::Raw(piece) if *taking => text.push_str(piece),
                 _ => {}
             }
         }
-        book.texts.len() < MOST_TEXTS && !stop.load(Ordering::Relaxed)
-    });
+        if *count >= MOST_TEXTS {
+            *part = None;
+        }
+        true
+    }
 }
 
 /// The widest figure of the font of a workbook, which its columns are
@@ -388,18 +441,37 @@ fn column_pixels(width: f32, figure: f32) -> f32 {
     (((256. * width + (128. / figure).trunc()) / 256.) * figure).trunc()
 }
 
+/// The rows a piece opens, by their tags alone: where each tag starts and
+/// what it says of its row.
+fn row_tags<'a>(piece: &'a str, tag: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let found = at + piece[at..].find(tag)?;
+            at = found + tag.len();
+            let rest = &piece[at..];
+            if rest.starts_with([' ', '>', '/', '\t', '\n', '\r']) {
+                return Some((found, &rest[..rest.find('>').unwrap_or(rest.len())]));
+            }
+        }
+    })
+}
+
 /// What a sheet says before its rows and after them, and its rows as they
 /// are read.
-struct Reading<'a> {
+struct Reading {
+    /// How the sheet looks, without its rows.
     sheet: Sheet,
     figure: f32,
-    styles: &'a [bool],
-    book: &'a Book,
+    /// Of each style: whether a cell of it shows while it holds nothing,
+    /// and the size of its letters.
+    looks: Arc<[(bool, f32)]>,
+    /// The size of the letters of a cell that names no style.
+    usual: f32,
     /// The height the open row is given, where the file gives it one.
     height: Option<f32>,
-    /// How many cells may still be kept.
-    room: &'a mut usize,
     row: Row,
+    in_row: bool,
     next_row: u32,
     next_column: u32,
     /// The kind and the style of the open cell.
@@ -407,15 +479,123 @@ struct Reading<'a> {
     text: String,
     taking: bool,
     spoken: u32,
-    /// The rows have all been gone through.
+    /// The rows read since they were last taken.
+    rows: Vec<Row>,
+    /// What stands before the names of its elements, as in `x:row`.
+    prefix: String,
+    /// What stands before the rows is read, the rows have all been gone
+    /// through this time, and what stands after them is read.
+    headed: bool,
     done: bool,
-    /// The last row the sheet says it has.
-    said_rows: Option<u32>,
+    tailed: bool,
+    /// The columns and rows the sheet says it has, those that hold
+    /// something of the ones read, and the rows it has a tag for of the
+    /// ones passed.
+    said: (u32, u32),
+    seen: (u32, u32),
+    tagged: u32,
+    /// All of its rows were passed, and all of them read in one go.
+    counted: bool,
+    exact: bool,
     /// The part that holds its pictures.
     drawing: Option<String>,
 }
 
-impl Reading<'_> {
+impl Reading {
+    fn new(name: String, figure: f32, looks: Arc<[(bool, f32)]>, usual: f32) -> Reading {
+        Reading {
+            sheet: Sheet::new(
+                name,
+                Axis::new(((8. * figure + 5.) / 8.).ceil() * 8.),
+                Axis::new(20.),
+            ),
+            figure,
+            looks,
+            usual,
+            height: None,
+            row: Row::default(),
+            in_row: false,
+            next_row: 0,
+            next_column: 0,
+            cell: None,
+            text: String::new(),
+            taking: false,
+            spoken: 0,
+            rows: Vec::new(),
+            prefix: String::new(),
+            headed: false,
+            done: false,
+            tailed: false,
+            said: (0, 0),
+            seen: (0, 0),
+            tagged: 0,
+            counted: false,
+            exact: false,
+            drawing: None,
+        }
+    }
+
+    /// The sheet as it is known by now. How far it goes is what was found
+    /// where all of it was read, and until then what the file says of it or
+    /// as far as its rows were passed, whichever is more.
+    fn look(&self) -> Sheet {
+        let merged = self.sheet.merged_to();
+        let (columns, rows) = if self.exact {
+            self.seen
+        } else if self.counted {
+            (self.seen.0.max(self.said.0), self.tagged)
+        } else {
+            (self.seen.0.max(self.said.0), self.said.1.max(self.tagged))
+        };
+        let mut look = self.sheet.clone();
+        look.used = (
+            columns.max(merged.0).min(COLUMNS),
+            rows.max(merged.1).min(ROWS),
+        );
+        look
+    }
+
+    /// Lets go of the row that is open, for a reader that goes on
+    /// somewhere else.
+    fn let_go(&mut self) {
+        self.row = Row::default();
+        self.in_row = false;
+        self.height = None;
+        self.cell = None;
+        self.text.clear();
+        self.taking = false;
+        self.spoken = 0;
+    }
+
+    /// The rows before this one are read to their end.
+    fn passed(&self) -> u32 {
+        if self.in_row {
+            self.row.index
+        } else {
+            self.next_row
+        }
+    }
+
+    /// The number of a row by its tag, which also says how tall it is.
+    /// `next` is the one a row that gives no number has.
+    fn glance(&mut self, attributes: &str, next: &mut u32) -> u32 {
+        let index = number::<u32>(attributes, "r")
+            .map_or(*next, |row| row.max(1) - 1)
+            .min(ROWS - 1);
+        *next = index + 1;
+        self.tagged = self.tagged.max(index + 1);
+        if attributes.contains("hidden") && set(attributes, "hidden") {
+            self.sheet.rows.set(index, index, 0.);
+        } else if attributes.contains("ht")
+            && let Some(height) = number::<f32>(attributes, "ht")
+        {
+            self.sheet
+                .rows
+                .set(index, index, (height * 96. / 72.).round());
+        }
+        index
+    }
+
     fn end_cell(&mut self) {
         let Some((kind, style)) = self.cell.take() else {
             return;
@@ -423,8 +603,10 @@ impl Reading<'_> {
         let written = self.text.trim();
         let value = match kind.as_str() {
             _ if written.is_empty() && kind != "inlineStr" && kind != "str" => Value::Blank,
+            // The text itself may not be read yet: it is by the time the
+            // row is handed over.
             "s" => match written.parse::<usize>() {
-                Ok(index) if index < self.book.texts.len() => Value::Shared(index as u32),
+                Ok(index) if index < MOST_TEXTS => Value::Shared(index as u32),
                 _ => Value::Blank,
             },
             "b" => Value::Bool(written == "1" || written.eq_ignore_ascii_case("true")),
@@ -442,7 +624,7 @@ impl Reading<'_> {
                 Err(_) => Value::Text(kept(written).into()),
             },
         };
-        let shows = self.styles.get(style as usize).copied().unwrap_or(false);
+        let shows = self.looks.get(style as usize).is_some_and(|look| look.0);
         if value == Value::Blank && !shows {
             return;
         }
@@ -463,6 +645,9 @@ impl Reading<'_> {
 
     fn end_row(&mut self) {
         self.end_cell();
+        if !std::mem::take(&mut self.in_row) {
+            return;
+        }
         let row = std::mem::take(&mut self.row);
         // A row with no height of its own is as tall as its largest letters
         // ask, which Excel works out as it opens the file.
@@ -471,31 +656,24 @@ impl Reading<'_> {
                 .cells
                 .iter()
                 .filter(|cell| cell.value != Value::Blank)
-                .map(|cell| self.book.font(self.book.style(cell.style).font).size)
+                .map(|cell| {
+                    self.looks
+                        .get(cell.style as usize)
+                        .map_or(self.usual, |look| look.1)
+                })
                 .fold(0., f32::max);
             let tall = (most.min(400.) * 96. / 72. * 1.3).ceil();
-            (most > self.book.font(0).size && tall > self.sheet.rows.size(row.index))
-                .then_some(tall)
+            (most > self.usual && tall > self.sheet.rows.size(row.index)).then_some(tall)
         });
         if let Some(tall) = tall {
             self.sheet.rows.set(row.index, row.index, tall);
         }
-        if (row.cells.is_empty() && row.style.is_none()) || self.sheet.cut.is_some() {
+        if row.cells.is_empty() && row.style.is_none() {
             return;
         }
-        if *self.room < row.cells.len() {
-            *self.room = 0;
-            self.sheet.cut = Some((row.index, self.said_rows));
-            return;
-        }
-        *self.room -= row.cells.len();
-        if self
-            .sheet
-            .filled
-            .last()
-            .is_none_or(|last| last.index < row.index)
-        {
-            self.sheet.filled.push(row);
+        Sheet::reach(&mut self.seen, &row);
+        if self.rows.last().is_none_or(|last| last.index < row.index) {
+            self.rows.push(row);
         }
     }
 
@@ -507,9 +685,11 @@ impl Reading<'_> {
                 self.sheet.tab = palette.map(|colour| colour << 8 | 0xff);
             }
             "dimension" => {
-                self.said_rows = attribute(attributes, "ref")
-                    .and_then(|reference| range(&reference))
-                    .map(|[_, _, _, bottom]| bottom + 1);
+                if let Some([_, _, right, bottom]) =
+                    attribute(attributes, "ref").and_then(|reference| range(&reference))
+                {
+                    self.said = (right + 1, bottom + 1);
+                }
             }
             "sheetView" => {
                 self.sheet.lines = !attribute(attributes, "showGridLines")
@@ -522,7 +702,11 @@ impl Reading<'_> {
                     let split = |name: &str| {
                         number::<f64>(attributes, name).map_or(0, |split| split.max(0.) as u32)
                     };
-                    self.sheet.frozen = (split("xSplit"), split("ySplit"));
+                    // Never more than is there.
+                    self.sheet.frozen = (
+                        split("xSplit").min(COLUMNS / 2),
+                        split("ySplit").min(ROWS / 2),
+                    );
                 }
             }
             "sheetFormatPr" => {
@@ -558,24 +742,34 @@ impl Reading<'_> {
                     self.sheet.column_styles.push((first, last, style));
                 }
             }
+            "sheetData" => {
+                self.headed = true;
+                self.sheet.column_styles.sort_by_key(|(first, _, _)| *first);
+                self.done = closed;
+            }
             "row" => {
                 self.end_row();
                 let index = number::<u32>(attributes, "r")
                     .map_or(self.next_row, |row| row.max(1) - 1)
                     .min(ROWS - 1);
                 self.next_row = index + 1;
+                self.tagged = self.tagged.max(index + 1);
                 self.next_column = 0;
                 self.height = if set(attributes, "hidden") {
                     Some(0.)
                 } else {
                     number::<f32>(attributes, "ht").map(|height| (height * 96. / 72.).round())
                 };
+                self.in_row = true;
                 self.row = Row {
                     index,
                     style: number::<u32>(attributes, "s")
                         .filter(|style| *style > 0 && set(attributes, "customFormat")),
                     cells: Vec::new(),
                 };
+                if closed {
+                    self.end_row();
+                }
             }
             "c" => {
                 self.end_cell();
@@ -593,7 +787,8 @@ impl Reading<'_> {
             }
             "v" | "t" if self.cell.is_some() && !closed && self.spoken == 0 => self.taking = true,
             "rPh" if !closed => self.spoken += 1,
-            "mergeCell" => {
+            // Read once, whichever reader comes to it first.
+            "mergeCell" if !self.tailed => {
                 if self.sheet.merged.len() < MOST_MERGED
                     && let Some(merge) =
                         attribute(attributes, "ref").and_then(|reference| range(&reference))
@@ -602,7 +797,7 @@ impl Reading<'_> {
                     self.sheet.merged.push(merge);
                 }
             }
-            "drawing" => {
+            "drawing" if !self.tailed => {
                 self.drawing = attribute(attributes, "r:id").map(|id| id.into_owned());
             }
             _ => {}
@@ -630,7 +825,13 @@ impl Reading<'_> {
                     name,
                     attributes,
                     closed,
-                } => self.open(local(name), attributes, closed),
+                } => {
+                    let short = local(name);
+                    if short == "sheetData" {
+                        self.prefix = name[..name.len() - short.len()].to_string();
+                    }
+                    self.open(short, attributes, closed)
+                }
                 Token::Close(name) => self.close(local(name)),
                 Token::Text(piece) if self.taking => self.text.push_str(&decoded(piece)),
                 Token::Raw(piece) if self.taking => self.text.push_str(piece),
@@ -638,64 +839,6 @@ impl Reading<'_> {
             }
         }
     }
-}
-
-/// One sheet. `None` when told to stop.
-fn sheet_of(
-    part: impl Read,
-    name: &str,
-    book: &Book,
-    shows: &[bool],
-    room: &mut usize,
-    stop: &AtomicBool,
-) -> Option<(Sheet, Option<String>)> {
-    let figure = figure_width(book.font(0));
-    let mut reading = Reading {
-        sheet: Sheet::new(
-            name.to_string(),
-            Axis::new(((8. * figure + 5.) / 8.).ceil() * 8.),
-            Axis::new(20.),
-        ),
-        figure,
-        styles: shows,
-        book,
-        height: None,
-        room,
-        row: Row::default(),
-        next_row: 0,
-        next_column: 0,
-        cell: None,
-        text: String::new(),
-        taking: false,
-        spoken: 0,
-        done: false,
-        said_rows: None,
-        drawing: None,
-    };
-    pieces(part, |piece| {
-        if reading.sheet.cut.is_some() && !reading.done {
-            // Past the rows that are kept, all that is asked of a piece is
-            // where the rows end: what is merged comes after them.
-            if let Some(end) = piece.find("</sheetData>") {
-                reading.done = true;
-                reading.cell = None;
-                reading.row = Row::default();
-                reading.read(&piece[end..]);
-            }
-        } else {
-            reading.read(piece);
-        }
-        !stop.load(Ordering::Relaxed)
-    });
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    reading.end_row();
-    let Reading {
-        mut sheet, drawing, ..
-    } = reading;
-    sheet.settle();
-    Some((sheet, drawing))
 }
 
 /// The pictures a drawing lays on a sheet, each where its corners are.
@@ -810,113 +953,507 @@ fn pictures<R: Read + Seek>(
     sheet.pictures = placed;
 }
 
-fn workbook<R: Read + Seek>(
-    package: &mut Package<R>,
-    locale: &Locale,
-    stop: &AtomicBool,
-) -> Option<Book> {
-    const BOOK: &str = "xl/workbook.xml";
-    let (xml, _) = package.text(BOOK)?;
-    let relations = package.relations(BOOK);
-    let mut book = Book {
-        fonts: vec![Font::default()],
-        formats: vec![Format::default()],
-        styles: vec![Style::default()],
-        ..Book::default()
-    };
-    // The name and the part of each sheet that is on show, and which of
-    // all the sheets the file was last on.
-    let mut sheets = Vec::new();
-    let mut active = 0;
-    let mut listed = 0;
-    for token in Tokens::new(&xml) {
-        let Token::Open {
-            name, attributes, ..
-        } = token
-        else {
-            continue;
-        };
-        match local(name) {
-            "workbookPr" => book.from_1904 = set(attributes, "date1904"),
-            "workbookView" => active = number::<usize>(attributes, "activeTab").unwrap_or(0),
-            "sheet" => {
-                let hidden = attribute(attributes, "state").is_some_and(|state| state != "visible");
-                let part = attribute(attributes, "r:id").and_then(|id| relations.get(&*id));
-                if let (false, Some(part), Some(name)) =
-                    (hidden, part, attribute(attributes, "name"))
-                    && part.contains("worksheets/")
-                {
-                    if listed <= active {
-                        book.on = sheets.len();
-                    }
-                    sheets.push((name.into_owned(), part.clone()));
-                }
-                listed += 1;
-            }
-            _ => {}
-        }
-    }
-    if sheets.is_empty() {
-        return None;
-    }
-    let part_of = |kind: &str, usual: &str| {
-        relations
-            .values()
-            .find(|part| part.contains(kind))
-            .cloned()
-            .unwrap_or_else(|| usual.to_string())
-    };
-    let mut palette = Palette {
-        theme: package
-            .text(&part_of("theme/", "xl/theme/theme1.xml"))
-            .map_or(USUAL_THEME, |(xml, _)| theme(&xml)),
-        indexed: INDEXED.to_vec(),
-    };
-    // The colours of the system, which a cell asks for by these numbers.
-    palette.indexed.extend([0x000000, 0xFFFFFF]);
-    if let Some((xml, _)) = package.text(&part_of("styles", "xl/styles.xml")) {
-        styles(&xml, &mut palette, locale, &mut book);
-    }
-    if let Some(part) = package.part(&part_of("sharedStrings", "xl/sharedStrings.xml")) {
-        shared_texts(part, &palette, &mut book, stop);
-    }
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    let shows: Vec<bool> = book.styles.iter().map(Style::shows_when_empty).collect();
-    let mut room = MOST_CELLS;
-    book.more = sheets.len().saturating_sub(MOST_SHEETS);
-    for (name, part) in sheets.iter().take(MOST_SHEETS) {
-        if room == 0 {
-            // Nothing of this one can be kept.
-            let mut sheet = Sheet::new(name.clone(), Axis::new(64.), Axis::new(20.));
-            sheet.cut = Some((0, None));
-            book.sheets.push(sheet);
-            continue;
-        }
-        let Some(xml) = package.part(part) else {
-            continue;
-        };
-        let (mut sheet, drawing) = sheet_of(xml, name, &book, &shows, &mut room, stop)?;
-        let drawing = drawing.and_then(|id| package.relations(part).remove(&id));
-        if let Some(drawing) = drawing {
-            pictures(package, &drawing, &mut sheet, &mut book);
-        }
-        book.sheets.push(sheet);
-    }
-    book.on = book.on.min(book.sheets.len().saturating_sub(1));
-    (!book.sheets.is_empty()).then_some(book)
+/// A sheet of the file: the part it is in, and what is read of it.
+struct Leaf {
+    part: String,
+    /// Where the part is in the file, once it was looked for.
+    spot: Option<Option<Spot>>,
+    reading: Reading,
 }
 
-/// The workbook of a file whose name says it is one. `None` when the file
-/// is not what its name says, or when told to stop.
-pub fn read(path: &Path, stop: &AtomicBool) -> Option<Book> {
+/// How the reader of the rows goes through a piece.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// To where the rows start, in a sheet whose start is read.
+    ToRows,
+    /// Past rows by their tags, to the first one that is asked for.
+    Skim,
+    Parse,
+}
+
+/// The reader of the rows of the sheet on show, which stays where it got
+/// to for the rows after them.
+struct Run {
+    leaf: usize,
+    pieces: Pieces<Part>,
+    mode: Mode,
+    /// The rows before this one are behind it.
+    upto: u32,
+    /// The first row to read.
+    target: u32,
+    /// It passed rows without reading them.
+    skipped: bool,
+    ended: bool,
+}
+
+enum Looking {
+    ToRows,
+    Rows,
+    /// What stands after the rows, read on its own.
+    Tail(Box<Reading>),
+}
+
+/// The reader that goes through the sheet on show behind the other one,
+/// for what the file says only after the rows.
+struct Scout {
+    leaf: usize,
+    pieces: Pieces<Part>,
+    at: Looking,
+    next: u32,
+}
+
+/// Rows that wait for the texts they name.
+struct Batch {
+    leaf: usize,
+    rows: Vec<Row>,
+    first: u32,
+    end: u32,
+    /// How many texts have to be read before they show.
+    texts: usize,
+}
+
+/// As far ahead as rows are read rather than passed by their tags: past
+/// the stretch read before the rows asked for, so that it is not passed.
+const NEAR: u32 = BEFORE + 500;
+/// How many rows before the ones asked for are read with them when the
+/// reader starts at the start of the sheet: going back costs the way from
+/// there.
+const BEFORE: u32 = 2000;
+
+/// An Excel file as it is read: a step at a time, what the view asks.
+struct Workbook {
+    origin: Origin,
+    package: Package<Box<dyn Bytes>>,
+    palette: Palette,
+    /// The lists of the workbook, and its texts that are not handed over
+    /// yet.
+    book: Book,
+    leaves: Vec<Leaf>,
+    texts: Texts,
+    run: Option<Run>,
+    scout: Option<Scout>,
+    waiting: Option<Batch>,
+    started: bool,
+}
+
+impl Workbook {
+    fn open(origin: Origin, locale: &Locale) -> Option<Workbook> {
+        const BOOK: &str = "xl/workbook.xml";
+        let mut package = Package::open(origin.open()?)?;
+        let (xml, _) = package.text(BOOK)?;
+        let relations = package.relations(BOOK);
+        let mut book = Book {
+            fonts: vec![Font::default()],
+            formats: vec![Format::default()],
+            styles: vec![Style::default()],
+            ..Book::default()
+        };
+        // The name and the part of each sheet that is on show, and which of
+        // all the sheets the file was last on.
+        let mut sheets = Vec::new();
+        let mut active = 0;
+        let mut listed = 0;
+        for token in Tokens::new(&xml) {
+            let Token::Open {
+                name, attributes, ..
+            } = token
+            else {
+                continue;
+            };
+            match local(name) {
+                "workbookPr" => book.from_1904 = set(attributes, "date1904"),
+                "workbookView" => active = number::<usize>(attributes, "activeTab").unwrap_or(0),
+                "sheet" => {
+                    let hidden =
+                        attribute(attributes, "state").is_some_and(|state| state != "visible");
+                    let part = attribute(attributes, "r:id").and_then(|id| relations.get(&*id));
+                    if let (false, Some(part), Some(name)) =
+                        (hidden, part, attribute(attributes, "name"))
+                        && part.contains("worksheets/")
+                    {
+                        if listed <= active {
+                            book.on = sheets.len();
+                        }
+                        sheets.push((name.into_owned(), part.clone()));
+                    }
+                    listed += 1;
+                }
+                _ => {}
+            }
+        }
+        if sheets.is_empty() {
+            return None;
+        }
+        let part_of = |kind: &str, usual: &str| {
+            relations
+                .values()
+                .find(|part| part.contains(kind))
+                .cloned()
+                .unwrap_or_else(|| usual.to_string())
+        };
+        let mut palette = Palette {
+            theme: package
+                .text(&part_of("theme/", "xl/theme/theme1.xml"))
+                .map_or(USUAL_THEME, |(xml, _)| theme(&xml)),
+            indexed: INDEXED.to_vec(),
+        };
+        // The colours of the system, which a cell asks for by these numbers.
+        palette.indexed.extend([0x000000, 0xFFFFFF]);
+        if let Some((xml, _)) = package.text(&part_of("styles", "xl/styles.xml")) {
+            styles(&xml, &mut palette, locale, &mut book);
+        }
+        let shared = package
+            .spot(&part_of("sharedStrings", "xl/sharedStrings.xml"))
+            .and_then(|spot| origin.part(spot));
+        let texts = Texts::new(shared, book.font(0).clone());
+        let looks: Arc<[(bool, f32)]> = book
+            .styles
+            .iter()
+            .map(|style| (style.shows_when_empty(), book.font(style.font).size))
+            .collect();
+        let figure = figure_width(book.font(0));
+        let usual = book.font(0).size;
+        book.more = sheets.len().saturating_sub(MOST_SHEETS);
+        sheets.truncate(MOST_SHEETS);
+        book.on = book.on.min(sheets.len() - 1);
+        let leaves = sheets
+            .into_iter()
+            .map(|(name, part)| Leaf {
+                part,
+                spot: None,
+                reading: Reading::new(name, figure, looks.clone(), usual),
+            })
+            .collect();
+        Some(Workbook {
+            origin,
+            package,
+            palette,
+            book,
+            leaves,
+            texts,
+            run: None,
+            scout: None,
+            waiting: None,
+            started: false,
+        })
+    }
+
+    /// The part of a sheet from its start.
+    fn part(&mut self, at: usize) -> Option<Pieces<Part>> {
+        let leaf = &mut self.leaves[at];
+        let package = &mut self.package;
+        let spot = *leaf.spot.get_or_insert_with(|| package.spot(&leaf.part));
+        Some(Pieces::new(self.origin.part(spot?)?))
+    }
+
+    /// Has the reader of the rows be the one of this sheet, where it can
+    /// go on to the rows from `first`. Whether there is one.
+    fn aim(&mut self, at: usize, first: u32) -> bool {
+        let here = self.run.as_ref().filter(|run| run.leaf == at);
+        if !here.is_some_and(|run| !run.ended && run.upto <= first) {
+            let Some(pieces) = self.part(at) else {
+                return false;
+            };
+            let reading = &mut self.leaves[at].reading;
+            reading.let_go();
+            reading.next_row = 0;
+            reading.done = false;
+            reading.rows.clear();
+            self.run = Some(Run {
+                leaf: at,
+                pieces,
+                mode: if reading.headed {
+                    Mode::ToRows
+                } else {
+                    Mode::Parse
+                },
+                upto: 0,
+                target: first.saturating_sub(BEFORE),
+                skipped: false,
+                ended: false,
+            });
+        }
+        if let Some(run) = &mut self.run {
+            let reading = &mut self.leaves[at].reading;
+            if run.mode == Mode::Parse && reading.headed && first > run.upto.saturating_add(NEAR) {
+                reading.let_go();
+                reading.rows.clear();
+                (run.mode, run.target) = (Mode::Skim, first);
+            }
+        }
+        true
+    }
+
+    /// Takes the reader of the rows a piece further.
+    fn advance(&mut self, out: &mut Out) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let at = run.leaf;
+        let reading = &mut self.leaves[at].reading;
+        let Some(piece) = run.pieces.next() else {
+            // The end of the part, or of what there is of a file cut short.
+            let first = match run.mode {
+                Mode::Parse => {
+                    reading.end_row();
+                    run.upto
+                }
+                _ => run.target.max(run.upto),
+            };
+            reading.counted = true;
+            reading.exact |= run.mode == Mode::Parse && !run.skipped;
+            run.ended = true;
+            run.upto = u32::MAX;
+            let rows = std::mem::take(&mut reading.rows);
+            self.hand(at, rows, first, u32::MAX, out);
+            self.tail(at, out);
+            return;
+        };
+        let mut back = None;
+        match run.mode {
+            Mode::ToRows => {
+                if let Some(found) = piece.find(&format!("<{}sheetData", reading.prefix)) {
+                    back = Some(found);
+                    run.mode = if run.target > NEAR {
+                        Mode::Skim
+                    } else {
+                        Mode::Parse
+                    };
+                }
+            }
+            Mode::Skim => {
+                run.skipped = true;
+                let end = piece.find(&format!("</{}sheetData>", reading.prefix));
+                let mut next = reading.next_row;
+                let mut reached = None;
+                for (found, attributes) in row_tags(piece, &format!("<{}row", reading.prefix)) {
+                    if end.is_some_and(|end| found > end) {
+                        break;
+                    }
+                    let index = reading.glance(attributes, &mut next);
+                    if index >= run.target {
+                        reached = Some(found);
+                        next = index;
+                        break;
+                    }
+                }
+                reading.next_row = next;
+                // Nothing is between the last row passed and this one.
+                if let Some(found) = reached.or(end) {
+                    back = Some(found);
+                    (run.mode, run.upto) = (Mode::Parse, run.target);
+                }
+            }
+            Mode::Parse => {
+                reading.read(piece);
+                let end = if reading.done {
+                    u32::MAX
+                } else {
+                    reading.passed()
+                };
+                let first = run.upto;
+                run.upto = run.upto.max(end);
+                if end > first {
+                    let rows = std::mem::take(&mut reading.rows);
+                    return self.hand(at, rows, first, end, out);
+                }
+            }
+        }
+        if let Some(back) = back {
+            run.pieces.back_to(back);
+        }
+        out.sheet(at, reading.look());
+    }
+
+    /// Hands rows over, once the texts they name are read.
+    fn hand(&mut self, leaf: usize, rows: Vec<Row>, first: u32, end: u32, out: &mut Out) {
+        let texts = rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter_map(|cell| match cell.value {
+                Value::Shared(index) => Some(index as usize + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        out.sheet(leaf, self.leaves[leaf].reading.look());
+        self.waiting = Some(Batch {
+            leaf,
+            rows,
+            first,
+            end,
+            texts,
+        });
+        self.wait(out);
+    }
+
+    /// Reads on in the texts for the rows that wait for them, and hands
+    /// the rows over when they are there. Whether rows still wait.
+    fn wait(&mut self, out: &mut Out) -> bool {
+        let Some(batch) = self.waiting.take() else {
+            return false;
+        };
+        if self.texts.count < batch.texts && self.texts.more(&self.palette, &mut self.book) {
+            out.lists(&mut self.book);
+            self.waiting = Some(batch);
+            return true;
+        }
+        out.rows(batch.leaf, batch.rows, batch.first, batch.end);
+        false
+    }
+
+    /// What stands after the rows of a sheet is read: its pictures are
+    /// laid where it says.
+    fn tail(&mut self, at: usize, out: &mut Out) {
+        let leaf = &mut self.leaves[at];
+        if std::mem::replace(&mut leaf.reading.tailed, true) {
+            return;
+        }
+        if self.scout.as_ref().is_some_and(|scout| scout.leaf == at) {
+            self.scout = None;
+        }
+        let drawing = leaf
+            .reading
+            .drawing
+            .take()
+            .and_then(|id| self.package.relations(&leaf.part).remove(&id));
+        if let Some(drawing) = drawing {
+            pictures(
+                &mut self.package,
+                &drawing,
+                &mut leaf.reading.sheet,
+                &mut self.book,
+            );
+        }
+        out.lists(&mut self.book);
+        out.sheet(at, leaf.reading.look());
+    }
+
+    /// Goes a piece further through the sheet on show for what it says
+    /// after its rows. Whether there was something left to look for.
+    fn look_on(&mut self, at: usize, out: &mut Out) -> bool {
+        if self.leaves[at].reading.tailed {
+            return false;
+        }
+        // The reader of the rows is past them: what follows is right there.
+        if let Some(run) = &self.run
+            && run.leaf == at
+            && run.mode == Mode::Parse
+            && !run.ended
+            && self.leaves[at].reading.done
+        {
+            self.advance(out);
+            return true;
+        }
+        if self.scout.as_ref().is_none_or(|scout| scout.leaf != at) {
+            let Some(pieces) = self.part(at) else {
+                self.tail(at, out);
+                return true;
+            };
+            self.scout = Some(Scout {
+                leaf: at,
+                pieces,
+                at: Looking::ToRows,
+                next: 0,
+            });
+        }
+        let Some(scout) = &mut self.scout else {
+            return false;
+        };
+        let reading = &mut self.leaves[at].reading;
+        let Some(piece) = scout.pieces.next() else {
+            if let Looking::Tail(tail) = &mut scout.at {
+                reading.sheet.merged = std::mem::take(&mut tail.sheet.merged);
+                reading.drawing = tail.drawing.take();
+            }
+            reading.counted = true;
+            self.tail(at, out);
+            return true;
+        };
+        let mut back = None;
+        match &mut scout.at {
+            Looking::ToRows => back = piece.find(&format!("<{}sheetData", reading.prefix)),
+            Looking::Rows => {
+                back = piece.find(&format!("</{}sheetData>", reading.prefix));
+                for (found, attributes) in row_tags(piece, &format!("<{}row", reading.prefix)) {
+                    if back.is_some_and(|end| found > end) {
+                        break;
+                    }
+                    reading.glance(attributes, &mut scout.next);
+                }
+            }
+            Looking::Tail(tail) => tail.read(piece),
+        }
+        if let Some(back) = back {
+            scout.pieces.back_to(back);
+            scout.at = match scout.at {
+                Looking::ToRows => Looking::Rows,
+                _ => Looking::Tail(Box::new(Reading::new(
+                    String::new(),
+                    reading.figure,
+                    reading.looks.clone(),
+                    reading.usual,
+                ))),
+            };
+        }
+        out.sheet(at, reading.look());
+        true
+    }
+}
+
+impl Source for Workbook {
+    fn step(&mut self, ask: Option<Ask>, out: &mut Out) -> Step {
+        if !std::mem::replace(&mut self.started, true) {
+            out.lists(&mut self.book);
+            for (at, leaf) in self.leaves.iter().enumerate() {
+                out.sheet(at, leaf.reading.look());
+            }
+        }
+        if self.wait(out) {
+            return Step::More;
+        }
+        let ask = ask.unwrap_or(Ask {
+            sheet: self.book.on,
+            first: 0,
+            last: 60,
+        });
+        let at = ask.sheet;
+        if at >= self.leaves.len() {
+            return Step::Rest;
+        }
+        // One sheet is read at a time: the one on show.
+        if self.scout.as_ref().is_some_and(|scout| scout.leaf != at) {
+            self.scout = None;
+        }
+        if let Some((first, _)) = out.missing(ask) {
+            if self.aim(at, first) {
+                self.advance(out);
+            } else {
+                // A sheet whose part is not there holds nothing.
+                self.run = None;
+                out.rows(at, Vec::new(), 0, u32::MAX);
+                self.tail(at, out);
+            }
+            return Step::More;
+        }
+        if self.look_on(at, out) {
+            Step::Behind
+        } else {
+            Step::Rest
+        }
+    }
+}
+
+/// The workbook of a file whose name says it is one, read as far as its
+/// first rows. `None` when the file is not what its name says, or when
+/// told to stop.
+pub fn read(path: &Path, stop: &AtomicBool) -> Option<Feed> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(extension.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") {
         return None;
     }
-    let file = BufReader::new(File::open(path).ok()?);
-    workbook(&mut Package::open(file)?, Locale::here(), stop)
+    let book = Workbook::open(Origin::File(path.to_path_buf()), Locale::here())?;
+    Feed::start(book, stop)
 }
 
 #[cfg(test)]
@@ -925,14 +1462,17 @@ mod tests {
 
     use super::*;
 
-    fn package(parts: &[(&str, &[u8])]) -> Package<Cursor<Vec<u8>>> {
+    /// A workbook of these parts as it is read: its first rows are there.
+    fn feed(parts: &[(&str, &[u8])]) -> Feed {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, bytes) in parts {
             zip.start_file(*name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(bytes).unwrap();
         }
-        Package::open(Cursor::new(zip.finish().unwrap().into_inner())).unwrap()
+        let origin = Origin::Held(zip.finish().unwrap().into_inner().into());
+        let book = Workbook::open(origin, &Locale::english()).unwrap();
+        Feed::start(book, &AtomicBool::new(false)).unwrap()
     }
 
     const BOOK: &str = r#"<workbook><workbookPr/><bookViews><workbookView activeTab="2"/></bookViews>
@@ -971,12 +1511,16 @@ mod tests {
         <si><t xml:space="preserve"> a &amp; b </t></si></sst>"#;
 
     fn read_book(sheets: &[&str]) -> Book {
+        feed_of(sheets, SHARED).whole()
+    }
+
+    fn feed_of(sheets: &[&str], shared: &str) -> Feed {
         let mut parts: Vec<(String, Vec<u8>)> = vec![
             ("xl/workbook.xml".into(), BOOK.into()),
             ("xl/_rels/workbook.xml.rels".into(), RELATIONS.into()),
             ("xl/theme/theme1.xml".into(), THEME.into()),
             ("xl/styles.xml".into(), STYLES.into()),
-            ("xl/sharedStrings.xml".into(), SHARED.into()),
+            ("xl/sharedStrings.xml".into(), shared.into()),
         ];
         for (index, sheet) in sheets.iter().enumerate() {
             parts.push((
@@ -988,12 +1532,7 @@ mod tests {
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
             .collect();
-        workbook(
-            &mut package(&parts),
-            &Locale::english(),
-            &AtomicBool::new(false),
-        )
-        .unwrap()
+        feed(&parts)
     }
 
     const SUMS: &str = r#"<worksheet><sheetPr><tabColor rgb="FF00B050"/></sheetPr><dimension ref="A1:D9"/>
@@ -1145,37 +1684,121 @@ mod tests {
         assert!(book.texts[2].runs.is_empty());
     }
 
-    #[test]
-    fn a_workbook_too_large_shows_its_first_rows() {
-        let mut rows = String::from("<worksheet><dimension ref=\"A1:B9000\"/><sheetData>");
-        for row in 1..=9000 {
-            rows.push_str(&format!(
-                "<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c><c r=\"B{row}\"><v>2</v></c></row>"
+    /// A sheet of so many rows, each with its number, a text and a height
+    /// of its own every thousandth.
+    fn long(rows: u32) -> String {
+        let mut sheet = String::from(
+            "<worksheet><sheetViews><sheetView><pane ySplit=\"1\" state=\"frozen\"/></sheetView></sheetViews><sheetData>",
+        );
+        for row in 1..=rows {
+            let tall = if row % 1000 == 0 { " ht=\"30\"" } else { "" };
+            sheet.push_str(&format!(
+                "<row r=\"{row}\"{tall}><c r=\"A{row}\"><v>{row}</v></c><c r=\"B{row}\" t=\"s\"><v>{}</v></c></row>",
+                row - 1
             ));
         }
-        rows.push_str(
+        sheet.push_str(
             "</sheetData><mergeCells><mergeCell ref=\"A1:B1\"/></mergeCells></worksheet>",
         );
-        let mut room = 5000;
-        let book = Book::default();
-        let (sheet, _) = sheet_of(
-            rows.as_bytes(),
-            "Long",
-            &book,
-            &[],
-            &mut room,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(sheet.filled.len(), 2500);
-        assert_eq!(sheet.cut, Some((2500, Some(9000))));
-        // What comes after the rows is still read.
-        assert_eq!(sheet.merged, vec![[0, 0, 1, 0]]);
-        assert_eq!(room, 0);
-        // Told to stop, nothing comes back.
-        let mut room = 5000;
-        let stopped = AtomicBool::new(true);
-        assert!(sheet_of(rows.as_bytes(), "Long", &book, &[], &mut room, &stopped).is_none());
+        sheet
+    }
+
+    fn texts(count: u32) -> String {
+        let mut shared = String::from("<sst>");
+        for text in 0..count {
+            shared.push_str(&format!("<si><t>text {text}</t></si>"));
+        }
+        shared + "</sst>"
+    }
+
+    #[test]
+    fn a_long_sheet_is_read_as_far_as_the_view_asks() {
+        let feed = feed_of(&[&long(60_000), "", "<worksheet/>"], &texts(60_000));
+        feed.settle();
+        let value = |row: u32| {
+            let book = feed.book();
+            let cells = &book.sheets[0].row(row)?.cells;
+            let Value::Shared(text) = cells[1].value else {
+                return None;
+            };
+            Some((
+                cells[0].value.clone(),
+                book.texts.get(text as usize)?.text.clone(),
+            ))
+        };
+        let known = |row: u32| feed.book().sheets[0].known.has(row);
+        let (kept, texts_read) = {
+            let book = feed.book();
+            (book.sheets[0].filled.len(), book.texts.len())
+        };
+        // The file was last on the third sheet: nothing is read of this
+        // one before it is asked for.
+        assert_eq!((kept, texts_read), (0, 0));
+        feed.rows(0, 0, 40);
+        let (kept, texts_read) = {
+            let book = feed.book();
+            (book.sheets[0].filled.len(), book.texts.len())
+        };
+        // The first rows are there with their texts, and not the rest of
+        // either. What stands after the rows is, and so is how far they go
+        // and how tall each is.
+        assert!((100..20_000).contains(&kept), "{kept} rows");
+        assert!((kept..40_000).contains(&texts_read), "{texts_read} texts");
+        assert_eq!(value(0), Some((Value::Number(1.), "text 0".into())));
+        assert!(known(100) && !known(30_000));
+        {
+            let book = feed.book();
+            let sheet = &book.sheets[0];
+            assert_eq!(sheet.merged, vec![[0, 0, 1, 0]]);
+            assert_eq!((sheet.used, sheet.frozen), ((2, 60_000), (0, 1)));
+            assert_eq!(sheet.rows.size(49_999), 40.);
+            assert_eq!(sheet.rows.start(60_000), 60_000. * 20. + 60. * 20.);
+        }
+        // Far ahead: the rows on the way are passed, not kept.
+        feed.rows(0, 45_000, 45_040);
+        assert_eq!(
+            value(45_020),
+            Some((Value::Number(45_021.), "text 45020".into()))
+        );
+        assert!(known(44_990) && !known(30_000) && known(0));
+        assert!(feed.book().sheets[0].filled.len() < 40_000);
+        // On from there, and to the end.
+        feed.rows(0, 59_980, 59_999);
+        assert_eq!(
+            value(59_999),
+            Some((Value::Number(60_000.), "text 59999".into()))
+        );
+        assert!(known(59_950) && known(1_000_000));
+        assert_eq!(feed.book().texts.len(), 60_000);
+        // Back to rows that were passed: read from the start again, with a
+        // stretch before them.
+        feed.rows(0, 30_000, 30_040);
+        assert_eq!(
+            value(30_010),
+            Some((Value::Number(30_011.), "text 30010".into()))
+        );
+        assert!(known(28_500) && !known(20_000));
+        assert_eq!(feed.book().sheets[0].merged.len(), 1);
+    }
+
+    #[test]
+    fn a_sheet_that_ends_early_shows_what_there_is_of_it() {
+        let cut = "<worksheet><dimension ref=\"A1:A900\"/><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\"><v>2";
+        let book = read_book(&[cut, "", "<worksheet/>"]);
+        let sheet = &book.sheets[0];
+        let rows: Vec<u32> = sheet.filled.iter().map(|row| row.index).collect();
+        assert_eq!(rows, [0, 1]);
+        assert_eq!(sheet.filled[1].cells[0].value, Value::Number(2.));
+        // Nothing more is waited for, and it goes as far as was read.
+        assert!(sheet.known.all());
+        assert_eq!(sheet.used, (1, 2));
+        // A sheet whose part is not there is empty, not waited for.
+        let feed = feed(&[
+            ("xl/workbook.xml", BOOK.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", RELATIONS.as_bytes()),
+        ]);
+        let book = feed.whole();
+        assert!(book.sheets.iter().all(|sheet| sheet.known.all()));
     }
 
     #[test]
@@ -1190,7 +1813,7 @@ mod tests {
             <xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>0</xdr:row></xdr:from><xdr:ext cx="9525" cy="9525"/>
               <xdr:sp/></xdr:oneCellAnchor></xdr:wsDr>"#;
         let book_xml = r#"<workbook><sheets><sheet name="P" r:id="rId1"/></sheets></workbook>"#;
-        let mut package = package(&[
+        let book = feed(&[
             ("xl/workbook.xml", book_xml.as_bytes()),
             (
                 "xl/_rels/workbook.xml.rels",
@@ -1206,8 +1829,8 @@ mod tests {
                 "xl/drawings/_rels/drawing1.xml.rels",
                 br#"<Relationships><Relationship Id="rId1" Target="../media/image1.png"/><Relationship Id="rId2" Target="../media/image2.emf"/></Relationships>"#,
             ),
-        ]);
-        let book = workbook(&mut package, &Locale::english(), &AtomicBool::new(false)).unwrap();
+        ])
+        .whole();
         let sheet = &book.sheets[0];
         // The drawing Windows alone draws is left out.
         assert_eq!(sheet.pictures.len(), 1);

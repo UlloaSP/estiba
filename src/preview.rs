@@ -34,7 +34,7 @@ use crate::{
     markdown::{self, Block, Part, Rich, Source},
     markup, office,
     paper::{self, Laid, Sheets},
-    sheet::{self, Book},
+    sheet,
     slides::{Deck, Show},
     special,
     view_paper::Fonts,
@@ -193,7 +193,7 @@ pub enum DocState {
 enum Made {
     Page(Vec<Block>, bool),
     Deck(Deck),
-    Book(Book),
+    Book(sheet::Feed),
     Paper(Laid),
     Specimen(Arc<RenderImage>, Vec<(&'static str, String)>),
 }
@@ -421,7 +421,7 @@ impl Previews {
     /// How many sheets the preview shows, when it shows a workbook.
     pub fn sheets(&self) -> Option<usize> {
         match &self.document.as_ref()?.state {
-            DocState::Book(show) => Some(show.book.sheets.len()),
+            DocState::Book(show) => Some(show.feed.book().sheets.len()),
             _ => None,
         }
     }
@@ -911,8 +911,12 @@ impl Estiba {
                     }
                     Err(reason) => DocState::Failed(t(reason)),
                 };
+                let sheets = matches!(state, DocState::Book(_));
                 let old = std::mem::replace(&mut document.state, state);
                 this.old_pictures.extend(pictures_of(old));
+                if sheets {
+                    this.watch_sheets(cx);
+                }
             });
         })
         .detach();

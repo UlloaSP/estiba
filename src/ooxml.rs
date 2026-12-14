@@ -93,9 +93,9 @@ impl<R: Read + Seek> Package<R> {
         Some((bytes, cut))
     }
 
-    /// A part as it is unpacked, for one too long to hold.
-    pub(crate) fn part(&mut self, name: &str) -> Option<impl Read + '_> {
-        self.zip.by_name(name).ok()
+    /// Where a part is in the file, for one that is read on its own.
+    pub(crate) fn spot(&mut self, name: &str) -> Option<crate::sheet::Spot> {
+        crate::sheet::spot(&mut self.zip, name)
     }
 
     pub(crate) fn has(&mut self, name: &str) -> bool {

@@ -4,23 +4,38 @@
 //! draws it. Without GPUI but for the pictures of the sheet on show, which
 //! are kept here as the window draws them.
 //!
+//! A workbook is not read whole. A thread of its own reads the rows the
+//! view asks for and a little more, and puts them into the workbook the
+//! window draws from, so that the first rows of a file of any length are
+//! there at once and the rest comes as the view nears it.
+//!
 //! Columns and rows count from nought. Lengths are in pixels of a screen
 //! at 96 to the inch, as a sheet at 100 % has them, and a place along a
 //! sheet is an `f64`: a million rows is further than an `f32` can tell one
 //! pixel from the next. A colour is `0xRRGGBBAA`.
 
 use std::{
+    cell::Cell as Held,
     collections::{HashMap, HashSet},
-    io::Read,
-    sync::Arc,
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
+    time::Duration,
 };
 
 use gpui::{RenderImage, ScrollHandle};
+use zip::{CompressionMethod, ZipArchive};
 
 use crate::{numfmt::Format, slides::PictureFile};
 
-/// The most cells kept of one workbook. Past them a sheet shows its first
-/// rows, and the sheets after it nothing.
+/// The most cells kept of one workbook at a time. Past them the rows
+/// furthest from the view are let go of, and read again when the view
+/// comes back to them.
 pub const MOST_CELLS: usize = 2_000_000;
 pub const MOST_SHEETS: usize = 200;
 /// The most merged cells of a sheet that are looked at.
@@ -354,20 +369,24 @@ impl Axis {
         }
     }
 
-    /// Gives the ones from `first` to `last` a size. They come in order: one
-    /// that starts before the end of the last is left out.
+    /// Gives the ones from `first` to `last` a size. They mostly come in
+    /// order, which costs nothing. One that comes late takes the place of
+    /// what was said of it before.
     pub fn set(&mut self, first: u32, last: u32, size: f32) {
         let size = if size.is_finite() {
             size.clamp(0., 4000.)
         } else {
             self.usual
         };
-        if last < first || size == self.usual {
+        if last < first {
             return;
         }
         let mut start = f64::from(first) * f64::from(self.usual);
         if let Some(before) = self.odd.last_mut() {
             if first <= before.last {
+                return self.set_again(first, last, size);
+            }
+            if size == self.usual {
                 return;
             }
             if before.last + 1 == first && before.size == size {
@@ -378,12 +397,63 @@ impl Axis {
                 + f64::from(before.last - before.first + 1) * f64::from(before.size)
                 + f64::from(first - before.last - 1) * f64::from(self.usual);
         }
+        if size == self.usual {
+            return;
+        }
         self.odd.push(Stretch {
             first,
             last,
             size,
             start,
         });
+    }
+
+    fn set_again(&mut self, first: u32, last: u32, size: f32) {
+        // The stretches that have one of these in them.
+        let from = self.odd.partition_point(|stretch| stretch.last < first);
+        let to = self.odd.partition_point(|stretch| stretch.first <= last);
+        let same = match &self.odd[from..to] {
+            [] => size == self.usual,
+            [one] => one.first <= first && last <= one.last && one.size == size,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let mut put = Vec::with_capacity(3);
+        let piece = |first, last, size| Stretch {
+            first,
+            last,
+            size,
+            start: 0.,
+        };
+        if let Some(before) = self.odd[from..to].first()
+            && before.first < first
+        {
+            put.push(piece(before.first, first - 1, before.size));
+        }
+        if size != self.usual {
+            put.push(piece(first, last, size));
+        }
+        if let Some(after) = self.odd[from..to].last()
+            && after.last > last
+        {
+            put.push(piece(last + 1, after.last, after.size));
+        }
+        self.odd.splice(from..to, put);
+        // Everything from there on starts somewhere else now.
+        let usual = f64::from(self.usual);
+        for at in from..self.odd.len() {
+            let start = match at.checked_sub(1).map(|before| self.odd[before]) {
+                Some(before) => {
+                    before.start
+                        + f64::from(before.last - before.first + 1) * f64::from(before.size)
+                        + f64::from(self.odd[at].first - before.last - 1) * usual
+                }
+                None => f64::from(self.odd[at].first) * usual,
+            };
+            self.odd[at].start = start;
+        }
     }
 
     /// The stretch that holds this one, or the last before it.
@@ -443,6 +513,71 @@ impl Axis {
     }
 }
 
+/// Stretches of rows by their numbers, each from its first row to the one
+/// after its last, in order and apart: the rows of a sheet that are read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spans(Vec<(u32, u32)>);
+
+impl Spans {
+    pub fn add(&mut self, first: u32, end: u32) {
+        if first >= end {
+            return;
+        }
+        let from = self.0.partition_point(|span| span.1 < first);
+        let to = self.0.partition_point(|span| span.0 <= end);
+        let whole = match &self.0[from..to] {
+            [] => (first, end),
+            [before, .., after] => (first.min(before.0), end.max(after.1)),
+            [one] => (first.min(one.0), end.max(one.1)),
+        };
+        self.0.splice(from..to, [whole]);
+    }
+
+    pub fn remove(&mut self, first: u32, end: u32) {
+        if first >= end {
+            return;
+        }
+        let from = self.0.partition_point(|span| span.1 <= first);
+        let to = self.0.partition_point(|span| span.0 < end);
+        if from >= to {
+            return;
+        }
+        let (before, after) = (self.0[from], self.0[to - 1]);
+        let mut left = Vec::with_capacity(2);
+        if before.0 < first {
+            left.push((before.0, first));
+        }
+        if after.1 > end {
+            left.push((end, after.1));
+        }
+        self.0.splice(from..to, left);
+    }
+
+    pub fn has(&self, row: u32) -> bool {
+        let after = self.0.partition_point(|span| span.0 <= row);
+        after.checked_sub(1).is_some_and(|at| row < self.0[at].1)
+    }
+
+    /// The first rows from `first` to before `end` that are not in.
+    pub fn gap(&self, first: u32, end: u32) -> Option<(u32, u32)> {
+        let from = self.0.partition_point(|span| span.1 <= first);
+        match self.0.get(from) {
+            Some(span) if span.0 <= first => {
+                let next = self.0.get(from + 1).map_or(u32::MAX, |next| next.0);
+                (span.1 < end).then(|| (span.1, end.min(next)))
+            }
+            Some(span) => (first < end).then(|| (first, end.min(span.0))),
+            None => (first < end).then_some((first, end)),
+        }
+    }
+
+    /// Whether every row is in.
+    #[cfg(test)]
+    pub fn all(&self) -> bool {
+        self.0 == [(0, u32::MAX)]
+    }
+}
+
 /// A picture laid on a sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
@@ -466,18 +601,22 @@ pub struct Sheet {
     /// The style of the cells of a column that are not written: the first
     /// and the last column it holds for, and its place in the list.
     pub column_styles: Vec<(u32, u32, u32)>,
-    /// The rows that hold something, by their number.
+    /// The rows that hold something, of those that are read, by their
+    /// number.
     pub filled: Vec<Row>,
+    /// The rows that are read. One of them that is not in `filled` holds
+    /// nothing.
+    pub known: Spans,
+    /// How many cells `filled` keeps.
+    cells: usize,
     /// The cells that are one: the first column and row of each, then the
     /// last.
     pub merged: Vec<[u32; 4]>,
     /// How many columns and rows stay in view.
     pub frozen: (u32, u32),
-    /// How many columns and rows hold something.
+    /// How many columns and rows hold something, as far as is known: what
+    /// the file says of it, or what was found reading.
     pub used: (u32, u32),
-    /// The rows that were taken, when the sheet has more, and how many it
-    /// says it has.
-    pub cut: Option<(u32, Option<u32>)>,
     pub pictures: Vec<Placed>,
 }
 
@@ -491,10 +630,11 @@ impl Sheet {
             rows,
             column_styles: Vec::new(),
             filled: Vec::new(),
+            known: Spans::default(),
+            cells: 0,
             merged: Vec::new(),
             frozen: (0, 0),
             used: (0, 0),
-            cut: None,
             pictures: Vec::new(),
         }
     }
@@ -515,34 +655,52 @@ impl Sheet {
         (column <= *last).then_some(*style)
     }
 
-    /// Settles what is known once all of the sheet is read: how far it
-    /// goes, and what is frozen, which is never more than is there.
-    pub fn settle(&mut self) {
-        self.filled.sort_by_key(|row| row.index);
-        self.filled.dedup_by_key(|row| row.index);
-        let said = |cell: &Cell| cell.value != Value::Blank;
-        let rows = self
-            .filled
+    /// What a row costs of the cells a workbook may keep.
+    fn cost(row: &Row) -> usize {
+        row.cells.len().max(1)
+    }
+
+    /// Takes the rows from `first` to before `end` as read: these are the
+    /// ones of them that hold something, in order.
+    pub fn take(&mut self, rows: Vec<Row>, first: u32, end: u32) {
+        let from = self.filled.partition_point(|row| row.index < first);
+        let to = self.filled.partition_point(|row| row.index < end);
+        self.cells -= self.filled[from..to].iter().map(Self::cost).sum::<usize>();
+        self.cells += rows.iter().map(Self::cost).sum::<usize>();
+        self.filled.splice(from..to, rows);
+        self.known.add(first, end);
+    }
+
+    /// Lets go of the rows from `first` to before `end`, which are then to
+    /// be read again.
+    pub fn forget(&mut self, first: u32, end: u32) {
+        let from = self.filled.partition_point(|row| row.index < first);
+        let to = self.filled.partition_point(|row| row.index < end);
+        self.cells -= self.filled[from..to].iter().map(Self::cost).sum::<usize>();
+        self.filled.drain(from..to);
+        self.known.remove(first, end);
+        if self.filled.capacity() > 2 * self.filled.len() + 1024 {
+            self.filled.shrink_to_fit();
+        }
+    }
+
+    /// Notes that a row which holds something goes as far as this column.
+    pub fn reach(used: &mut (u32, u32), row: &Row) {
+        if let Some(last) = row
+            .cells
             .iter()
             .rev()
-            .find(|row| row.cells.iter().any(said))
-            .map_or(0, |row| row.index + 1);
-        let columns = self
-            .filled
-            .iter()
-            .filter_map(|row| row.cells.iter().rev().find(|cell| said(cell)))
-            .map(|cell| cell.column + 1)
-            .max()
-            .unwrap_or(0);
-        let merged = self.merged.iter().fold((0, 0), |(right, bottom), merge| {
+            .find(|cell| cell.value != Value::Blank)
+        {
+            *used = (used.0.max(last.column + 1), used.1.max(row.index + 1));
+        }
+    }
+
+    /// As far as the merged cells go.
+    pub fn merged_to(&self) -> (u32, u32) {
+        self.merged.iter().fold((0, 0), |(right, bottom), merge| {
             (right.max(merge[2] + 1), bottom.max(merge[3] + 1))
-        });
-        self.used = (
-            columns.max(merged.0).min(COLUMNS),
-            rows.max(merged.1).min(ROWS),
-        );
-        self.column_styles.sort_by_key(|(first, _, _)| *first);
-        self.frozen = (self.frozen.0.min(COLUMNS / 2), self.frozen.1.min(ROWS / 2));
+        })
     }
 
     /// How wide and how tall the part of the sheet is that the view goes
@@ -630,86 +788,517 @@ pub fn kept(text: &str) -> &str {
     }
 }
 
-/// Hands a part of a file over a piece at a time, each piece ending where
+/// A part of a file handed over a piece at a time, each piece ending where
 /// an element closes, so that a sheet of any length is gone through
 /// without holding all of it. Whoever reads the pieces keeps what is open
-/// from one to the next. `each` says whether to go on. The answer is
-/// whether all of the part was handed over.
-pub fn pieces(mut part: impl Read, mut each: impl FnMut(&str) -> bool) -> bool {
+/// from one to the next. The first pieces are short, so that the first rows
+/// of a sheet are there soon.
+pub struct Pieces<R> {
+    part: R,
+    held: Vec<u8>,
+    /// How much of what is held was handed over, and goes at the next.
+    given: usize,
+    read: u64,
+    step: usize,
+    ended: bool,
+}
+
+impl<R: Read> Pieces<R> {
+    const FIRST: usize = 64 << 10;
     const STEP: usize = 1 << 20;
     /// What is held with no element closing in it before it is handed
     /// over as it is.
     const MOST_HELD: usize = 64 << 20;
-    let mut held: Vec<u8> = Vec::new();
-    let mut read = 0u64;
-    let mut hand = |bytes: &[u8]| match std::str::from_utf8(bytes) {
-        Ok(text) => each(text),
-        Err(_) => each(&String::from_utf8_lossy(bytes)),
-    };
-    loop {
-        let before = held.len();
-        held.resize(before + STEP, 0);
-        let mut got = 0;
-        // A full step at a time, however the reader hands its bytes out.
-        while got < STEP {
-            match part.read(&mut held[before + got..]) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => got += count,
+
+    pub fn new(part: R) -> Self {
+        Pieces {
+            part,
+            held: Vec::new(),
+            given: 0,
+            read: 0,
+            step: Self::FIRST,
+            ended: false,
+        }
+    }
+
+    /// The next piece. `None` at the end of the part, and past the most of
+    /// one that is gone through.
+    pub fn next(&mut self) -> Option<&str> {
+        self.held.drain(..self.given);
+        self.given = 0;
+        while !self.ended && !self.cut() {
+            let before = self.held.len();
+            self.held.resize(before + self.step, 0);
+            let mut got = 0;
+            // A full step at a time, however the reader hands its bytes out.
+            while got < self.step {
+                match self.part.read(&mut self.held[before + got..]) {
+                    Ok(0) | Err(_) => {
+                        self.ended = true;
+                        break;
+                    }
+                    Ok(count) => got += count,
+                }
+            }
+            self.held.truncate(before + got);
+            let first = self.read == 0;
+            self.read += got as u64;
+            self.step = (self.step * 2).min(Self::STEP);
+            if self.read > MOST_PART {
+                self.ended = true;
+                self.held.clear();
+            }
+            if first
+                && (self.held.starts_with(&[0xff, 0xfe]) || self.held.starts_with(&[0xfe, 0xff]))
+            {
+                // Two bytes a letter, which hardly any file is written in:
+                // all of it at once.
+                let _ = (&mut self.part).take(64 << 20).read_to_end(&mut self.held);
+                self.held = crate::markup::text_of(&self.held).into_bytes();
+                self.ended = true;
             }
         }
-        held.truncate(before + got);
-        read += got as u64;
-        if got == 0 {
-            return held.is_empty() || hand(&held);
+        if self.given == 0 {
+            // The end of the part: what is left of it.
+            self.given = self.held.len();
         }
-        if read == got as u64
-            && (held.starts_with(&[0xff, 0xfe]) || held.starts_with(&[0xfe, 0xff]))
-        {
-            // Two bytes a letter, which hardly any file is written in: all
-            // of it at once.
-            let _ = part.take(64 << 20).read_to_end(&mut held);
-            return each(&crate::markup::text_of(&held));
+        if self.given == 0 {
+            return None;
         }
-        // The end of the last tag that closes an element. A `<` stands
-        // nowhere else, so what is cut there is cut between two tokens.
-        let mut end = None;
-        let mut upto = held.len();
-        while let Some(open) = held[..upto].windows(2).rposition(|pair| pair == b"</") {
-            if let Some(close) = held[open..].iter().position(|byte| *byte == b'>') {
-                end = Some(open + close + 1);
-                break;
+        if std::str::from_utf8(&self.held[..self.given]).is_err() {
+            let mended = String::from_utf8_lossy(&self.held[..self.given]).into_owned();
+            self.held.splice(..self.given, mended.bytes());
+            self.given = mended.len();
+        }
+        std::str::from_utf8(&self.held[..self.given]).ok()
+    }
+
+    /// Finds the end of the last tag that closes an element in what was
+    /// read since the last piece. A `<` stands nowhere else, so what is cut
+    /// there is cut between two tokens.
+    fn cut(&mut self) -> bool {
+        let mut upto = self.held.len();
+        while let Some(open) = self.held[..upto].windows(2).rposition(|pair| pair == b"</") {
+            if let Some(close) = self.held[open..].iter().position(|byte| *byte == b'>') {
+                self.given = open + close + 1;
+                return true;
             }
             upto = open;
         }
-        match end {
-            Some(end) => {
-                if !hand(&held[..end]) {
-                    return false;
-                }
-                held.drain(..end);
-            }
-            None if held.len() > MOST_HELD => {
-                if !hand(&held) {
-                    return false;
-                }
-                held.clear();
-            }
-            None => {}
+        if self.held.len() > Self::MOST_HELD {
+            self.given = self.held.len();
         }
-        if read > MOST_PART {
-            return false;
+        self.given > 0
+    }
+
+    /// Has the next piece start at this place of the last one, for a
+    /// reader that wants what is from there on read another way.
+    pub fn back_to(&mut self, at: usize) {
+        self.given = self.given.min(at);
+    }
+}
+
+/// Where the bytes of a workbook are. A part that is read on its own, at
+/// its own pace, opens them for itself.
+#[derive(Clone)]
+pub enum Origin {
+    File(PathBuf),
+    #[cfg(test)]
+    Held(Arc<[u8]>),
+}
+
+pub trait Bytes: Read + Seek + Send {}
+
+impl<T: Read + Seek + Send> Bytes for T {}
+
+/// Where a part of a zip is in its file.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    start: u64,
+    packed: u64,
+    deflated: bool,
+}
+
+/// Where a part of a zip is, when it is packed in a way that is read here.
+pub fn spot<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Option<Spot> {
+    let entry = zip.by_name(name).ok()?;
+    let deflated = match entry.compression() {
+        CompressionMethod::Stored => false,
+        CompressionMethod::Deflated => true,
+        _ => return None,
+    };
+    (!entry.encrypted()).then_some(())?;
+    Some(Spot {
+        start: entry.data_start()?,
+        packed: entry.compressed_size(),
+        deflated,
+    })
+}
+
+pub type Part = Box<dyn Read + Send>;
+
+impl Origin {
+    pub fn open(&self) -> Option<Box<dyn Bytes>> {
+        match self {
+            Origin::File(path) => Some(Box::new(BufReader::new(File::open(path).ok()?))),
+            #[cfg(test)]
+            Origin::Held(bytes) => Some(Box::new(std::io::Cursor::new(bytes.clone()))),
         }
     }
+
+    /// A part of the zip as it is unpacked, from its start.
+    pub fn part(&self, spot: Spot) -> Option<Part> {
+        let mut bytes = self.open()?;
+        bytes.seek(SeekFrom::Start(spot.start)).ok()?;
+        let packed = bytes.take(spot.packed);
+        Some(if spot.deflated {
+            Box::new(flate2::read::DeflateDecoder::new(packed))
+        } else {
+            Box::new(packed)
+        })
+    }
+}
+
+/// What the view shows of a workbook, which is what is read of it first:
+/// a sheet, and its first and its last row in view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask {
+    pub sheet: usize,
+    pub first: u32,
+    pub last: u32,
+}
+
+impl Ask {
+    /// The rows that are read for it: the frozen ones, which are always in
+    /// view, and those in view with a little before and more after.
+    fn wanted(&self, frozen: u32) -> [(u32, u32); 2] {
+        let rows = self.last.saturating_sub(self.first).min(2000) + 1;
+        [
+            (0, frozen.min(1000)),
+            (
+                self.first.saturating_sub(rows + 50),
+                self.last.saturating_add(2 * rows + 100),
+            ),
+        ]
+    }
+}
+
+/// What a reader says after a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// There is more to read of what is asked.
+    More,
+    /// What is asked is there, and more of the file is looked through
+    /// behind it.
+    Behind,
+    /// Nothing is left to do until something else is asked.
+    Rest,
+    /// The file holds no sheet.
+    Nothing,
+}
+
+/// A file read into sheets a little at a time. A step is short, a piece of
+/// one part, so that what the view asks next never waits long.
+pub trait Source: Send + 'static {
+    /// Reads a little more of what is asked, or of the sheet the file was
+    /// last on while nothing is.
+    fn step(&mut self, ask: Option<Ask>, out: &mut Out) -> Step;
+}
+
+/// The workbook the window draws from, as the reader fills it.
+pub struct Out {
+    book: Arc<Mutex<Book>>,
+    stamp: Arc<AtomicU64>,
+}
+
+fn locked(book: &Mutex<Book>) -> MutexGuard<'_, Book> {
+    book.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Out {
+    fn changed(&self) {
+        self.stamp.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Hands over what is new in the lists of the reader's own workbook:
+    /// its texts, which it then lets go of, and the end of the others.
+    pub fn lists(&mut self, own: &mut Book) {
+        let mut book = locked(&self.book);
+        let book = &mut *book;
+        fn tail<T: Clone>(into: &mut Vec<T>, from: &[T]) {
+            if into.len() < from.len() {
+                into.extend_from_slice(&from[into.len()..]);
+            }
+        }
+        tail(&mut book.styles, &own.styles);
+        tail(&mut book.fonts, &own.fonts);
+        tail(&mut book.formats, &own.formats);
+        book.texts.append(&mut own.texts);
+        if book.pictures != own.pictures {
+            book.pictures.clone_from(&own.pictures);
+        }
+        (book.on, book.more, book.from_1904) = (own.on, own.more, own.from_1904);
+        self.changed();
+    }
+
+    /// Says how a sheet looks apart from its rows. A sheet comes after the
+    /// ones before it.
+    pub fn sheet(&mut self, at: usize, mut look: Sheet) {
+        let mut book = locked(&self.book);
+        match book.sheets.get_mut(at) {
+            Some(sheet) => {
+                std::mem::swap(&mut look.filled, &mut sheet.filled);
+                std::mem::swap(&mut look.known, &mut sheet.known);
+                look.cells = sheet.cells;
+                *sheet = look;
+            }
+            None => book.sheets.push(look),
+        }
+        self.changed();
+    }
+
+    /// Hands over the rows of a sheet from `first` to before `end`.
+    pub fn rows(&mut self, at: usize, rows: Vec<Row>, first: u32, end: u32) {
+        if let Some(sheet) = locked(&self.book).sheets.get_mut(at) {
+            sheet.take(rows, first, end);
+        }
+        self.changed();
+    }
+
+    /// The first rows that are asked for and not read.
+    pub fn missing(&self, ask: Ask) -> Option<(u32, u32)> {
+        let book = locked(&self.book);
+        let Some(sheet) = book.sheets.get(ask.sheet) else {
+            return Some((0, 1));
+        };
+        ask.wanted(sheet.frozen.1)
+            .into_iter()
+            .find_map(|(first, end)| sheet.known.gap(first, end))
+    }
+
+    /// Lets go of rows far from what is asked while more cells are kept
+    /// than a workbook may: first those of the other sheets, then those of
+    /// this one that are furthest from the view.
+    fn trim(&mut self, ask: Ask, most: usize) {
+        let mut book = locked(&self.book);
+        let kept: usize = book.sheets.iter().map(|sheet| sheet.cells).sum();
+        if kept <= most {
+            return;
+        }
+        // A little more than is over, so that not every piece read lets go
+        // of one.
+        let mut over = kept - most + most / 8;
+        for (at, sheet) in book.sheets.iter_mut().enumerate() {
+            if at != ask.sheet && over > 0 && sheet.cells > 0 {
+                over = over.saturating_sub(sheet.cells);
+                sheet.forget(0, u32::MAX);
+            }
+        }
+        let Some(sheet) = book.sheets.get_mut(ask.sheet).filter(|_| over > 0) else {
+            return self.changed();
+        };
+        let [head, near] = ask.wanted(sheet.frozen.1);
+        let at = |row: u32| sheet.filled.partition_point(|held| held.index < row);
+        let (first, before, after) = (at(head.1), at(near.0), at(near.1));
+        let (mut from, mut to) = (first, sheet.filled.len());
+        while over > 0 {
+            let front = (from < before).then(|| near.0 - sheet.filled[from].index);
+            let back = (to > after.max(from)).then(|| sheet.filled[to - 1].index - near.1);
+            let row = match (front, back) {
+                (None, None) => break,
+                (Some(front), Some(back)) if back >= front => {
+                    to -= 1;
+                    to
+                }
+                (None, Some(_)) => {
+                    to -= 1;
+                    to
+                }
+                (Some(_), _) => {
+                    from += 1;
+                    from - 1
+                }
+            };
+            over = over.saturating_sub(Sheet::cost(&sheet.filled[row]));
+        }
+        if to < sheet.filled.len() {
+            let row = sheet.filled[to].index;
+            sheet.forget(row, u32::MAX);
+        }
+        if from > first {
+            let row = sheet.filled[from - 1].index;
+            sheet.forget(head.1, row + 1);
+        }
+        self.changed();
+    }
+}
+
+/// A workbook that is being read: what is read of it so far, and the way
+/// to ask for more. The reader stops when this is let go of.
+pub struct Feed {
+    book: Arc<Mutex<Book>>,
+    asks: Sender<Ask>,
+    stamp: Arc<AtomicU64>,
+    /// How many times it was asked, and how many of those the reader had
+    /// heard when it last had nothing left to do.
+    sent: AtomicU64,
+    rested: Arc<AtomicU64>,
+}
+
+impl Feed {
+    /// Starts reading on a thread of its own, and comes back when the
+    /// first rows of the sheet the file was last on are there. `None` for a
+    /// file with no sheet, and when told to stop before that.
+    pub fn start(source: impl Source, stop: &AtomicBool) -> Option<Feed> {
+        let book = Arc::new(Mutex::new(Book::default()));
+        let stamp = Arc::new(AtomicU64::new(0));
+        let rested = Arc::new(AtomicU64::new(u64::MAX));
+        let (asks, asked) = mpsc::channel();
+        let (ready, shown) = mpsc::channel();
+        let out = Out {
+            book: book.clone(),
+            stamp: stamp.clone(),
+        };
+        let resting = rested.clone();
+        std::thread::Builder::new()
+            .name("sheets".into())
+            .spawn(move || read(source, out, &asked, &ready, &resting))
+            .ok()?;
+        let feed = Feed {
+            book,
+            asks,
+            stamp,
+            sent: AtomicU64::new(0),
+            rested,
+        };
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            match shown.recv_timeout(Duration::from_millis(20)) {
+                Ok(true) => return Some(feed),
+                Ok(false) | Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    pub fn book(&self) -> MutexGuard<'_, Book> {
+        locked(&self.book)
+    }
+
+    pub fn shared(&self) -> Arc<Mutex<Book>> {
+        self.book.clone()
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let _ = self.asks.send(ask);
+    }
+
+    /// A number that is another one whenever more was read.
+    pub fn stamp(&self) -> u64 {
+        self.stamp.load(Ordering::Relaxed)
+    }
+
+    /// Whether the reader is at work, or about to be.
+    pub fn busy(&self) -> bool {
+        self.sent.load(Ordering::Relaxed) != self.rested.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+impl Feed {
+    /// Waits for the reader to have nothing left to do.
+    pub fn settle(&self) {
+        while self.busy() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    pub fn rows(&self, sheet: usize, first: u32, last: u32) {
+        self.ask(Ask { sheet, first, last });
+        self.settle();
+    }
+
+    /// The workbook once the first rows of each of its sheets were asked
+    /// for.
+    pub fn whole(&self) -> Book {
+        self.settle();
+        let mut asked = 0;
+        while asked < self.book().sheets.len() {
+            self.rows(asked, 0, 200);
+            asked += 1;
+        }
+        self.book().clone()
+    }
+}
+
+/// The life of the thread that reads a workbook: a step at a time of what
+/// was last asked, until nobody holds the other end.
+fn read(
+    mut source: impl Source,
+    mut out: Out,
+    asked: &Receiver<Ask>,
+    ready: &Sender<bool>,
+    rested: &AtomicU64,
+) {
+    let mut ask = None;
+    let mut heard = 0;
+    let mut shown = false;
+    loop {
+        loop {
+            match asked.try_recv() {
+                Ok(next) => (ask, heard) = (Some(next), heard + 1),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+        let step = source.step(ask, &mut out);
+        if let Some(ask) = ask {
+            out.trim(ask, MOST_CELLS);
+        }
+        match step {
+            Step::Nothing => {
+                let _ = ready.send(false);
+                return;
+            }
+            Step::More => {}
+            Step::Behind | Step::Rest => {
+                if !std::mem::replace(&mut shown, true) {
+                    let _ = ready.send(true);
+                }
+            }
+        }
+        if step == Step::Rest {
+            rested.store(heard, Ordering::Relaxed);
+            match asked.recv() {
+                Ok(next) => (ask, heard) = (Some(next), heard + 1),
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// How one sheet of a workbook on show is looked at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    /// How far it is scrolled across and down, in its own pixels. Further
+    /// down than the sheet goes is its end, wherever that turns out to be.
+    pub scrolled: (f64, f64),
+    /// The row at the top of what scrolls and how far into it the view
+    /// starts, which is where the view stays when rows above it turn out
+    /// to be of another height.
+    pub top: Option<(u32, f64)>,
 }
 
 /// A workbook on show: which of its sheets, how far each is scrolled, and
 /// the pictures of the one in view.
 pub struct Show {
-    pub book: Arc<Book>,
+    pub feed: Feed,
     /// The sheet on show.
     pub on: usize,
-    /// How far each sheet is scrolled across and down, in its own pixels.
-    pub scrolled: Vec<(f64, f64)>,
+    places: Vec<Place>,
     /// The bar the pointer holds, across or down, and where along its thumb.
     pub held: Option<(bool, f32)>,
     /// Where the row of tabs is scrolled to.
@@ -719,25 +1308,55 @@ pub struct Show {
     blank: HashSet<usize>,
     /// One is being decoded.
     pub loading: bool,
+    /// What the reader was last asked for.
+    asked: Held<Option<Ask>>,
+    /// What was read when the window last looked.
+    pub seen: u64,
 }
 
 impl Show {
-    pub fn new(book: Book) -> Self {
-        let sheets = book.sheets.len();
+    pub fn new(feed: Feed) -> Self {
+        let on = {
+            let book = feed.book();
+            book.on.min(book.sheets.len().saturating_sub(1))
+        };
         Show {
-            on: book.on.min(sheets.saturating_sub(1)),
-            scrolled: vec![(0., 0.); sheets],
-            book: Arc::new(book),
+            feed,
+            on,
+            places: Vec::new(),
             held: None,
             tabs: ScrollHandle::new(),
             pictures: HashMap::new(),
             blank: HashSet::new(),
             loading: false,
+            asked: Held::new(None),
+            seen: 0,
         }
     }
 
-    pub fn sheet(&self) -> Option<&Sheet> {
-        self.book.sheets.get(self.on)
+    /// How the sheet on show is looked at.
+    pub fn place(&self) -> Place {
+        self.places.get(self.on).copied().unwrap_or_default()
+    }
+
+    pub fn place_mut(&mut self) -> &mut Place {
+        if self.places.len() <= self.on {
+            self.places.resize(self.on + 1, Place::default());
+        }
+        &mut self.places[self.on]
+    }
+
+    /// Asks the reader for these rows of the sheet on show, when they are
+    /// not what it was last asked for.
+    pub fn ask(&self, first: u32, last: u32) {
+        let ask = Ask {
+            sheet: self.on,
+            first,
+            last,
+        };
+        if self.asked.replace(Some(ask)) != Some(ask) {
+            self.feed.ask(ask);
+        }
     }
 
     pub fn picture(&self, index: usize) -> Option<Arc<RenderImage>> {
@@ -746,12 +1365,15 @@ impl Show {
 
     /// The picture to decode next: the first of the sheet on show that is
     /// neither held nor known to be undrawable.
-    pub fn next(&self) -> Option<usize> {
-        self.sheet()?
+    pub fn next(&self) -> Option<(usize, PictureFile)> {
+        let book = self.feed.book();
+        book.sheets
+            .get(self.on)?
             .pictures
             .iter()
             .map(|placed| placed.picture)
             .find(|index| !self.pictures.contains_key(index) && !self.blank.contains(index))
+            .and_then(|index| Some((index, book.pictures.get(index)?.clone())))
     }
 
     /// Takes a picture that was decoded, or notes that it could not be.
@@ -769,7 +1391,7 @@ impl Show {
     /// Goes to another sheet, and gives back the pictures of the one that
     /// was on show, for the window to let go of.
     pub fn turn_to(&mut self, sheet: usize) -> Vec<Arc<RenderImage>> {
-        if sheet == self.on || sheet >= self.book.sheets.len() {
+        if sheet == self.on || sheet >= self.feed.book().sheets.len() {
             return Vec::new();
         }
         self.on = sheet;
@@ -835,11 +1457,12 @@ mod tests {
         axis.set(2, 3, 50.);
         axis.set(4, 4, 50.);
         axis.set(6, 6, 0.);
-        // One that starts inside the last is left out, and so is one of the
-        // usual size.
-        axis.set(6, 9, 10.);
+        // One of the usual size is not kept, and one said again as it was
+        // changes nothing.
         axis.set(8, 8, 20.);
         axis.set(100, 100, 30.);
+        axis.set(3, 4, 50.);
+        axis.set(50, 60, 20.);
         assert_eq!(axis.odd.len(), 3);
         let sizes: Vec<f32> = (0..9).map(|index| axis.size(index)).collect();
         assert_eq!(sizes, [20., 20., 50., 50., 50., 20., 0., 20., 20.]);
@@ -873,69 +1496,327 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_knows_how_far_it_goes() {
-        let cell = |column: u32, value: Value| Cell {
-            column,
-            style: 0,
-            value,
-        };
-        let mut sheet = Sheet::new("S".into(), Axis::new(64.), Axis::new(20.));
-        sheet.filled = vec![
-            Row {
-                index: 4,
-                style: None,
-                cells: vec![cell(1, Value::Number(1.)), cell(7, Value::Blank)],
-            },
-            Row {
-                index: 1,
-                style: Some(3),
-                cells: vec![cell(0, Value::Bool(true)), cell(2, Value::Text("x".into()))],
-            },
-            Row {
-                index: 9,
-                style: None,
-                cells: vec![cell(0, Value::Blank)],
-            },
+    fn an_axis_takes_what_is_said_late_of_one_that_was_passed() {
+        // The same in any order: a reader that goes back finds a height it
+        // did not know, among the ones it did.
+        let said = [
+            (2, 5, 50.),
+            (10, 10, 0.),
+            (20, 29, 30.),
+            (4, 4, 10.),
+            (0, 0, 5.),
+            (22, 40, 20.),
+            (10, 10, 20.),
+            (15, 15, 7.),
         ];
-        sheet.merged = vec![[2, 1, 4, 1]];
-        sheet.column_styles = vec![(5, 7, 2), (0, 1, 1)];
-        sheet.settle();
-        assert_eq!(sheet.used, (5, 5));
+        let mut late = Axis::new(20.);
+        for (first, last, size) in said {
+            late.set(first, last, size);
+        }
+        let sizes: Vec<f32> = (0..45).map(|index| late.size(index)).collect();
+        let mut wanted = vec![20.; 45];
+        for (first, last, size) in said {
+            wanted[first as usize..=last as usize].fill(size);
+        }
+        assert_eq!(sizes, wanted);
+        let mut start = 0.;
+        for (index, size) in wanted.iter().enumerate() {
+            assert_eq!(late.start(index as u32), start, "start of {index}");
+            if *size > 0. {
+                assert_eq!(late.at(start), index as u32, "at {start}");
+            }
+            start += f64::from(*size);
+        }
+    }
+
+    #[test]
+    fn the_rows_that_are_read_are_kept_as_stretches() {
+        let mut rows = Spans::default();
+        rows.add(10, 20);
+        rows.add(30, 40);
+        rows.add(5, 5);
+        assert_eq!(rows.0, [(10, 20), (30, 40)]);
+        assert!(rows.has(10) && rows.has(19) && !rows.has(20) && !rows.has(9));
+        assert_eq!(rows.gap(0, 50), Some((0, 10)));
+        assert_eq!(rows.gap(12, 50), Some((20, 30)));
+        assert_eq!(rows.gap(12, 18), None);
+        assert_eq!(rows.gap(35, 50), Some((40, 50)));
+        assert_eq!(rows.gap(25, 28), Some((25, 28)));
+        assert_eq!(rows.gap(50, 50), None);
+        // One that touches two makes them one.
+        rows.add(20, 30);
+        assert_eq!(rows.0, [(10, 40)]);
+        rows.add(0, 5);
+        rows.add(4, 12);
+        assert_eq!(rows.0, [(0, 40)]);
+        rows.remove(10, 15);
+        rows.remove(0, 2);
+        rows.remove(38, 90);
+        assert_eq!(rows.0, [(2, 10), (15, 38)]);
+        rows.remove(5, 20);
+        assert_eq!(rows.0, [(2, 5), (20, 38)]);
+        assert!(!rows.all());
+        rows.add(0, u32::MAX);
+        assert!(rows.all());
+    }
+
+    fn row(index: u32, cells: &[(u32, Value)]) -> Row {
+        Row {
+            index,
+            style: None,
+            cells: cells
+                .iter()
+                .map(|(column, value)| Cell {
+                    column: *column,
+                    style: 0,
+                    value: value.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_sheet_takes_rows_as_they_are_read_and_lets_go_of_them() {
+        let mut sheet = Sheet::new("S".into(), Axis::new(64.), Axis::new(20.));
+        let one = Value::Number(1.);
+        sheet.take(
+            vec![
+                row(1, &[(0, Value::Bool(true)), (2, Value::Text("x".into()))]),
+                row(4, &[(1, one.clone()), (7, Value::Blank)]),
+            ],
+            0,
+            6,
+        );
+        sheet.take(vec![row(40, &[(0, one.clone())])], 30, u32::MAX);
+        assert_eq!((sheet.filled.len(), sheet.cells), (3, 5));
+        assert!(sheet.known.has(5) && !sheet.known.has(6) && sheet.known.has(1_000_000));
         assert_eq!(
             sheet
                 .row(4)
                 .and_then(|row| row.cell(1))
                 .map(|cell| &cell.value),
-            Some(&Value::Number(1.))
+            Some(&one)
         );
         assert!(sheet.row(4).is_some_and(|row| row.cell(2).is_none()));
+        // Read again, a stretch takes the place of what was there of it.
+        sheet.take(vec![row(2, &[(0, one.clone())])], 0, 4);
+        let rows: Vec<u32> = sheet.filled.iter().map(|row| row.index).collect();
+        assert_eq!((rows, sheet.cells), (vec![2, 4, 40], 4));
+        sheet.forget(3, 35);
+        let rows: Vec<u32> = sheet.filled.iter().map(|row| row.index).collect();
+        assert_eq!((rows, sheet.cells), (vec![2, 40], 2));
+        assert!(sheet.known.has(2) && !sheet.known.has(4) && sheet.known.has(35));
+        // How far it goes is said by whoever reads it.
+        let mut used = (0, 0);
+        Sheet::reach(&mut used, &row(4, &[(1, one), (7, Value::Blank)]));
+        Sheet::reach(&mut used, &row(9, &[(30, Value::Blank)]));
+        assert_eq!(used, (2, 5));
+        sheet.used = used;
+        sheet.merged = vec![[2, 1, 4, 1]];
+        assert_eq!(sheet.merged_to(), (5, 2));
+        sheet.column_styles = vec![(0, 1, 1), (5, 7, 2)];
         assert_eq!(sheet.column_style(1), Some(1));
         assert_eq!(sheet.column_style(6), Some(2));
         assert_eq!(sheet.column_style(4), None);
-        assert_eq!(sheet.extent(), (7. * 64., 9. * 20.));
+        assert_eq!(sheet.extent(), (4. * 64., 9. * 20.));
     }
 
     #[test]
     fn a_part_is_handed_over_in_pieces_that_end_where_an_element_closes() {
         let row = "<row><c>1</c></row>";
         let part = format!("<sheet>{}</sheet><after/>", row.repeat(200_000));
-        let mut rows = 0;
-        let mut seen = Vec::new();
-        let whole = pieces(part.as_bytes(), |piece| {
+        let mut pieces = Pieces::new(part.as_bytes());
+        let (mut rows, mut seen) = (0, Vec::new());
+        while let Some(piece) = pieces.next() {
             rows += piece.matches("<row>").count();
-            seen.push(piece[piece.len().saturating_sub(8)..].to_string());
-            true
-        });
-        assert!(whole && rows == 200_000 && seen.len() > 3);
-        assert_eq!(seen.last().map(String::as_str), Some("<after/>"));
-        assert!(seen[..seen.len() - 1].iter().all(|end| end.ends_with('>')));
-        // Told to stop, it stops.
-        let mut seen = 0;
-        let whole = pieces(part.as_bytes(), |_| {
-            seen += 1;
-            false
-        });
-        assert!(!whole && seen == 1);
-        assert!(pieces(&b""[..], |_| unreachable!()));
+            seen.push((
+                piece.len(),
+                piece[piece.len().saturating_sub(8)..].to_string(),
+            ));
+        }
+        assert!(rows == 200_000 && seen.len() > 5);
+        // The first one is short, so that the first rows are there soon.
+        assert!(seen[0].0 <= 64 << 10 && seen[3].0 > seen[0].0);
+        assert_eq!(seen.last().map(|(_, end)| end.as_str()), Some("<after/>"));
+        assert!(
+            seen[..seen.len() - 1]
+                .iter()
+                .all(|(_, end)| end.ends_with('>'))
+        );
+        assert!(Pieces::new(&b""[..]).next().is_none());
+        // A piece is taken up again from where its reader says.
+        let mut pieces = Pieces::new(part.as_bytes());
+        let first = pieces.next().unwrap();
+        let at = first.rfind("<row>").unwrap();
+        pieces.back_to(at);
+        let mut again = pieces.next().unwrap().to_string();
+        assert!(again.starts_with("<row>"));
+        again.push_str(pieces.next().unwrap());
+        assert!(again.starts_with(&row.repeat(3)));
+        // Two bytes a letter, and bytes that are no letters at all.
+        let wide: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("<a>é</a>".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert_eq!(Pieces::new(&wide[..]).next(), Some("<a>é</a>"));
+        let mut broken = Pieces::new(&b"<a>\xff</a><b/>"[..]);
+        assert_eq!(broken.next(), Some("<a>\u{fffd}</a><b/>"));
+        assert!(broken.next().is_none());
+    }
+
+    fn out(rows: u32, cells: u32) -> Out {
+        let mut sheet = Sheet::new("S".into(), Axis::new(64.), Axis::new(20.));
+        sheet.frozen = (0, 2);
+        let filled = (0..rows)
+            .map(|index| {
+                let cells: Vec<(u32, Value)> = (0..cells)
+                    .map(|column| (column, Value::Bool(true)))
+                    .collect();
+                row(index, &cells)
+            })
+            .collect();
+        sheet.take(filled, 0, u32::MAX);
+        let mut other = Sheet::new("T".into(), Axis::new(64.), Axis::new(20.));
+        other.take(vec![row(0, &[(0, Value::Bool(true))])], 0, u32::MAX);
+        Out {
+            book: Arc::new(Mutex::new(Book {
+                sheets: vec![sheet, other],
+                ..Book::default()
+            })),
+            stamp: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    #[test]
+    fn rows_far_from_the_view_are_let_go_when_too_many_cells_are_kept() {
+        // A thousand rows of ten cells, and room for four thousand cells:
+        // the view is in the middle.
+        let mut out = out(1000, 10);
+        let ask = Ask {
+            sheet: 0,
+            first: 500,
+            last: 519,
+        };
+        assert_eq!(out.missing(ask), None);
+        out.trim(ask, 20_000);
+        assert_eq!(locked(&out.book).sheets[0].filled.len(), 1000);
+        out.trim(ask, 4000);
+        let book = locked(&out.book);
+        let (sheet, other) = (&book.sheets[0], &book.sheets[1]);
+        // The other sheet goes first, then the rows furthest away. The
+        // frozen rows and the ones around the view stay.
+        assert!(other.filled.is_empty() && !other.known.has(0));
+        assert!(sheet.cells <= 4000 && sheet.cells >= 3000);
+        let kept: Vec<u32> = sheet.filled.iter().map(|row| row.index).collect();
+        assert_eq!(kept[..2], [0, 1]);
+        let (near, far) = (kept[2], *kept.last().unwrap());
+        assert!(near > 2 && near <= 430 && (660..999).contains(&far));
+        assert_eq!(kept.len() as u32, 2 + far - near + 1);
+        assert!(sheet.known.has(1) && !sheet.known.has(2) && sheet.known.has(near));
+        assert!(sheet.known.has(far) && !sheet.known.has(far + 1));
+        drop(book);
+        // What was let go of is asked for again when the view comes to it.
+        let back = Ask {
+            sheet: 0,
+            first: 10,
+            last: 20,
+        };
+        assert_eq!(out.missing(back), Some((2, 142)));
+        assert!(near > 142);
+    }
+
+    /// A file of one sheet with a row for every number, read a hundred
+    /// rows a step.
+    struct Counting {
+        empty: bool,
+        steps: Arc<AtomicU64>,
+        gone: Arc<AtomicBool>,
+        listed: bool,
+    }
+
+    impl Source for Counting {
+        fn step(&mut self, ask: Option<Ask>, out: &mut Out) -> Step {
+            self.steps.fetch_add(1, Ordering::Relaxed);
+            if self.empty {
+                return Step::Nothing;
+            }
+            if !std::mem::replace(&mut self.listed, true) {
+                out.sheet(0, Sheet::new("S".into(), Axis::new(64.), Axis::new(20.)));
+            }
+            let ask = ask.unwrap_or(Ask {
+                sheet: 0,
+                first: 0,
+                last: 9,
+            });
+            match out.missing(ask) {
+                Some((first, end)) => {
+                    let end = end.min(first + 100);
+                    let rows = (first..end)
+                        .map(|index| row(index, &[(0, Value::Number(f64::from(index)))]))
+                        .collect();
+                    out.rows(0, rows, first, end);
+                    Step::More
+                }
+                None => Step::Rest,
+            }
+        }
+    }
+
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            self.gone.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_reader_reads_what_is_asked_and_stops_when_nobody_listens() {
+        let (gone, steps) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let source = |empty: bool, gone: &Arc<AtomicBool>| Counting {
+            empty,
+            steps: steps.clone(),
+            gone: gone.clone(),
+            listed: false,
+        };
+        let go = AtomicBool::new(false);
+        let feed = Feed::start(source(false, &gone), &go).unwrap();
+        feed.settle();
+        // The first rows and a little more, and nothing past them.
+        let read = |feed: &Feed| feed.book().sheets[0].filled.len();
+        let first = read(&feed);
+        assert!((10..200).contains(&first), "{first} rows");
+        let before = (feed.stamp(), steps.load(Ordering::Relaxed));
+        feed.rows(0, 5000, 5020);
+        assert!(feed.stamp() > before.0);
+        {
+            let book = feed.book();
+            let sheet = &book.sheets[0];
+            assert!(sheet.known.has(5010) && !sheet.known.has(3000));
+            assert_eq!(
+                sheet.row(5010).map(|row| &row.cells[0].value),
+                Some(&Value::Number(5010.))
+            );
+            assert!(sheet.filled.len() < 500);
+        }
+        // Asked for the same again, it has nothing to do.
+        let steps_before = steps.load(Ordering::Relaxed);
+        feed.rows(0, 5000, 5020);
+        assert_eq!(steps.load(Ordering::Relaxed), steps_before + 1);
+        // Let go of, its thread ends and the file is closed.
+        drop(feed);
+        for _ in 0..2000 {
+            if gone.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(gone.load(Ordering::Relaxed));
+        // Told to stop, nothing comes back, and neither does it of a file
+        // with no sheet.
+        let other = Arc::new(AtomicBool::new(false));
+        assert!(Feed::start(source(false, &other), &AtomicBool::new(true)).is_none());
+        assert!(Feed::start(source(true, &other), &go).is_none());
     }
 }

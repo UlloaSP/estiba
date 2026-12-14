@@ -43,7 +43,7 @@ use crate::{
     odf, odp, ods, odt, ooxml,
     paper::Paper,
     pptx,
-    sheet::Book,
+    sheet::Feed,
     slides::Deck,
     xlsx,
 };
@@ -166,9 +166,11 @@ pub fn slides(path: &Path, stop: &AtomicBool) -> Option<Deck> {
     }
 }
 
-/// The sheets of a workbook of a kind that is read here. `None` for any
-/// other file, and for one that is not what its name says.
-pub fn book(path: &Path, stop: &AtomicBool) -> Result<Option<Book>, &'static str> {
+/// The sheets of a workbook of a kind that is read here, as far as the
+/// first rows of the one it was last on: the rest is read as it is asked
+/// for. `None` for any other file, and for one that is not what its name
+/// says.
+pub fn book(path: &Path, stop: &AtomicBool) -> Result<Option<Feed>, &'static str> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
