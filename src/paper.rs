@@ -10,15 +10,22 @@
 //! document has: a page is then drawn at any width by multiplying its
 //! places, and reads the same at every one. A line can mix sizes and
 //! families, since every word is put on the baseline by itself.
+//!
+//! A document is not laid out whole before it shows. `Layout` takes it a
+//! block at a time from whoever reads it and lays out as far as the window
+//! asked through a `Feed`, on a thread of the document's own that waits
+//! there until the window asks for more: the first pages are there as soon
+//! as they are done, and the rest when the view gets near them.
 
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use gpui::RenderImage;
@@ -32,6 +39,8 @@ pub const MOST_LETTERS: usize = 3_000_000;
 pub const MOST_BLOCKS: usize = 80_000;
 /// The most picture files of one document.
 pub const MOST_PICTURES: usize = 600;
+/// How many rows of a long table a reader hands over at a time.
+pub const STRETCH: usize = 32;
 /// The memory the pictures of one document may take before the ones of
 /// pages far from the view are let go.
 const PICTURES_BYTES: usize = 128 << 20;
@@ -337,6 +346,10 @@ pub struct Table {
     /// How much of the width it is given it takes, where it says so and
     /// not how wide its columns are. Nothing where the columns say.
     pub share: f32,
+    /// These are the next rows of the table before it, which a reader
+    /// hands over a stretch at a time: they stand in its columns, under
+    /// its head.
+    pub goes_on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -463,6 +476,8 @@ pub struct Paper {
     pub tab: f32,
     /// There was more than is taken.
     pub cut: bool,
+    /// How many pages the file says it had when it was last written.
+    pub said: Option<usize>,
 }
 
 impl Paper {
@@ -636,13 +651,22 @@ impl Mark {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub size: (f32, f32),
+    /// Its head and its foot, which are drawn first: behind the text, as
+    /// the paper of a letter is. They are apart because they are made
+    /// again once the document knows how many pages it has.
+    pub margin: Vec<Mark>,
     pub marks: Vec<Mark>,
 }
 
 impl Page {
+    /// What it draws, in the order it is drawn.
+    pub fn drawn(&self) -> impl Iterator<Item = &Mark> + '_ {
+        self.margin.iter().chain(&self.marks)
+    }
+
     /// The pictures the page draws, as places in the list of the document.
     pub fn pictures(&self) -> impl Iterator<Item = usize> + '_ {
-        self.marks.iter().filter_map(|mark| match mark {
+        self.drawn().filter_map(|mark| match mark {
             Mark::Picture { file, .. } => Some(*file),
             _ => None,
         })
@@ -652,7 +676,7 @@ impl Page {
     #[cfg(test)]
     pub fn words(&self) -> String {
         let mut words = String::new();
-        for mark in &self.marks {
+        for mark in self.drawn() {
             if let Mark::Text { text, .. } = mark {
                 words.push_str(text);
                 if !text.ends_with(' ') {
@@ -664,7 +688,8 @@ impl Page {
     }
 }
 
-/// A document laid out.
+/// A document laid out in one go.
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Laid {
     pub pages: Vec<Page>,
@@ -832,7 +857,13 @@ enum Flow {
         widows: bool,
         page_before: bool,
     },
-    Rows(Vec<RowBox>),
+    Rows {
+        rows: Vec<RowBox>,
+        /// Where its columns start and the last ends.
+        starts: Vec<f32>,
+        /// The head of the table these rows go on from.
+        head: Option<Vec<Strip>>,
+    },
     Turn(usize),
 }
 
@@ -845,16 +876,18 @@ struct Near {
     no_after: bool,
 }
 
-fn near(blocks: &[Block], place: usize) -> Near {
-    let Some(Block::Paragraph(this)) = blocks.get(place) else {
+fn near(before: Option<&Block>, this: &Block, after: Option<&Block>) -> Near {
+    let Block::Paragraph(this) = this else {
         return Near::default();
     };
-    let beside = |at: Option<usize>| match at.and_then(|at| blocks.get(at)) {
-        Some(Block::Paragraph(other)) => Some(other),
-        _ => None,
-    };
-    let before = beside(place.checked_sub(1));
-    let after = beside(Some(place + 1));
+    fn beside(other: Option<&Block>) -> Option<&Paragraph> {
+        match other {
+            Some(Block::Paragraph(other)) => Some(other),
+            _ => None,
+        }
+    }
+    let before = beside(before);
+    let after = beside(after);
     let tight = |other: Option<&Paragraph>| {
         this.tight && other.is_some_and(|other| other.kind == this.kind)
     };
@@ -864,6 +897,11 @@ fn near(blocks: &[Block], place: usize) -> Near {
         no_before: tight(before),
         no_after: tight(after),
     }
+}
+
+fn near_in(blocks: &[Block], place: usize) -> Near {
+    let before = place.checked_sub(1).and_then(|at| blocks.get(at));
+    near(before, &blocks[place], blocks.get(place + 1))
 }
 
 #[derive(Clone)]
@@ -932,22 +970,66 @@ struct Geometry {
     wide: f32,
 }
 
+/// What is kept of a page that is done, to make its head and foot again.
+#[derive(Clone, Copy)]
+struct Turned {
+    section: usize,
+    /// It is the first of its section.
+    first: bool,
+    /// How many pages its head or its foot says there are, where one of
+    /// them says: nothing while nobody knows.
+    counts: Option<Option<usize>>,
+}
+
+/// How many blocks beyond the one being laid out have to be there, unless
+/// the document ends before: the next, for what a paragraph has beside it,
+/// and those a paragraph that stays with its next is weighed with.
+const KEEP: usize = 8;
+
+/// The layout of a document that is handed over a stretch at a time, and
+/// stops wherever it is asked to: `take` gives it blocks, `go` lays them
+/// out, `hand` gives back the pages that are done.
 struct Engine<'a> {
-    paper: &'a Paper,
     measure: &'a mut dyn Measure,
     stop: &'a AtomicBool,
+    // What the reader has handed over.
+    tab: f32,
+    kinds: HashMap<String, Kind>,
+    sections: Vec<Rc<Section>>,
+    /// The text of each note, until it is put at the foot of its page.
+    note_texts: Vec<Vec<Block>>,
+    /// The blocks that are not laid out yet, the one before them, and
+    /// those laid out ahead of their turn to see how much room they need.
+    pending: VecDeque<Block>,
+    before: Option<Block>,
+    ahead: VecDeque<Flow>,
+    /// No more blocks will come.
+    ended: bool,
+    begun: bool,
+    finished: bool,
+    /// There was more of the document than was read.
+    cut: bool,
+    /// How many pages the file says it has, until it is known better.
+    said: Option<usize>,
     looks: Vec<Look>,
+    looks_handed: usize,
     known: HashMap<LookKey, u32>,
     kept: Vec<Known>,
     faces: Vec<FaceKept>,
     face_of: HashMap<Face, usize>,
     families: HashMap<Arc<str>, Arc<str>>,
     /// The page a head or a foot is laid out for, and how many there are.
-    numbers: (usize, usize),
+    numbers: (usize, Option<usize>),
+    /// What was laid out last asked how many there are.
+    counted: bool,
     // The pages.
+    /// Those that are done and not handed over yet.
     pages: Vec<Page>,
-    /// The section of each page, and whether it is the first of it.
-    infos: Vec<(usize, bool)>,
+    turned: Vec<Turned>,
+    /// The heads and feet of pages handed over that were made again.
+    remade: Vec<(usize, Vec<Mark>)>,
+    /// Where the columns of the table last laid out start, and its head.
+    table: Option<(Vec<f32>, Vec<Strip>)>,
     marks: Vec<Mark>,
     notes: Vec<Strip>,
     notes_tall: f32,
@@ -962,7 +1044,58 @@ struct Engine<'a> {
     full: bool,
 }
 
+/// What `Engine::hand` gives.
+struct Handed {
+    pages: Vec<Page>,
+    remade: Vec<(usize, Vec<Mark>)>,
+    /// The looks, when there are more than last time.
+    looks: Option<Vec<Look>>,
+}
+
 impl<'a> Engine<'a> {
+    fn new(measure: &'a mut dyn Measure, stop: &'a AtomicBool) -> Self {
+        Engine {
+            measure,
+            stop,
+            tab: 36.,
+            kinds: HashMap::new(),
+            sections: Vec::new(),
+            note_texts: Vec::new(),
+            pending: VecDeque::new(),
+            before: None,
+            ahead: VecDeque::new(),
+            ended: false,
+            begun: false,
+            finished: false,
+            cut: false,
+            said: None,
+            looks: Vec::new(),
+            looks_handed: 0,
+            known: HashMap::new(),
+            kept: Vec::new(),
+            faces: Vec::new(),
+            face_of: HashMap::new(),
+            families: HashMap::new(),
+            numbers: (1, Some(1)),
+            counted: false,
+            pages: Vec::new(),
+            turned: Vec::new(),
+            remade: Vec::new(),
+            table: None,
+            marks: Vec::new(),
+            notes: Vec::new(),
+            notes_tall: 0.,
+            noted: HashSet::new(),
+            y: 0.,
+            empty: true,
+            soft: false,
+            geometry: Geometry::default(),
+            section: 0,
+            first_of_section: true,
+            full: false,
+        }
+    }
+
     fn look(&mut self, look: &Look) -> u32 {
         let key = look.key();
         if let Some(id) = self.known.get(&key) {
@@ -972,7 +1105,6 @@ impl<'a> Engine<'a> {
             Some(here) => here.clone(),
             None => {
                 let kind = self
-                    .paper
                     .kinds
                     .get(&look.family.to_lowercase())
                     .copied()
@@ -1150,8 +1282,10 @@ impl<'a> Engine<'a> {
                     self.words(&number, look, &mut atoms);
                 }
                 Item::PageCount(look) => {
-                    let count = self.numbers.1.to_string();
-                    self.words(&count, look, &mut atoms);
+                    self.counted = true;
+                    if let Some(count) = self.numbers.1 {
+                        self.words(&count.to_string(), look, &mut atoms);
+                    }
                 }
                 Item::Tab(look) => {
                     let id = self.look(look);
@@ -1200,11 +1334,7 @@ impl<'a> Engine<'a> {
         let left = paragraph.left.clamp(-72., limit - 12.);
         let first = (left + paragraph.first).clamp(-72., limit - 12.);
         let (mut atoms, apart) = self.atoms(paragraph, limit - left.max(first));
-        let usual = if self.paper.tab > 1. {
-            self.paper.tab
-        } else {
-            36.
-        };
+        let usual = if self.tab > 1. { self.tab } else { 36. };
         let next_stop = |x: f32| -> Tab {
             if let Some(tab) = paragraph.tabs.iter().find(|tab| tab.at > x + 0.5) {
                 return *tab;
@@ -1811,58 +1941,24 @@ impl<'a> Engine<'a> {
         strips
     }
 
-    /// The rows of a table in a room so wide.
-    fn table(&mut self, table: &Table, wide: f32, origin: f32) -> Vec<RowBox> {
-        let cells_across = table
-            .rows
-            .iter()
-            .map(|row| row.cells.iter().map(|cell| cell.span.max(1)).sum::<usize>())
-            .max()
-            .unwrap_or(0);
-        if cells_across == 0 {
-            return Vec::new();
-        }
-        let mut columns: Vec<f32> = table
-            .columns
-            .iter()
-            .map(|column| {
-                if column.is_finite() {
-                    column.max(2.)
-                } else {
-                    36.
-                }
-            })
-            .collect();
-        if columns.len() < cells_across {
-            let usual = if columns.is_empty() {
-                wide / cells_across as f32
-            } else {
-                columns.iter().sum::<f32>() / columns.len() as f32
-            };
-            columns.resize(cells_across, usual);
-        }
-        let mut total: f32 = columns.iter().sum();
-        let asked = wide * table.share.clamp(0., 1.);
-        if total > wide + 0.5 || asked > 1. {
-            let wide = if asked > 1. { asked } else { wide };
-            let by = wide / total;
-            for column in &mut columns {
-                *column *= by;
-            }
-            total = wide;
-        }
-        let x0 = match table.align {
-            Align::Centre => (wide - total) / 2.,
-            Align::Right => wide - total,
-            _ => table.indent.clamp(-36., (wide - total).max(0.)),
+    /// The rows of a table in a room so wide, and where its columns start
+    /// and the last ends. `starts` are those of the table whose rows these
+    /// go on from.
+    fn table(
+        &mut self,
+        table: &Table,
+        wide: f32,
+        origin: f32,
+        starts: Option<Vec<f32>>,
+    ) -> (Vec<RowBox>, Vec<f32>) {
+        let starts = match starts.filter(|starts| starts.len() > 1) {
+            Some(starts) => starts,
+            None => starts_of(table, wide),
         };
-        let mut starts = Vec::with_capacity(columns.len() + 1);
-        let mut x = x0;
-        for column in &columns {
-            starts.push(x);
-            x += column;
+        if starts.len() < 2 {
+            return (Vec::new(), starts);
         }
-        starts.push(x);
+        let columns = starts.len() - 1;
 
         // What is left of a cell that goes on in the rows under it, by the
         // column it starts in.
@@ -1889,8 +1985,8 @@ impl<'a> Engine<'a> {
             let mut column = 0;
             for cell in &row.cells {
                 let span = cell.span.max(1);
-                let end = (column + span).min(columns.len());
-                if column >= columns.len() {
+                let end = (column + span).min(columns);
+                if column >= columns {
                     break;
                 }
                 let (x, cell_wide) = (starts[column], starts[end] - starts[column]);
@@ -1948,7 +2044,7 @@ impl<'a> Engine<'a> {
                 head: row.head,
             });
         }
-        rows
+        (rows, starts)
     }
 
     /// Blocks one under the other where no page ends: in a cell, a note, a
@@ -1958,14 +2054,12 @@ impl<'a> Engine<'a> {
         for (place, block) in blocks.iter().enumerate() {
             match block {
                 Block::Paragraph(paragraph) => {
-                    strips.extend(self.paragraph(paragraph, wide, origin, near(blocks, place)));
+                    let near = near_in(blocks, place);
+                    strips.extend(self.paragraph(paragraph, wide, origin, near));
                 }
                 Block::Table(table) => {
-                    strips.extend(
-                        self.table(table, wide, origin)
-                            .into_iter()
-                            .map(RowBox::strip),
-                    );
+                    let (rows, _) = self.table(table, wide, origin, None);
+                    strips.extend(rows.into_iter().map(RowBox::strip));
                 }
                 Block::Section(_) => {}
             }
@@ -1982,8 +2076,7 @@ impl<'a> Engine<'a> {
     /// Makes the paper that of a section, with the room its head and its
     /// foot leave.
     fn enter(&mut self, section: usize) {
-        let paper = self.paper;
-        let Some(about) = paper.sections.get(section) else {
+        let Some(about) = self.sections.get(section).cloned() else {
             return;
         };
         self.section = section;
@@ -1997,9 +2090,10 @@ impl<'a> Engine<'a> {
             bottom: about.size.1 - bottom,
             wide,
         };
-        self.numbers = (1, 1);
+        let numbers = std::mem::replace(&mut self.numbers, (1, Some(1)));
         let head = tall_of(&self.stack(&about.head, wide, left));
         let foot = tall_of(&self.stack(&about.foot, wide, left));
+        self.numbers = numbers;
         let from = if head > 0. {
             top.max(about.head_at + head + about.head_gap)
         } else {
@@ -2020,6 +2114,9 @@ impl<'a> Engine<'a> {
 
     /// Ends the page and starts the next.
     fn turn(&mut self, soft: bool) {
+        if self.full {
+            return;
+        }
         let mut marks = std::mem::take(&mut self.marks);
         if !self.notes.is_empty() {
             let mut y = self.geometry.bottom - self.notes_tall;
@@ -2042,18 +2139,104 @@ impl<'a> Engine<'a> {
                 y += strip.height;
             }
         }
+        // Its head and its foot, with the count the file gives while the
+        // pages are not all there.
+        let number = self.turned.len() + 1;
+        let (section, first) = (self.section, self.first_of_section);
+        let count = self.said.filter(|said| *said >= number);
+        let (margin, counted) = self.margin(section, first, number, count);
         self.pages.push(Page {
             size: self.geometry.size,
+            margin,
             marks,
         });
-        self.infos.push((self.section, self.first_of_section));
+        self.turned.push(Turned {
+            section,
+            first,
+            counts: counted.then_some(count),
+        });
+        // There are more pages than the file says: its count is taken
+        // back from the pages that show it.
+        if self.said.is_some_and(|said| said < number) {
+            self.said = None;
+            self.recount(None);
+        }
         self.first_of_section = false;
         self.notes_tall = 0.;
         self.y = self.geometry.top;
         self.empty = true;
         self.soft = soft;
-        if self.pages.len() >= MOST_PAGES {
+        if self.turned.len() >= MOST_PAGES {
             self.full = true;
+        }
+    }
+
+    /// The head and the foot of a page, and whether they say how many
+    /// pages there are.
+    fn margin(
+        &mut self,
+        section: usize,
+        first: bool,
+        number: usize,
+        count: Option<usize>,
+    ) -> (Vec<Mark>, bool) {
+        let Some(about) = self.sections.get(section).cloned() else {
+            return (Vec::new(), false);
+        };
+        let numbers = std::mem::replace(&mut self.numbers, (number, count));
+        self.counted = false;
+        let [left, _, right, _] = about.margins;
+        let wide = (about.size.0 - left - right).max(36.);
+        let head = match &about.first_head {
+            Some(head) if first => head,
+            _ => &about.head,
+        };
+        let foot = match &about.first_foot {
+            Some(foot) if first => foot,
+            _ => &about.foot,
+        };
+        let mut drawn = Vec::new();
+        let mut y = about.head_at;
+        for strip in self.stack(head, wide, left) {
+            y += strip.before;
+            drawn.extend(strip.marks.into_iter().map(|mark| mark.moved(left, y)));
+            drawn.extend(strip.fixed);
+            y += strip.height;
+        }
+        let strips = self.stack(foot, wide, left);
+        let mut y = about.size.1 - about.foot_at - tall_of(&strips);
+        for strip in strips {
+            y += strip.before;
+            drawn.extend(strip.marks.into_iter().map(|mark| mark.moved(left, y)));
+            drawn.extend(strip.fixed);
+            y += strip.height;
+        }
+        self.numbers = numbers;
+        (drawn, self.counted)
+    }
+
+    /// Makes again the heads and the feet that say how many pages there
+    /// are, where they say another number than this.
+    fn recount(&mut self, count: Option<usize>) {
+        let handed = self.turned.len() - self.pages.len();
+        for number in 0..self.turned.len() {
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let Turned {
+                section,
+                first,
+                counts,
+            } = self.turned[number];
+            if counts.is_none_or(|shown| shown == count) {
+                continue;
+            }
+            let (margin, _) = self.margin(section, first, number + 1, count);
+            self.turned[number].counts = Some(count);
+            match number.checked_sub(handed) {
+                Some(kept) => self.pages[kept].margin = margin,
+                None => self.remade.push((number, margin)),
+            }
         }
     }
 
@@ -2061,13 +2244,12 @@ impl<'a> Engine<'a> {
         if self.full {
             return;
         }
-        let paper = self.paper;
         let mut noted = Vec::new();
         for note in &strip.notes {
-            if let Some(blocks) = paper.notes.get(*note)
-                && self.noted.insert(*note)
+            if self.noted.insert(*note)
+                && let Some(blocks) = self.note_texts.get_mut(*note).map(std::mem::take)
             {
-                noted.extend(self.stack(blocks, self.geometry.wide, self.geometry.left));
+                noted.extend(self.stack(&blocks, self.geometry.wide, self.geometry.left));
             }
         }
         let noted_tall = tall_of(&noted);
@@ -2162,21 +2344,28 @@ impl<'a> Engine<'a> {
 
     /// Puts the rows of a table on the pages. A row that does not fit goes
     /// on to the next page from where a line of each of its cells ends.
-    fn rows(&mut self, rows: Vec<RowBox>) {
+    /// `kept` is the head of the table these rows go on from. Gives back
+    /// the head that comes again at the top of each page.
+    fn rows(&mut self, rows: Vec<RowBox>, kept: Option<Vec<Strip>>) -> Vec<Strip> {
         let full = self.geometry.bottom - self.geometry.top;
-        let heads = rows.iter().take_while(|row| row.head).count();
-        let head: Vec<Strip> = rows[..heads].iter().cloned().map(RowBox::strip).collect();
-        let head = if tall_of(&head) < full / 3. {
-            head
-        } else {
-            Vec::new()
+        let (heads, head) = match kept {
+            Some(head) => (0, head),
+            None => {
+                let heads = rows.iter().take_while(|row| row.head).count();
+                let head: Vec<Strip> = rows[..heads].iter().cloned().map(RowBox::strip).collect();
+                if tall_of(&head) < full / 3. {
+                    (heads, head)
+                } else {
+                    (heads, Vec::new())
+                }
+            }
         };
         for (number, row) in rows.into_iter().enumerate() {
             let mut row = row;
             let mut fresh = false;
             loop {
                 if self.full || self.stop.load(Ordering::Relaxed) {
-                    return;
+                    return head;
                 }
                 let room = self.room();
                 if row.tall() <= room + EPS {
@@ -2210,168 +2399,263 @@ impl<'a> Engine<'a> {
                 fresh = true;
             }
         }
+        head
     }
 
-    fn flow(&mut self, blocks: &[Block], place: usize) -> Flow {
-        match &blocks[place] {
-            Block::Paragraph(paragraph) => Flow::Lines {
-                strips: self.paragraph(
-                    paragraph,
-                    self.geometry.wide,
-                    self.geometry.left,
-                    near(blocks, place),
-                ),
-                with_next: paragraph.with_next,
-                whole: paragraph.whole,
-                widows: paragraph.widows,
-                page_before: paragraph.page_before,
-            },
+    /// What the next block is on the paper as it is now.
+    fn flow(&mut self) -> Option<Flow> {
+        let block = self.pending.pop_front()?;
+        let (wide, left) = (self.geometry.wide, self.geometry.left);
+        let flow = match &block {
+            Block::Paragraph(paragraph) => {
+                let near = near(self.before.as_ref(), &block, self.pending.front());
+                Flow::Lines {
+                    strips: self.paragraph(paragraph, wide, left, near),
+                    with_next: paragraph.with_next,
+                    whole: paragraph.whole,
+                    widows: paragraph.widows,
+                    page_before: paragraph.page_before,
+                }
+            }
             Block::Table(table) => {
-                Flow::Rows(self.table(table, self.geometry.wide, self.geometry.left))
+                let (starts, head) = match &self.table {
+                    Some((starts, head)) if table.goes_on => {
+                        (Some(starts.clone()), Some(head.clone()))
+                    }
+                    _ => (None, None),
+                };
+                let (rows, starts) = self.table(table, wide, left, starts);
+                Flow::Rows { rows, starts, head }
             }
             Block::Section(section) => Flow::Turn(*section),
+        };
+        self.before = Some(block);
+        Some(flow)
+    }
+
+    /// Takes what a paper has gained since it was last taken from: its
+    /// blocks, and what they point at. `ended` says no more will come.
+    fn take(&mut self, paper: &mut Paper, ended: bool) {
+        if !self.begun {
+            // Until the text begins, a reader may still change the paper
+            // it begins on.
+            self.sections.clear();
+            self.said = paper.said;
+        }
+        let known = self.sections.len();
+        self.sections
+            .extend(paper.sections.iter().skip(known).cloned().map(Rc::new));
+        let known = self.note_texts.len();
+        self.note_texts
+            .extend(paper.notes.iter_mut().skip(known).map(std::mem::take));
+        if self.kinds.len() != paper.kinds.len() {
+            self.kinds = paper.kinds.clone();
+        }
+        self.tab = paper.tab;
+        self.cut |= paper.cut;
+        self.pending.extend(paper.blocks.drain(..));
+        self.ended |= ended;
+    }
+
+    /// Lays out what it has until so many pages are done, or until the
+    /// document ends. Says whether it has to be given more of it first.
+    fn go(&mut self, pages: usize) -> bool {
+        loop {
+            if self.finished || self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            if self.full {
+                self.finish();
+                return false;
+            }
+            if self.turned.len() >= pages {
+                return false;
+            }
+            if !self.ended && self.pending.len() <= KEEP {
+                return true;
+            }
+            if !self.begun {
+                if self.sections.is_empty() {
+                    self.sections.push(Rc::new(Section::default()));
+                }
+                self.enter(0);
+                self.y = self.geometry.top;
+                self.empty = true;
+                self.begun = true;
+            }
+            if !self.step() {
+                self.finish();
+                return false;
+            }
         }
     }
 
-    fn run(&mut self) {
-        let paper = self.paper;
-        let blocks = &paper.blocks;
-        self.enter(0);
-        self.y = self.geometry.top;
-        self.empty = true;
-        let mut ahead: VecDeque<Flow> = VecDeque::new();
-        let mut next = 0;
-        loop {
-            if self.stop.load(Ordering::Relaxed) || self.full {
-                break;
+    /// Puts the next block on the pages. False when there is none left.
+    fn step(&mut self) -> bool {
+        let Some(flow) = self.ahead.pop_front().or_else(|| self.flow()) else {
+            return false;
+        };
+        match flow {
+            Flow::Turn(section) => {
+                self.table = None;
+                let Some(about) = self.sections.get(section).cloned() else {
+                    return true;
+                };
+                let same = self
+                    .sections
+                    .get(self.section)
+                    .is_some_and(|now| now.size == about.size && now.margins == about.margins);
+                if (about.new_page || !same) && !self.empty {
+                    self.turn(false);
+                }
+                self.enter(section);
+                if self.empty {
+                    self.y = self.geometry.top;
+                }
             }
-            let flow = match ahead.pop_front() {
-                Some(flow) => flow,
-                None if next < blocks.len() => {
-                    next += 1;
-                    self.flow(blocks, next - 1)
+            Flow::Rows { rows, starts, head } => {
+                let head = self.rows(rows, head);
+                self.table = Some((starts, head));
+            }
+            Flow::Lines {
+                strips,
+                with_next,
+                whole,
+                widows,
+                page_before,
+            } => {
+                self.table = None;
+                if page_before && !self.empty {
+                    self.turn(false);
                 }
-                None => break,
-            };
-            match flow {
-                Flow::Turn(section) => {
-                    let Some(about) = paper.sections.get(section) else {
-                        continue;
-                    };
-                    let same = paper
-                        .sections
-                        .get(self.section)
-                        .is_some_and(|now| now.size == about.size && now.margins == about.margins);
-                    if (about.new_page || !same) && !self.empty {
-                        self.turn(false);
-                    }
-                    self.enter(section);
-                    if self.empty {
-                        self.y = self.geometry.top;
-                    }
-                }
-                Flow::Rows(rows) => self.rows(rows),
-                Flow::Lines {
-                    strips,
-                    with_next,
-                    whole,
-                    widows,
-                    page_before,
-                } => {
-                    if page_before && !self.empty {
-                        self.turn(false);
-                    }
-                    // What has to be on the same page as this: the
-                    // paragraphs that stay with their next, and the start
-                    // of what they lead to.
-                    let mut after = 0.;
-                    if with_next {
-                        let mut at = 0;
-                        loop {
-                            if at >= ahead.len() {
-                                if next >= blocks.len() || at >= 6 {
-                                    break;
-                                }
-                                next += 1;
-                                let flow = self.flow(blocks, next - 1);
-                                ahead.push_back(flow);
+                // What has to be on the same page as this: the
+                // paragraphs that stay with their next, and the start
+                // of what they lead to.
+                let mut after = 0.;
+                if with_next {
+                    let mut at = 0;
+                    loop {
+                        if at >= self.ahead.len() {
+                            if at >= 6 {
+                                break;
                             }
-                            match &ahead[at] {
-                                Flow::Lines {
-                                    strips,
-                                    with_next: true,
-                                    page_before: false,
-                                    ..
-                                } => after += tall_of(strips),
-                                Flow::Lines {
-                                    strips,
-                                    page_before: false,
-                                    ..
-                                } => {
-                                    let lines = if strips.len() <= 3 { strips.len() } else { 2 };
-                                    after += tall_of(&strips[..lines]);
-                                    break;
-                                }
-                                Flow::Rows(rows) => {
-                                    after += rows.first().map_or(0., RowBox::tall);
-                                    break;
-                                }
-                                _ => break,
-                            }
-                            at += 1;
+                            let Some(flow) = self.flow() else {
+                                break;
+                            };
+                            self.ahead.push_back(flow);
                         }
+                        match &self.ahead[at] {
+                            Flow::Lines {
+                                strips,
+                                with_next: true,
+                                page_before: false,
+                                ..
+                            } => after += tall_of(strips),
+                            Flow::Lines {
+                                strips,
+                                page_before: false,
+                                ..
+                            } => {
+                                let lines = if strips.len() <= 3 { strips.len() } else { 2 };
+                                after += tall_of(&strips[..lines]);
+                                break;
+                            }
+                            Flow::Rows { rows, .. } => {
+                                after += rows.first().map_or(0., RowBox::tall);
+                                break;
+                            }
+                            _ => break,
+                        }
+                        at += 1;
                     }
-                    self.lines(strips, whole, widows, after);
                 }
+                self.lines(strips, whole, widows, after);
             }
         }
-        if !self.empty || self.pages.is_empty() || !self.notes.is_empty() {
+        true
+    }
+
+    /// Ends the last page, and gives every page that says how many there
+    /// are the number there turned out to be.
+    fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        if !self.empty || self.turned.is_empty() || !self.notes.is_empty() {
             self.turn(false);
         }
-        self.pages.truncate(MOST_PAGES);
-        // The head and the foot of each page, now that their number is
-        // known.
-        let count = self.pages.len();
-        for number in 0..count {
-            if self.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let (section, first) = self.infos[number];
-            let Some(about) = paper.sections.get(section) else {
-                continue;
-            };
-            self.numbers = (number + 1, count);
-            let [left, _, right, _] = about.margins;
-            let wide = (about.size.0 - left - right).max(36.);
-            let head = match &about.first_head {
-                Some(head) if first => head,
-                _ => &about.head,
-            };
-            let foot = match &about.first_foot {
-                Some(foot) if first => foot,
-                _ => &about.foot,
-            };
-            let mut drawn = Vec::new();
-            let mut y = about.head_at;
-            for strip in self.stack(head, wide, left) {
-                y += strip.before;
-                drawn.extend(strip.marks.into_iter().map(|mark| mark.moved(left, y)));
-                drawn.extend(strip.fixed);
-                y += strip.height;
-            }
-            let strips = self.stack(foot, wide, left);
-            let mut y = about.size.1 - about.foot_at - tall_of(&strips);
-            for strip in strips {
-                y += strip.before;
-                drawn.extend(strip.marks.into_iter().map(|mark| mark.moved(left, y)));
-                drawn.extend(strip.fixed);
-                y += strip.height;
-            }
-            // Behind the text, as the paper of a letter is.
-            drawn.append(&mut self.pages[number].marks);
-            self.pages[number].marks = drawn;
+        self.said = None;
+        self.recount(Some(self.turned.len()));
+        self.finished = true;
+    }
+
+    /// The pages done since it was last asked, and what changed on those
+    /// it gave before.
+    fn hand(&mut self) -> Handed {
+        let grew = self.looks.len() != self.looks_handed;
+        self.looks_handed = self.looks.len();
+        Handed {
+            pages: std::mem::take(&mut self.pages),
+            remade: std::mem::take(&mut self.remade),
+            looks: grew.then(|| self.looks.clone()),
         }
     }
+}
+
+/// Where the columns of a table start in a room so wide, and where the
+/// last ends. Nothing for a table without cells.
+fn starts_of(table: &Table, wide: f32) -> Vec<f32> {
+    let cells_across = table
+        .rows
+        .iter()
+        .map(|row| row.cells.iter().map(|cell| cell.span.max(1)).sum::<usize>())
+        .max()
+        .unwrap_or(0);
+    if cells_across == 0 {
+        return Vec::new();
+    }
+    let mut columns: Vec<f32> = table
+        .columns
+        .iter()
+        .map(|column| {
+            if column.is_finite() {
+                column.max(2.)
+            } else {
+                36.
+            }
+        })
+        .collect();
+    if columns.len() < cells_across {
+        let usual = if columns.is_empty() {
+            wide / cells_across as f32
+        } else {
+            columns.iter().sum::<f32>() / columns.len() as f32
+        };
+        columns.resize(cells_across, usual);
+    }
+    let mut total: f32 = columns.iter().sum();
+    let asked = wide * table.share.clamp(0., 1.);
+    if total > wide + 0.5 || asked > 1. {
+        let wide = if asked > 1. { asked } else { wide };
+        let by = wide / total;
+        for column in &mut columns {
+            *column *= by;
+        }
+        total = wide;
+    }
+    let x0 = match table.align {
+        Align::Centre => (wide - total) / 2.,
+        Align::Right => wide - total,
+        _ => table.indent.clamp(-36., (wide - total).max(0.)),
+    };
+    let mut starts = Vec::with_capacity(columns.len() + 1);
+    let mut x = x0;
+    for column in &columns {
+        starts.push(x);
+        x += column;
+    }
+    starts.push(x);
+    starts
 }
 
 /// The width and height a picture is drawn at in a room: its own, or
@@ -2384,54 +2668,293 @@ fn fitted(picture: &Picture, wide: f32, tall: f32) -> (f32, f32) {
     (own_wide * by, own_tall * by)
 }
 
-/// Lays a document out into its pages. `None` when it is told to stop.
+/// Lays a document out into its pages in one go. `None` when it is told
+/// to stop.
+#[cfg(test)]
 pub fn lay_out(paper: &Paper, measure: &mut dyn Measure, stop: &AtomicBool) -> Option<Laid> {
-    let usual = [Section::default()];
-    let whole;
-    let paper = if paper.sections.is_empty() {
-        whole = Paper {
-            sections: usual.to_vec(),
-            ..paper.clone()
-        };
-        &whole
-    } else {
-        paper
-    };
-    let mut engine = Engine {
-        paper,
-        measure,
-        stop,
-        looks: Vec::new(),
-        known: HashMap::new(),
-        kept: Vec::new(),
-        faces: Vec::new(),
-        face_of: HashMap::new(),
-        families: HashMap::new(),
-        numbers: (1, 1),
-        pages: Vec::new(),
-        infos: Vec::new(),
-        marks: Vec::new(),
-        notes: Vec::new(),
-        notes_tall: 0.,
-        noted: HashSet::new(),
-        y: 0.,
-        empty: true,
-        soft: false,
-        geometry: Geometry::default(),
-        section: 0,
-        first_of_section: true,
-        full: false,
-    };
-    engine.run();
+    let mut paper = paper.clone();
+    let mut engine = Engine::new(measure, stop);
+    engine.take(&mut paper, true);
+    engine.go(usize::MAX);
     if stop.load(Ordering::Relaxed) {
         return None;
     }
     Some(Laid {
-        cut: paper.cut || engine.full,
+        cut: engine.cut || engine.full,
         pages: engine.pages,
         looks: engine.looks,
-        pictures: paper.pictures.clone(),
+        pictures: paper.pictures,
     })
+}
+
+/// How many pages are laid out before they are handed over, where more
+/// than that are asked for: the window has them a few at a time.
+const BATCH: usize = 16;
+
+#[derive(Default)]
+struct Fed {
+    /// How many pages the window asks for.
+    wanted: usize,
+    /// How many it was given.
+    given: usize,
+    // What it has not taken yet.
+    pages: Vec<Page>,
+    remade: Vec<(usize, Vec<Mark>)>,
+    looks: Option<Vec<Look>>,
+    pictures: Option<Vec<PictureFile>>,
+    said: Option<usize>,
+    /// The pages are all there, and whether they are the whole document.
+    whole: Option<bool>,
+    /// There are no pages and will be none, and why where that is known.
+    failed: Option<Option<&'static str>>,
+    news: bool,
+}
+
+/// What the window that shows a document and the thread that lays it out
+/// tell each other: one how far it wants the pages, the other the pages.
+#[derive(Default)]
+pub struct Feed {
+    fed: Mutex<Fed>,
+    told: Condvar,
+    /// Nobody looks at the document any more.
+    pub stop: AtomicBool,
+}
+
+/// What the start of a document came to.
+pub enum First {
+    Pages,
+    /// There is nothing in it to lay out.
+    Nothing,
+    Failed(&'static str),
+    Stopped,
+}
+
+/// What a window gains of a document since it last asked.
+pub struct News {
+    pub pages: Vec<Page>,
+    /// The heads and feet of earlier pages that changed, by page.
+    pub remade: Vec<(usize, Vec<Mark>)>,
+    pub looks: Option<Vec<Look>>,
+    pub pictures: Option<Vec<PictureFile>>,
+    pub said: Option<usize>,
+    pub whole: Option<bool>,
+}
+
+impl Feed {
+    fn fed(&self) -> MutexGuard<'_, Fed> {
+        self.fed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The side of the window.
+
+    /// Waits for the first pages, for as long as `stop` allows.
+    pub fn first(&self, pages: usize, stop: &AtomicBool) -> First {
+        self.want(pages);
+        let mut fed = self.fed();
+        loop {
+            if let Some(failed) = fed.failed {
+                return failed.map_or(First::Nothing, First::Failed);
+            }
+            if fed.given > 0 {
+                return First::Pages;
+            }
+            if stop.load(Ordering::Relaxed) {
+                drop(fed);
+                self.leave();
+                return First::Stopped;
+            }
+            fed = self
+                .told
+                .wait_timeout(fed, Duration::from_millis(40))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Asks for the pages up to one. It never asks for fewer than before.
+    pub fn want(&self, pages: usize) {
+        let mut fed = self.fed();
+        if pages > fed.wanted {
+            fed.wanted = pages;
+            self.told.notify_all();
+        }
+    }
+
+    pub fn take(&self) -> Option<News> {
+        let mut fed = self.fed();
+        if !std::mem::take(&mut fed.news) {
+            return None;
+        }
+        Some(News {
+            pages: std::mem::take(&mut fed.pages),
+            remade: std::mem::take(&mut fed.remade),
+            looks: fed.looks.take(),
+            pictures: fed.pictures.take(),
+            said: fed.said,
+            whole: fed.whole,
+        })
+    }
+
+    /// Lets the document go: its thread ends at the next thing it does.
+    pub fn leave(&self) {
+        let _fed = self.fed();
+        self.stop.store(true, Ordering::Relaxed);
+        self.told.notify_all();
+    }
+
+    // The side of the thread.
+
+    /// Waits until more pages are asked for than were given. `None` when
+    /// the window let go.
+    fn wait(&self, done: usize) -> Option<usize> {
+        let mut fed = self.fed();
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if fed.wanted > done {
+                return Some(fed.wanted);
+            }
+            fed = self.told.wait(fed).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn give(
+        &self,
+        handed: Handed,
+        pictures: Option<Vec<PictureFile>>,
+        said: Option<usize>,
+        whole: Option<bool>,
+    ) {
+        let mut fed = self.fed();
+        fed.given += handed.pages.len();
+        fed.pages.extend(handed.pages);
+        fed.remade.extend(handed.remade);
+        if handed.looks.is_some() {
+            fed.looks = handed.looks;
+        }
+        if pictures.is_some() {
+            fed.pictures = pictures;
+        }
+        fed.said = said;
+        fed.whole = whole;
+        fed.news = true;
+        self.told.notify_all();
+    }
+
+    /// Says there are no pages, and why where that is known.
+    pub fn fail(&self, reason: Option<&'static str>) {
+        let mut fed = self.fed();
+        if fed.given == 0 && fed.failed.is_none() {
+            fed.failed = Some(reason);
+        }
+        self.told.notify_all();
+    }
+
+    /// Says nothing more will come, whatever state that leaves: called
+    /// when the thread ends, so that no window waits for one that is gone.
+    pub fn end(&self) {
+        let mut fed = self.fed();
+        if fed.given == 0 {
+            fed.failed.get_or_insert(None);
+        } else if fed.whole.is_none() {
+            fed.whole = Some(false);
+            fed.news = true;
+        }
+        self.told.notify_all();
+    }
+}
+
+/// The hold a window has on a document being laid out. Dropping it lets
+/// the document go.
+pub struct Asked(pub Arc<Feed>);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+/// The layout of a document as far as the window asks through `feed`, and
+/// no further. Whoever reads the document gives it what was read with
+/// `put`, a block or so at a time, and that call only comes back when the
+/// layout needs more of the document to go on: until the window asks for
+/// more pages it waits there, so the reader is never more than the few
+/// blocks ahead that the layout has to see. `end` says the document is
+/// over.
+pub struct Layout<'a> {
+    engine: Engine<'a>,
+    feed: &'a Feed,
+    /// There was a block.
+    any: bool,
+    /// How many pictures there are and how wide they are drawn, as the
+    /// window was last told.
+    pictures: (usize, f32),
+}
+
+impl<'a> Layout<'a> {
+    pub fn new(measure: &'a mut dyn Measure, feed: &'a Feed) -> Self {
+        Layout {
+            engine: Engine::new(measure, &feed.stop),
+            feed,
+            any: false,
+            pictures: (0, 0.),
+        }
+    }
+
+    /// Takes the blocks a paper has gained, and lays out until more are
+    /// needed. False when no more are: the pages are full, or the window
+    /// let go.
+    pub fn put(&mut self, paper: &mut Paper) -> bool {
+        self.work(paper, false);
+        !self.engine.finished && !self.feed.stop.load(Ordering::Relaxed)
+    }
+
+    /// Takes what is left of a document, and lays it out to its end as
+    /// the window asks for it.
+    pub fn end(&mut self, paper: &mut Paper) {
+        self.work(paper, true);
+    }
+
+    fn work(&mut self, paper: &mut Paper, ended: bool) {
+        if self.engine.finished {
+            return;
+        }
+        self.any |= !paper.blocks.is_empty();
+        self.engine.take(paper, ended);
+        loop {
+            // Pages go to the window a few at a time, however many it
+            // asked for: it has the first of them while the rest are
+            // laid out.
+            let given = self.engine.turned.len() - self.engine.pages.len();
+            let Some(wanted) = self.feed.wait(given) else {
+                return;
+            };
+            if self.engine.go(wanted.min(given + BATCH)) || self.feed.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let finished = self.engine.finished;
+            if finished && !self.any {
+                self.feed.fail(None);
+                return;
+            }
+            let now = (
+                paper.pictures.len(),
+                paper.pictures.iter().map(|file| file.share).sum::<f32>(),
+            );
+            let changed = std::mem::replace(&mut self.pictures, now) != now;
+            let whole = finished.then_some(!(self.engine.cut || self.engine.full));
+            self.feed.give(
+                self.engine.hand(),
+                changed.then(|| paper.pictures.clone()),
+                self.engine.said,
+                whole,
+            );
+            if finished {
+                return;
+            }
+        }
+    }
 }
 
 struct Held {
@@ -2441,10 +2964,26 @@ struct Held {
     seen: u64,
 }
 
-/// A document on show: its pages, and the pictures of the ones in view and
-/// near it.
+/// A document on show: the pages of it that are laid out so far, and the
+/// pictures of the ones in view and near it.
 pub struct Sheets {
-    pub laid: Arc<Laid>,
+    pub pages: Vec<Arc<Page>>,
+    /// The looks the words of the pages are in, with the families this
+    /// machine has.
+    pub looks: Arc<[Look]>,
+    pub files: Arc<[PictureFile]>,
+    asked: Asked,
+    /// How many pages were asked for.
+    asked_for: usize,
+    /// The pages are all there, and whether they are the whole document.
+    pub whole: Option<bool>,
+    /// How many pages the file says it has, while that can be believed.
+    pub said: Option<usize>,
+    /// How far the view was asked to go beyond the pages there were, in
+    /// pixels: it goes there as they come.
+    pub owed: f32,
+    /// Something is waiting for the pages that were asked for.
+    pub watching: bool,
     held: HashMap<usize, Held>,
     /// The pictures the pages that were painted asked for. The pages say so
     /// as they are painted, which is after this was last looked at.
@@ -2459,16 +2998,73 @@ pub struct Sheets {
 }
 
 impl Sheets {
-    pub fn new(laid: Laid) -> Self {
-        Sheets {
-            laid: Arc::new(laid),
+    /// The pages of a document that has its first ones.
+    pub fn new(asked: Asked) -> Self {
+        let mut sheets = Sheets {
+            pages: Vec::new(),
+            looks: Arc::from([]),
+            files: Arc::from([]),
+            asked_for: 0,
+            asked,
+            whole: None,
+            said: None,
+            owed: 0.,
+            watching: false,
             held: HashMap::new(),
             wanted: Rc::default(),
             blank: HashSet::new(),
             draw: 0,
             loading: false,
             laid_for: 0.,
+        };
+        sheets.gain();
+        sheets.asked_for = sheets.pages.len();
+        sheets
+    }
+
+    /// Takes what was laid out since it last did. Says how many pages
+    /// that added, or nothing when no news came.
+    pub fn gain(&mut self) -> Option<usize> {
+        let news = self.asked.0.take()?;
+        let added = news.pages.len();
+        self.pages.extend(news.pages.into_iter().map(Arc::new));
+        for (page, margin) in news.remade {
+            if let Some(page) = self.pages.get_mut(page) {
+                Arc::make_mut(page).margin = margin;
+            }
         }
+        if let Some(looks) = news.looks {
+            self.looks = looks.into();
+        }
+        if let Some(files) = news.pictures {
+            self.files = files.into();
+        }
+        self.said = news.said;
+        self.whole = news.whole;
+        Some(added)
+    }
+
+    /// Asks for the pages up to one, where they are not all there.
+    pub fn want(&mut self, pages: usize) {
+        if self.whole.is_none() && pages > self.asked_for {
+            self.asked_for = pages;
+            self.asked.0.want(pages);
+        }
+    }
+
+    /// Notes that the view was sent so far beyond the pages there are, in
+    /// pixels, or that it turned back. It goes there as they come.
+    pub fn owe(&mut self, more: f32) {
+        if self.whole.is_some() || more < 0. {
+            self.owed = 0.;
+        } else {
+            self.owed += more;
+        }
+    }
+
+    /// Pages were asked for that have not come.
+    pub fn waiting(&self) -> bool {
+        self.whole.is_none() && self.pages.len() < self.asked_for
     }
 
     /// Before a draw. Says whether the room is another than the list was
@@ -2602,8 +3198,7 @@ pub mod tests {
     }
 
     fn texts(page: &Page) -> Vec<(f32, f32, &str)> {
-        page.marks
-            .iter()
+        page.drawn()
             .filter_map(|mark| match mark {
                 Mark::Text { x, y, text, .. } => Some((*x, *y, &**text)),
                 _ => None,
@@ -2856,6 +3451,7 @@ pub mod tests {
             ],
             indent: 10.,
             align: Align::Left,
+            goes_on: false,
         };
         let laid = laid(&small(vec![Block::Table(table)]));
         let page = &laid.pages[0];
@@ -3059,5 +3655,305 @@ pub mod tests {
             &AtomicBool::new(true),
         );
         assert!(stopped.is_none());
+    }
+
+    /// The pages of a paper whose blocks come one at a time and whose
+    /// pages are asked for one at a time, as a window has them: with the
+    /// heads and feet that were made again put where they belong.
+    fn stepped(paper: &Paper) -> Vec<Page> {
+        let stop = AtomicBool::new(false);
+        let mut even = Even;
+        let mut engine = Engine::new(&mut even, &stop);
+        let mut rest: VecDeque<Block> = paper.blocks.iter().cloned().collect();
+        let mut paper = Paper {
+            blocks: Vec::new(),
+            ..paper.clone()
+        };
+        let mut pages: Vec<Page> = Vec::new();
+        let mut wanted = 1;
+        while !engine.finished {
+            while engine.go(wanted) {
+                paper.blocks.extend(rest.pop_front());
+                engine.take(&mut paper, rest.is_empty());
+            }
+            let handed = engine.hand();
+            pages.extend(handed.pages);
+            for (page, margin) in handed.remade {
+                pages[page].margin = margin;
+            }
+            wanted += 1;
+        }
+        pages
+    }
+
+    fn count_at_the_foot(paper: &mut Paper) {
+        let count = Paragraph {
+            items: vec![
+                Item::PageNumber(look(10.)),
+                Item::Text(" of ".into(), look(10.)),
+                Item::PageCount(look(10.)),
+            ],
+            mark: look(10.),
+            ..Paragraph::default()
+        };
+        paper.sections[0].foot = vec![Block::Paragraph(count)];
+    }
+
+    fn rows(from: usize, to: usize) -> Vec<Row> {
+        (from..to)
+            .map(|row| Row {
+                cells: vec![cell(&format!("r{row}")), cell("b")],
+                head: row == 0,
+                ..Row::default()
+            })
+            .collect()
+    }
+
+    /// Everything that looks ahead or back: paragraphs that stay with the
+    /// next, a list drawn tight, notes, a table in stretches, another
+    /// section, and feet that count the pages.
+    fn mixed() -> Paper {
+        let mut blocks = Vec::new();
+        for number in 0..60 {
+            let mut paragraph = text(&format!("p{number} aaaa bbbb cccc dddd eeee"), 10.);
+            paragraph.before = 4.;
+            paragraph.after = 3.;
+            paragraph.widows = number % 3 == 0;
+            paragraph.with_next = number % 7 < 3;
+            paragraph.whole = number % 11 == 0;
+            paragraph.tight = number % 5 < 2;
+            if number % 9 == 4 {
+                paragraph.items.push(Item::Note(number / 9));
+            }
+            blocks.push(Block::Paragraph(paragraph));
+            if number == 20 {
+                for stretch in 0..5 {
+                    blocks.push(Block::Table(Table {
+                        columns: vec![60., 60.],
+                        rows: rows(stretch * 5, stretch * 5 + 5),
+                        goes_on: stretch > 0,
+                        ..Table::default()
+                    }));
+                }
+            }
+            if number == 40 {
+                blocks.push(Block::Section(1));
+            }
+        }
+        let mut paper = small(blocks);
+        paper.notes = (0..7)
+            .map(|note| vec![Block::Paragraph(text(&format!("note {note}"), 8.))])
+            .collect();
+        count_at_the_foot(&mut paper);
+        paper.sections.push(Section {
+            size: (260., 160.),
+            ..paper.sections[0].clone()
+        });
+        paper
+    }
+
+    #[test]
+    fn a_document_laid_out_a_page_at_a_time_has_the_pages_of_one_go() {
+        let paper = mixed();
+        let whole = laid(&paper).pages;
+        assert!(whole.len() > 12);
+        let last = texts(&whole[whole.len() - 1]);
+        assert_eq!(
+            last[0].2,
+            format!("{} of {}", whole.len(), whole.len()).as_str()
+        );
+        assert_eq!(stepped(&paper), whole);
+        // And with a count from the file that is too low, and one that is
+        // too high: both give way to the real one.
+        for said in [3, 500] {
+            let said = Paper {
+                said: Some(said),
+                ..paper.clone()
+            };
+            assert_eq!(stepped(&said), whole);
+        }
+    }
+
+    #[test]
+    fn a_table_handed_over_in_stretches_is_the_table_in_one() {
+        let one = Table {
+            columns: vec![60., 60.],
+            rows: rows(0, 30),
+            ..Table::default()
+        };
+        let stretches = (0..6)
+            .map(|stretch| {
+                Block::Table(Table {
+                    columns: vec![60., 60.],
+                    rows: rows(stretch * 5, stretch * 5 + 5),
+                    goes_on: stretch > 0,
+                    ..Table::default()
+                })
+            })
+            .collect();
+        let whole = laid(&small(vec![Block::Table(one)])).pages;
+        assert!(whole.len() > 3);
+        // The head comes again on each page.
+        assert!(whole[2].words().starts_with("r0 b "));
+        assert_eq!(laid(&small(stretches)).pages, whole);
+    }
+
+    #[test]
+    fn the_count_of_the_file_stands_in_until_the_pages_are_counted() {
+        let mut paper = a_page_each(5);
+        paper.said = Some(3);
+        let stop = AtomicBool::new(false);
+        let mut even = Even;
+        let mut engine = Engine::new(&mut even, &stop);
+        engine.take(&mut paper, true);
+        let foot = |page: &Page| texts(page)[0].2.trim_end().to_string();
+
+        assert!(!engine.go(2));
+        let first = engine.hand();
+        assert_eq!(first.pages.len(), 2);
+        assert_eq!(foot(&first.pages[0]), "1 of 3");
+        assert!(first.remade.is_empty());
+
+        // A fourth page: the file was wrong, and no page says how many
+        // there are until they are counted, those handed over neither.
+        assert!(!engine.go(4));
+        let next = engine.hand();
+        assert_eq!(foot(&next.pages[0]), "3 of");
+        assert_eq!(foot(&next.pages[1]), "4 of");
+        let remade: Vec<usize> = next.remade.iter().map(|(page, _)| *page).collect();
+        assert_eq!(remade, [0, 1]);
+
+        assert!(!engine.go(6));
+        assert!(engine.finished);
+        let last = engine.hand();
+        assert_eq!(foot(&last.pages[0]), "5 of 5");
+        let remade: Vec<usize> = last.remade.iter().map(|(page, _)| *page).collect();
+        assert_eq!(remade, [0, 1, 2, 3]);
+        let Mark::Text { text, .. } = &last.remade[3].1[0] else {
+            panic!()
+        };
+        assert_eq!(&**text, "4 of 5");
+    }
+
+    /// Waits for news of a document, which a thread is laying out.
+    fn news(feed: &Feed) -> News {
+        for _ in 0..5000 {
+            if let Some(news) = feed.take() {
+                return news;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no pages came");
+    }
+
+    fn a_page_each(pages: usize) -> Paper {
+        let mut paper = small(
+            (0..pages)
+                .map(|number| {
+                    let mut paragraph = text(&format!("p{number}"), 10.);
+                    paragraph.page_before = true;
+                    Block::Paragraph(paragraph)
+                })
+                .collect(),
+        );
+        count_at_the_foot(&mut paper);
+        paper
+    }
+
+    /// Hands a paper to its layout a block at a time, as a reader does.
+    fn read(paper: Paper, feed: &Feed) {
+        let mut even = Even;
+        let mut layout = Layout::new(&mut even, feed);
+        let mut rest: VecDeque<Block> = paper.blocks.iter().cloned().collect();
+        let mut paper = Paper {
+            blocks: Vec::new(),
+            ..paper
+        };
+        while let Some(block) = rest.pop_front() {
+            paper.blocks.push(block);
+            if !layout.put(&mut paper) {
+                return;
+            }
+        }
+        layout.end(&mut paper);
+    }
+
+    #[test]
+    fn pages_come_as_far_as_they_are_asked_for_and_stop_when_let_go() {
+        let feed = Feed::default();
+        let never = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                read(a_page_each(40), &feed);
+                feed.end();
+            });
+            assert!(matches!(feed.first(3, &never), First::Pages));
+            let first = news(&feed);
+            assert_eq!((first.pages.len(), first.whole), (3, None));
+            // No further than asked.
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(feed.take().is_none());
+            feed.want(5);
+            let next = news(&feed);
+            assert_eq!((next.pages.len(), next.whole), (2, None));
+            assert_eq!(next.pages[1].words(), "5 of p4");
+            // Let go in the middle: the thread ends, which the scope
+            // waits for, and says the pages are not the whole document.
+            feed.leave();
+        });
+        assert_eq!(feed.take().map(|news| news.whole), Some(Some(false)));
+    }
+
+    #[test]
+    fn pages_asked_for_far_ahead_come_a_few_at_a_time() {
+        let feed = Feed::default();
+        feed.want(1000);
+        let mut even = Even;
+        let mut layout = Layout::new(&mut even, &feed);
+        let whole = a_page_each(60);
+        let mut paper = Paper {
+            blocks: Vec::new(),
+            ..whole.clone()
+        };
+        let mut came = Vec::new();
+        for block in whole.blocks {
+            paper.blocks.push(block);
+            assert!(layout.put(&mut paper));
+            came.extend(feed.take().map(|news| news.pages.len()));
+        }
+        layout.end(&mut paper);
+        came.extend(feed.take().map(|news| news.pages.len()));
+        assert_eq!(came, [16, 16, 16, 12]);
+    }
+
+    #[test]
+    fn a_document_that_ends_before_what_was_asked_says_it_is_whole() {
+        let feed = Feed::default();
+        let never = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                read(a_page_each(4), &feed);
+                feed.end();
+            });
+            assert!(matches!(feed.first(100, &never), First::Pages));
+        });
+        let all = feed.take().unwrap();
+        assert_eq!((all.pages.len(), all.whole), (4, Some(true)));
+        assert_eq!(all.pages[0].words(), "1 of 4 p0");
+
+        // Nothing in it, a reader that fails, and a wait that is given up.
+        let empty = Feed::default();
+        empty.want(8);
+        read(Paper::default(), &empty);
+        assert!(matches!(empty.first(8, &never), First::Nothing));
+        let broken = Feed::default();
+        broken.fail(Some("broken"));
+        assert!(matches!(broken.first(8, &never), First::Failed("broken")));
+        let slow = Feed::default();
+        assert!(matches!(
+            slow.first(8, &AtomicBool::new(true)),
+            First::Stopped
+        ));
+        assert!(slow.stop.load(Ordering::Relaxed));
     }
 }

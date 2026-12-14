@@ -8,8 +8,17 @@
 //! are asked here too, for `paper` to break the lines with: how wide a word
 //! is from the text system of the window, and how tall a line is from
 //! Windows, which counts as Word does.
+//!
+//! A document is read and laid out on a thread of its own, as far as the
+//! view has got and a few pages beyond: `open` starts it, and the list
+//! grows at its end as the pages come.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Corners, Font, FontFeatures, FontStyle,
@@ -30,7 +39,11 @@ use crate::{
     app::Estiba,
     files::Entry,
     lang::tf,
-    paper::{Face, Kept, Kind, Laid, Look, Mark, Measure, PictureFile, Sheets, stand_in},
+    office,
+    paper::{
+        Asked, Face, Feed, First, Kept, Kind, Layout, Look, Mark, Measure, Page, PictureFile,
+        Sheets, stand_in,
+    },
     preview::DocState,
     slides,
     theme::*,
@@ -45,11 +58,66 @@ const GAP: f32 = 12.;
 /// The size the fonts are asked at. What they answer is kept as a share of
 /// it, which holds at any size.
 const ASKED: f32 = 100.;
+/// How many pages are laid out before a document is shown: a short one is
+/// whole from its first draw.
+const FIRST: usize = 8;
+/// How many pages beyond the last in view are laid out before the view
+/// gets to them.
+const AHEAD: usize = 8;
 
-/// How wide and how tall a page is drawn in a room of a width.
+/// Starts on a text document, on a thread of its own that reads it and
+/// lays it out as far as the window asks, and waits there for it to ask
+/// for more. Comes back when the first pages are done, with the hold the
+/// window keeps on the rest: letting go of it ends the thread. `None` for
+/// a file that is no such document, or has nothing on it.
+pub fn open(
+    path: &Path,
+    fonts: Arc<TextSystem>,
+    stop: &AtomicBool,
+) -> Result<Option<Asked>, &'static str> {
+    if !office::is_paper(path) {
+        return Ok(None);
+    }
+    let asked = Asked(Arc::new(Feed::default()));
+    let (feed, path) = (asked.0.clone(), path.to_path_buf());
+    let started = std::thread::Builder::new()
+        .name("paper".into())
+        .stack_size(4 << 20)
+        .spawn(move || {
+            // However the thread ends, nobody is left waiting for it.
+            struct Ends<'a>(&'a Feed);
+            impl Drop for Ends<'_> {
+                fn drop(&mut self) {
+                    self.0.end();
+                }
+            }
+            let _ends = Ends(&feed);
+            // The lines are broken with the fonts of this machine, here
+            // and not in the window.
+            let mut fonts = Fonts::new(fonts);
+            let mut layout = Layout::new(&mut fonts, &feed);
+            match office::paper(&path, &feed.stop, &mut |paper| layout.put(paper)) {
+                Ok(Some(mut paper)) => layout.end(&mut paper),
+                Ok(None) => feed.fail(None),
+                Err(reason) => feed.fail(Some(reason)),
+            }
+        });
+    if started.is_err() {
+        return Ok(None);
+    }
+    match asked.0.first(FIRST, stop) {
+        First::Pages => Ok(Some(asked)),
+        First::Nothing => Ok(None),
+        First::Failed(reason) => Err(reason),
+        First::Stopped => Err(office::STOPPED),
+    }
+}
+
+/// How wide and how tall a page is drawn in a room of a width: as wide as
+/// the room, and never larger than the paper itself, at 96 to the inch.
 pub fn sheet((wide, tall): (f32, f32), across: f32) -> (f32, f32) {
     let (wide, tall) = (wide.max(1.), tall.max(1.));
-    let width = (across - 2. * SIDE).max(48.).floor();
+    let width = (across - 2. * SIDE).min(wide * 96. / 72.).max(48.).floor();
     (width, (width * tall / wide).round().max(1.))
 }
 
@@ -239,23 +307,20 @@ pub fn pixels(path: &Path, file: &PictureFile) -> Option<RgbaImage> {
 
 /// Draws the marks of one page from its top left, `by` times their size.
 fn paint_page(
-    laid: &Laid,
-    index: usize,
+    page: &Page,
+    looks: &[Look],
     by: f32,
     bounds: Bounds<gpui::Pixels>,
     pictures: &[(usize, Arc<RenderImage>)],
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
-    let Some(page) = laid.pages.get(index) else {
-        return;
-    };
     let dot = 1. / window.scale_factor().max(0.5);
     // A line of the paper is drawn on whole dots of the screen, and never
     // thinner than one.
     let snapped = |length: f32| (length * by / dot).round() * dot;
     let at = |x: f32, y: f32| point(bounds.origin.x + px(x * by), bounds.origin.y + px(y * by));
-    for mark in &page.marks {
+    for mark in page.drawn() {
         match mark {
             Mark::Fill { x, y, w, h, colour } => {
                 let thin = *w < 3. || *h < 3.;
@@ -298,7 +363,7 @@ fn paint_page(
                     italic,
                     colour,
                     ..
-                }) = laid.looks.get(*look as usize)
+                }) = looks.get(*look as usize)
                 else {
                     continue;
                 };
@@ -358,10 +423,9 @@ impl Estiba {
         };
         let room = document.room.clone();
         let (across, down) = room.get();
-        let pages = sheets.laid.pages.len();
+        let pages = sheets.pages.len();
         let top = document.scroll.logical_scroll_top();
         let tall = sheets
-            .laid
             .pages
             .get(top.item_ix)
             .map_or(0., |page| sheet(page.size, across).1);
@@ -372,11 +436,17 @@ impl Estiba {
             down,
             pages,
         ) + 1;
-        let place = if sheets.laid.cut {
-            Some(tf!("Page {} of the first {}", on_show, pages))
-        } else {
-            Some(tf!("Page {} of {}", on_show, pages))
-        };
+        // How many pages there are is not known until the last is laid
+        // out. Until then the line says how many the file says it had,
+        // where that can still be true, or how many there are so far.
+        let place = Some(
+            match (sheets.whole, sheets.said.filter(|said| *said >= pages)) {
+                (Some(true), _) => tf!("Page {} of {}", on_show, pages),
+                (Some(false), _) => tf!("Page {} of the first {}", on_show, pages),
+                (None, Some(said)) => tf!("Page {} of about {}", on_show, said),
+                (None, None) => tf!("Page {} of {} or more", on_show, pages),
+            },
+        );
         let this = cx.entity();
         around.show(
             place,
@@ -399,7 +469,8 @@ impl Estiba {
                 .child(
                     // Comes after the list. Measures the room for the next
                     // draw, and once the pages in view are painted and have
-                    // said which pictures they miss, starts on those.
+                    // said which pictures they miss, starts on those, and
+                    // asks for the pages the view is getting near.
                     canvas(
                         move |bounds, window, _| {
                             let measured = (
@@ -410,8 +481,10 @@ impl Estiba {
                                 window.request_animation_frame();
                             }
                         },
-                        move |_, _, _, cx| {
-                            this.update(cx, |this, cx| this.load_paper_pictures(cx));
+                        move |_, _, window, cx| {
+                            if this.update(cx, |this, cx| this.paper_painted(cx)) {
+                                window.request_animation_frame();
+                            }
                         },
                     )
                     .absolute()
@@ -427,13 +500,15 @@ impl Estiba {
             return div().into_any_element();
         };
         let (across, _) = document.room.get();
-        let laid = sheets.laid.clone();
-        let Some(page) = laid.pages.get(index) else {
+        let Some(page) = sheets.pages.get(index).cloned() else {
             return div().into_any_element();
         };
+        let looks = sheets.looks.clone();
         let (width, height) = sheet(page.size, across);
         let by = width / page.size.0.max(1.);
-        let last = index + 1 == laid.pages.len();
+        // The last page there is so far has the room under it of the last
+        // of all, so that the end of the list does not move when it is.
+        let last = index + 1 == sheets.pages.len();
         let asked: Vec<usize> = page.pictures().collect();
         let pictures: Vec<(usize, Arc<RenderImage>)> = asked
             .iter()
@@ -464,7 +539,9 @@ impl Estiba {
                                 window.with_content_mask(
                                     Some(gpui::ContentMask { bounds }),
                                     |window| {
-                                        paint_page(&laid, index, by, bounds, &pictures, window, cx);
+                                        paint_page(
+                                            &page, &looks, by, bounds, &pictures, window, cx,
+                                        );
                                     },
                                 );
                             },
@@ -474,6 +551,113 @@ impl Estiba {
                     ),
             )
             .into_any_element()
+    }
+
+    /// What follows the painting of the pages in view: the pages after
+    /// them are asked for, and their pictures. Says whether the view moved,
+    /// which asks for another draw.
+    fn paper_painted(&mut self, cx: &mut Context<Self>) -> bool {
+        let moved = self.want_paper(cx);
+        self.load_paper_pictures(cx);
+        moved
+    }
+
+    /// Asks for the pages the view is near the end of, a few ahead of it,
+    /// and looks out for them until they come. Where the view was sent
+    /// beyond the pages there were, it goes on as far as those there are
+    /// now let it. Says whether it did.
+    fn want_paper(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(document) = &mut self.previews.document else {
+            return false;
+        };
+        let DocState::Paper(sheets) = &mut document.state else {
+            return false;
+        };
+        let scroll = &document.scroll;
+        let mut moved = false;
+        if sheets.owed > 0. {
+            let left = f32::from(
+                scroll.max_offset_for_scrollbar().y + scroll.scroll_px_offset_for_scrollbar().y,
+            );
+            let paid = sheets.owed.min(left.max(0.));
+            if paid >= 1. {
+                scroll.scroll_by(px(paid));
+                moved = true;
+            }
+            sheets.owed -= paid;
+            if sheets.whole.is_some() || sheets.owed < 1. {
+                sheets.owed = 0.;
+            }
+        }
+        if sheets.whole.is_some() {
+            return moved;
+        }
+        let (across, down) = document.room.get();
+        let top = scroll.logical_scroll_top();
+        // The last page in view, and how far below the view the pages
+        // there are reach.
+        let mut last = top.item_ix;
+        let mut reach = -f32::from(top.offset_in_item) - down - sheets.owed;
+        let mut tall = 1056.;
+        while let Some(page) = sheets.pages.get(last) {
+            tall = sheet(page.size, across).1 + GAP;
+            reach += tall;
+            if reach >= 0. {
+                break;
+            }
+            last += 1;
+        }
+        let beyond = ((-reach).max(0.) / tall).ceil() as usize;
+        sheets.want(last + 1 + beyond + AHEAD);
+        if sheets.waiting() && !sheets.watching {
+            sheets.watching = true;
+            let stop = document.stop.clone();
+            // The pages come from another thread, which is asked every
+            // few moments for as long as some are owed.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                    let waiting = this.update(cx, |this, cx| this.gain_paper(&stop, cx));
+                    if !waiting.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        moved
+    }
+
+    /// Takes the pages that were laid out since the last look, and makes
+    /// the list as long as they are. Says whether more are waited for.
+    fn gain_paper(&mut self, stop: &Arc<AtomicBool>, cx: &mut Context<Self>) -> bool {
+        let Some(document) = &mut self.previews.document else {
+            return false;
+        };
+        // The cursor may be on another file by now.
+        if !Arc::ptr_eq(&document.stop, stop) {
+            return false;
+        }
+        let DocState::Paper(sheets) = &mut document.state else {
+            return false;
+        };
+        if let Some(added) = sheets.gain() {
+            let had = sheets.pages.len() - added;
+            if added > 0 {
+                // The list grows at its end and stays where it is. The
+                // page that was the last is measured again with the new:
+                // it gives up the room it had under it.
+                document.scroll.splice(had..had, added);
+                document
+                    .scroll
+                    .remeasure_items(had.saturating_sub(1)..had + added);
+            }
+            cx.notify();
+        }
+        sheets.watching = sheets.waiting();
+        sheets.watching
     }
 
     /// Decodes the next picture the pages in view are waiting for, in the
@@ -493,15 +677,15 @@ impl Estiba {
             return;
         };
         sheets.loading = true;
-        let (path, stop, laid) = (
+        let (path, stop, files) = (
             document.path.clone(),
             document.stop.clone(),
-            sheets.laid.clone(),
+            sheets.files.clone(),
         );
         cx.spawn(async move |this, cx| {
             let picture = cx
                 .background_spawn(async move {
-                    let pixels = pixels(&path, laid.pictures.get(index)?)?;
+                    let pixels = pixels(&path, files.get(index)?)?;
                     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
                 })
                 .await;
@@ -532,6 +716,7 @@ mod tests {
     fn a_page_is_as_wide_as_the_room_whatever_its_shape() {
         assert_eq!(sheet((612., 792.), 636.), (612., 792.));
         assert_eq!(sheet((612., 792.), 330.), (306., 396.));
+        assert_eq!(sheet((612., 792.), 2000.), (816., 1056.));
         // On its side, and before the room is measured.
         assert_eq!(sheet((792., 612.), 420.), (396., 306.));
         assert_eq!(sheet((612., 792.), 0.).0, 48.);

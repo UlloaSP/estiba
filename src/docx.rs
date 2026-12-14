@@ -9,6 +9,11 @@
 //! styles that one is based on, the style of the stretch, and the stretch
 //! itself. A paragraph is set the same way, with the level of its list
 //! between its style and itself.
+//!
+//! The parts that say how things look are read whole and at once, and so
+//! is the paper of every section, which a section says where it ends. The
+//! text is read a block at a time, as whoever lays it out takes it, and a
+//! note where the text calls it.
 
 use std::{
     borrow::Cow,
@@ -25,12 +30,12 @@ use std::{
 
 use crate::{
     markdown::{in_letters, in_roman},
-    markup::{Token, Tokens},
+    markup::{Token, Tokens, attribute},
     ooxml::{Package, decodable},
     paper::{
         Across, Align, Anchor, Block, Caps, Cell, Down, Edge, Item, Joined, Kept, Kind, Leading,
-        Look, MOST_BLOCKS, MOST_LETTERS, Paper, Paragraph, Picture, Place, Raise, Row, Section,
-        Stop, Tab, Table,
+        Look, MOST_BLOCKS, MOST_LETTERS, MOST_PAGES, Paper, Paragraph, Picture, Place, Raise, Row,
+        STRETCH, Section, Stop, Tab, Table,
     },
     slides::{BLACK, Element, bullet_sign},
 };
@@ -42,71 +47,96 @@ const NUMBER: &str = "\u{0}";
 /// The source of each element right inside the first element of a name:
 /// its name, and the text from its first `<` to the end of its closing
 /// tag. A document is read a block at a time through this, so that the
-/// tree of each is small and let go before the next.
-pub fn inner<'a>(xml: &'a str, outer: &str) -> Vec<(&'a str, &'a str)> {
-    let base = xml.as_ptr() as usize;
-    let within = |part: &str| {
-        let at = part.as_ptr() as usize;
-        (at >= base && at <= base + xml.len()).then(|| at - base)
-    };
-    let mut found = Vec::new();
+/// tree of each is small and let go before the next, and no further than
+/// the block that was asked for.
+pub struct Inner<'a> {
+    xml: &'a str,
+    tokens: Tokens<'a>,
+    depth: usize,
+    open: Option<(&'a str, usize)>,
+    done: bool,
+}
+
+pub fn each<'a>(xml: &'a str, outer: &str) -> Inner<'a> {
     let mut tokens = Tokens::new(xml);
-    loop {
-        match tokens.next() {
-            None => return found,
-            Some(Token::Open { name, closed, .. }) if name == outer => {
-                if closed {
-                    return found;
-                }
-                break;
-            }
-            _ => {}
+    let mut done = true;
+    for token in tokens.by_ref() {
+        if let Token::Open { name, closed, .. } = token
+            && name == outer
+        {
+            done = closed;
+            break;
         }
     }
-    let mut depth = 0usize;
-    let mut open: Option<(&str, usize)> = None;
-    for token in tokens {
-        match token {
-            Token::Open {
-                name,
-                attributes,
-                closed,
-            } => {
-                if depth > 0 {
-                    depth += usize::from(!closed);
-                    continue;
-                }
-                let Some(start) = within(name).map(|at| at.saturating_sub(1)) else {
-                    continue;
-                };
-                if closed {
-                    let end = within(attributes).map_or(start, |at| at + attributes.len() + 2);
-                    found.push((name, &xml[start..end.min(xml.len())]));
-                } else {
-                    open = Some((name, start));
-                    depth = 1;
-                }
-            }
-            Token::Close(name) => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-                if depth == 0
-                    && let Some((opened, start)) = open.take()
-                {
-                    let end = within(name).map_or(xml.len(), |at| at + name.len() + 1);
-                    found.push((opened, &xml[start..end.min(xml.len())]));
-                }
-            }
-            _ => {}
+    Inner {
+        xml,
+        tokens,
+        depth: 0,
+        open: None,
+        done,
+    }
+}
+
+impl<'a> Iterator for Inner<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
         }
+        let xml = self.xml;
+        let base = xml.as_ptr() as usize;
+        let within = |part: &str| {
+            let at = part.as_ptr() as usize;
+            (at >= base && at <= base + xml.len()).then(|| at - base)
+        };
+        for token in self.tokens.by_ref() {
+            match token {
+                Token::Open {
+                    name,
+                    attributes,
+                    closed,
+                } => {
+                    if self.depth > 0 {
+                        self.depth += usize::from(!closed);
+                        continue;
+                    }
+                    let Some(start) = within(name).map(|at| at.saturating_sub(1)) else {
+                        continue;
+                    };
+                    if closed {
+                        let end = within(attributes).map_or(start, |at| at + attributes.len() + 2);
+                        return Some((name, &xml[start..end.min(xml.len())]));
+                    }
+                    self.open = Some((name, start));
+                    self.depth = 1;
+                }
+                Token::Close(name) => {
+                    if self.depth == 0 {
+                        self.done = true;
+                        return None;
+                    }
+                    self.depth -= 1;
+                    if self.depth == 0
+                        && let Some((opened, start)) = self.open.take()
+                    {
+                        let end = within(name).map_or(xml.len(), |at| at + name.len() + 1);
+                        return Some((opened, &xml[start..end.min(xml.len())]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.done = true;
+        // A file cut short leaves its last block open.
+        self.open.take().map(|(name, start)| (name, &xml[start..]))
     }
-    // A file cut short leaves its last block open.
-    if let Some((name, start)) = open {
-        found.push((name, &xml[start..]));
-    }
-    found
+}
+
+/// All of them at once.
+#[cfg(test)]
+fn inner<'a>(xml: &'a str, outer: &str) -> Vec<(&'a str, &'a str)> {
+    each(xml, outer).collect()
 }
 
 fn val<'e>(element: &Element<'e>) -> Option<Cow<'e, str>> {
@@ -678,11 +708,25 @@ struct Shown {
     columns: bool,
 }
 
-struct Reader<'a, R: Read + Seek> {
-    package: &'a mut Package<R>,
+/// The notes of a part as they are written, each read when the text
+/// calls it.
+#[derive(Default)]
+struct Notes {
+    xml: Rc<str>,
+    /// The parts the part points at.
+    relations: HashMap<String, String>,
+    /// Where each starts and ends in the text, by the name it is called
+    /// by.
+    at: HashMap<String, (usize, usize)>,
+    /// What the element of one is called.
+    one: &'static str,
+}
+
+struct Reader<'a> {
     stop: &'a AtomicBool,
-    /// The folder of the body in the zip.
-    folder: String,
+    /// Who takes what is read, a block or so at a time, and says whether
+    /// to go on.
+    sink: &'a mut dyn FnMut(&mut Paper) -> bool,
     styles: Styles,
     lists: Lists,
     theme: Theme,
@@ -695,11 +739,12 @@ struct Reader<'a, R: Read + Seek> {
     /// What is read is a head or a foot, where the number of the page is
     /// worked out.
     margin: bool,
+    /// How deep in a cell, a box or a note what is read is: nothing for
+    /// the text of the body itself.
+    deep: usize,
     fields: Vec<Field>,
-    /// The notes by the name the body calls them: their place in the paper
-    /// once they are called.
-    footnotes: HashMap<String, Vec<Block>>,
-    endnotes: HashMap<String, Vec<Block>>,
+    footnotes: Notes,
+    endnotes: Notes,
     noted: usize,
     ended: Vec<Vec<Block>>,
     /// The text boxes of the paragraph being read.
@@ -1176,11 +1221,45 @@ fn styled(style: &str, name: &str) -> Option<f32> {
     points.is_finite().then_some(points)
 }
 
-impl<R: Read + Seek> Reader<'_, R> {
-    fn part(&mut self, name: &str) -> Option<String> {
-        self.package
-            .text(&format!("{}{name}", self.folder))
-            .map(|(xml, _)| xml)
+impl Reader<'_> {
+    /// Hands over what was read so far. The reading ends where nobody
+    /// wants more.
+    fn flush(&mut self) {
+        if !(self.sink)(&mut self.paper) {
+            self.full = true;
+        }
+    }
+
+    /// The text of a note, read where it is first called.
+    fn note(&mut self, foot: bool, id: &str) -> Option<Vec<Block>> {
+        let notes = if foot {
+            &mut self.footnotes
+        } else {
+            &mut self.endnotes
+        };
+        let (from, to) = notes.at.remove(id)?;
+        let (xml, one) = (notes.xml.clone(), notes.one);
+        let theirs = std::mem::take(&mut notes.relations);
+        let body = std::mem::replace(&mut self.relations, theirs);
+        // The paragraph that calls the note waits for it.
+        let waiting = std::mem::take(&mut self.boxes);
+        let fields = std::mem::take(&mut self.fields);
+        self.deep += 1;
+        let tree = Element::parse(&xml[from..to]);
+        let blocks = tree
+            .child(one)
+            .map(|note| self.blocks(note, None))
+            .unwrap_or_default();
+        self.deep -= 1;
+        self.boxes = waiting;
+        self.fields = fields;
+        let theirs = std::mem::replace(&mut self.relations, body);
+        if foot {
+            self.footnotes.relations = theirs;
+        } else {
+            self.endnotes.relations = theirs;
+        }
+        Some(blocks)
     }
 
     fn count(&mut self, letters: usize) {
@@ -1211,9 +1290,7 @@ impl<R: Read + Seek> Reader<'_, R> {
                     blocks.push(Block::Paragraph(paragraph));
                 }
                 "w:tbl" => {
-                    if let Some(table) = self.table(child) {
-                        blocks.push(Block::Table(table));
-                    }
+                    self.table(child, blocks);
                 }
                 "w:sdt" => {
                     if let Some(content) = child.child("w:sdtContent") {
@@ -1543,11 +1620,7 @@ impl<R: Read + Seek> Reader<'_, R> {
                     };
                     let custom = child.on("w:customMarkFollows") == Some(true);
                     let foot = child.name == "w:footnoteReference";
-                    let Some(mut body) = (if foot {
-                        self.footnotes.remove(&*id)
-                    } else {
-                        self.endnotes.remove(&*id)
-                    }) else {
+                    let Some(mut body) = self.note(foot, &id) else {
                         continue;
                     };
                     let number = if foot {
@@ -1765,7 +1838,9 @@ impl<R: Read + Seek> Reader<'_, R> {
         // The boxes of the paragraph around this one wait for it.
         let waiting = std::mem::take(&mut self.boxes);
         let fields = std::mem::take(&mut self.fields);
+        self.deep += 1;
         let blocks = self.blocks(content, None);
+        self.deep -= 1;
         self.boxes = waiting;
         self.fields = fields;
         if blocks.is_empty() {
@@ -1797,6 +1872,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             indent,
             align,
             share: 0.,
+            goes_on: false,
         }));
     }
 
@@ -1859,7 +1935,7 @@ impl<R: Read + Seek> Reader<'_, R> {
         }
     }
 
-    fn table(&mut self, element: &Element) -> Option<Table> {
+    fn table(&mut self, element: &Element, blocks: &mut Vec<Block>) {
         let said = element.child("w:tblPr");
         let style = said
             .and_then(|said| said.child("w:tblStyle"))
@@ -1942,7 +2018,7 @@ impl<R: Read + Seek> Reader<'_, R> {
         rows_in(element, &mut raw_rows);
         let row_count = raw_rows.len();
         if row_count == 0 {
-            return None;
+            return;
         }
         let across = |row: &Element| -> usize {
             let mut cells = Vec::new();
@@ -1978,10 +2054,70 @@ impl<R: Read + Seek> Reader<'_, R> {
             grid.insets[2].unwrap_or(5.4),
             grid.insets[3].unwrap_or(0.),
         ];
-        let mut rows = Vec::with_capacity(row_count);
-        // The widths the cells of the first rows give, where the table has
-        // no grid.
+        // The widths the cells ask for are the table's where it has no
+        // grid, and where its grid is not what holds its columns.
         let mut said_widths: Vec<(f32, bool)> = Vec::new();
+        for raw in &raw_rows {
+            let mut column = raw
+                .path(&["w:trPr", "w:gridBefore"])
+                .and_then(|before| before.number::<usize>("w:val"))
+                .unwrap_or(0)
+                .min(64);
+            let mut raw_cells = Vec::new();
+            cells_in(raw, &mut raw_cells);
+            for raw_cell in raw_cells {
+                let about = raw_cell.child("w:tcPr");
+                let span = about
+                    .and_then(|about| about.child("w:gridSpan"))
+                    .and_then(|span| span.number::<usize>("w:val"))
+                    .unwrap_or(1)
+                    .clamp(1, 64);
+                let end = column + span;
+                let width = about
+                    .and_then(|about| about.child("w:tcW"))
+                    .filter(|said| said.get("w:type").is_none_or(|kind| kind == "dxa"))
+                    .and_then(|said| twips(said, "w:w"))
+                    .filter(|width| *width >= 1.);
+                if let Some(width) = width {
+                    // A cell of one column says how wide the column is,
+                    // and one of several only about how wide.
+                    for at in column..end.min(64) {
+                        if said_widths.len() <= at {
+                            said_widths.resize(at + 1, (0., false));
+                        }
+                        if !said_widths[at].1 {
+                            said_widths[at] = (width / span as f32, span == 1);
+                        }
+                    }
+                }
+                column = end;
+            }
+        }
+        let said_widths: Vec<f32> = said_widths.into_iter().map(|(width, _)| width).collect();
+        let all_said = column_count > 0
+            && said_widths.len() >= column_count
+            && said_widths.iter().all(|width| *width >= 1.);
+        if columns.is_empty() {
+            if all_said {
+                columns = said_widths;
+            } else {
+                columns = vec![468. / column_count.max(1) as f32; column_count];
+                share = 1.;
+            }
+        } else if !fixed
+            && all_said
+            && columns.len() == said_widths.len()
+            && columns
+                .iter()
+                .zip(&said_widths)
+                .any(|(grid, said)| (grid - said).abs() > 1.)
+        {
+            columns = said_widths;
+        }
+        let (indent, align) = (grid.indent.unwrap_or(0.), grid.align.unwrap_or_default());
+        let mut rows = Vec::new();
+        // Rows of it were handed over already.
+        let mut handed = false;
         for (number, raw) in raw_rows.iter().enumerate() {
             if self.full || self.stop.load(Ordering::Relaxed) {
                 break;
@@ -2164,23 +2300,6 @@ impl<R: Read + Seek> Reader<'_, R> {
                         Some("bottom") => Anchor::Bottom,
                         _ => Anchor::Top,
                     };
-                    let width = about
-                        .child("w:tcW")
-                        .filter(|said| said.get("w:type").is_none_or(|kind| kind == "dxa"))
-                        .and_then(|said| twips(said, "w:w"))
-                        .filter(|width| *width >= 1.);
-                    if let Some(width) = width {
-                        // A cell of one column says how wide the column
-                        // is, and one of several only about how wide.
-                        for at in column..end.min(64) {
-                            if said_widths.len() <= at {
-                                said_widths.resize(at + 1, (0., false));
-                            }
-                            if !said_widths[at].1 {
-                                said_widths[at] = (width / span as f32, span == 1);
-                            }
-                        }
-                    }
                 }
                 cell.fill = part.fill.flatten();
                 cell.edges = cell_edges.map(Option::flatten);
@@ -2189,79 +2308,63 @@ impl<R: Read + Seek> Reader<'_, R> {
                         letters: part.letters,
                         setting: part.setting,
                     };
+                    self.deep += 1;
                     cell.blocks = self.blocks(raw_cell, Some(&around));
+                    self.deep -= 1;
                 }
                 row.cells.push(cell);
                 column = end;
             }
             rows.push(row);
-        }
-        // The widths the cells ask for are the table's where it has no
-        // grid, and where its grid is not what holds its columns.
-        let said_widths: Vec<f32> = said_widths.into_iter().map(|(width, _)| width).collect();
-        let all_said = column_count > 0
-            && said_widths.len() >= column_count
-            && said_widths.iter().all(|width| *width >= 1.);
-        if columns.is_empty() {
-            if all_said {
-                columns = said_widths;
-            } else {
-                columns = vec![468. / column_count.max(1) as f32; column_count];
-                share = 1.;
-            }
-        } else if !fixed
-            && all_said
-            && columns.len() == said_widths.len()
-            && columns
-                .iter()
-                .zip(&said_widths)
-                .any(|(grid, said)| (grid - said).abs() > 1.)
-        {
-            columns = said_widths;
-        }
-        // A cell that starts nothing and goes on from nothing stands alone.
-        for number in 0..rows.len() {
-            let mut column = 0;
-            for place in 0..rows[number].cells.len() {
-                let (span, joined) = {
-                    let cell = &rows[number].cells[place];
-                    (cell.span, cell.joined)
-                };
-                if joined == Joined::GoesOn {
-                    let above = number.checked_sub(1).is_some_and(|above| {
-                        let mut at = 0;
-                        rows[above].cells.iter().any(|cell| {
-                            let here = at == column && cell.joined != Joined::No;
-                            at += cell.span;
-                            here
-                        })
-                    });
-                    if !above {
-                        rows[number].cells[place].joined = Joined::No;
-                    }
-                }
-                column += span;
+            // A long table of the body is handed over a stretch at a time,
+            // between two rows that share no cell.
+            if self.deep == 0
+                && rows.len() >= STRETCH
+                && raw_rows.get(number + 1).is_some_and(|next| !goes_on(next))
+            {
+                alone(&mut rows);
+                self.paper.blocks.append(blocks);
+                self.paper.blocks.push(Block::Table(Table {
+                    columns: columns.clone(),
+                    rows: std::mem::take(&mut rows),
+                    indent,
+                    align,
+                    share,
+                    goes_on: handed,
+                }));
+                handed = true;
+                self.flush();
             }
         }
-        Some(Table {
-            columns,
-            rows,
-            indent: grid.indent.unwrap_or(0.),
-            align: grid.align.unwrap_or_default(),
-            share,
-        })
+        alone(&mut rows);
+        if !rows.is_empty() || !handed {
+            blocks.push(Block::Table(Table {
+                columns,
+                rows,
+                indent,
+                align,
+                share,
+                goes_on: handed,
+            }));
+        }
     }
 
     /// A head or a foot, read from its part.
-    fn margin(&mut self, part: &str, root: &str) -> Vec<Block> {
+    fn margin<R: Read + Seek>(
+        &mut self,
+        package: &mut Package<R>,
+        part: &str,
+        root: &str,
+    ) -> Vec<Block> {
         if let Some(known) = self.margins.get(part) {
             return known.clone();
         }
-        let Some((xml, _)) = self.package.text(part) else {
+        let Some((xml, _)) = package.text(part) else {
             return Vec::new();
         };
-        let relations = self.package.relations(part);
+        let relations = package.relations(part);
         let body = std::mem::replace(&mut self.relations, relations);
+        self.deep += 1;
         let was = std::mem::replace(&mut self.margin, true);
         let tree = Element::parse(&xml);
         let blocks = tree
@@ -2269,13 +2372,14 @@ impl<R: Read + Seek> Reader<'_, R> {
             .map(|root| self.blocks(root, None))
             .unwrap_or_default();
         self.margin = was;
+        self.deep -= 1;
         self.relations = body;
         self.margins.insert(part.to_string(), blocks.clone());
         blocks
     }
 
     /// The paper of a section, and what stands at its head and its foot.
-    fn section(&mut self, said: &Element) -> Section {
+    fn section<R: Read + Seek>(&mut self, package: &mut Package<R>, said: &Element) -> Section {
         let mut section = Section::default();
         if let Some(size) = said.child("w:pgSz") {
             section.size = (
@@ -2316,7 +2420,7 @@ impl<R: Read + Seek> Reader<'_, R> {
                     Some("even") => continue,
                     _ => 0,
                 };
-                let blocks = self.margin(&part, root);
+                let blocks = self.margin(package, &part, root);
                 if kept == 0 {
                     self.heads[place] = Some(blocks);
                 } else {
@@ -2332,35 +2436,80 @@ impl<R: Read + Seek> Reader<'_, R> {
         }
         section.sound()
     }
+}
 
-    /// The notes of a part, by the name each is called by.
-    fn notes(&mut self, name: &str, root: &str, one: &str) -> HashMap<String, Vec<Block>> {
-        let mut notes = HashMap::new();
-        let Some(xml) = self.part(name) else {
-            return notes;
-        };
-        let part = format!("{}{name}", self.folder);
-        let relations = self.package.relations(&part);
-        let body = std::mem::replace(&mut self.relations, relations);
-        for (kind, source) in inner(&xml, root) {
-            if kind != one || self.full {
-                continue;
-            }
-            let tree = Element::parse(source);
-            let Some(note) = tree.child(one) else {
-                continue;
-            };
-            // The line between the text and the notes is a note too.
-            if note.get("w:type").is_some_and(|kind| kind != "normal") {
-                continue;
-            }
-            if let Some(id) = note.get("w:id") {
-                let blocks = self.blocks(note, None);
-                notes.insert(id.into_owned(), blocks);
-            }
+/// The notes of a part of a document, found and not read yet.
+fn notes<R: Read + Seek>(
+    package: &mut Package<R>,
+    folder: &str,
+    name: &str,
+    root: &str,
+    one: &'static str,
+) -> Notes {
+    let part = format!("{folder}{name}");
+    let Some((xml, _)) = package.text(&part) else {
+        return Notes::default();
+    };
+    let base = xml.as_ptr() as usize;
+    let mut at = HashMap::new();
+    for (kind, source) in each(&xml, root) {
+        if kind != one {
+            continue;
         }
-        self.relations = body;
-        notes
+        let Some(Token::Open { attributes, .. }) = Tokens::new(source).next() else {
+            continue;
+        };
+        // The line between the text and the notes is a note too.
+        if attribute(attributes, "w:type").is_some_and(|kind| kind != "normal") {
+            continue;
+        }
+        if let Some(id) = attribute(attributes, "w:id") {
+            let from = source.as_ptr() as usize - base;
+            at.insert(id.into_owned(), (from, from + source.len()));
+        }
+    }
+    Notes {
+        relations: package.relations(&part),
+        xml: xml.into(),
+        at,
+        one,
+    }
+}
+
+/// Whether a cell of a row goes on from the one above it.
+fn goes_on(row: &Element) -> bool {
+    let mut cells = Vec::new();
+    cells_in(row, &mut cells);
+    cells.iter().any(|cell| {
+        cell.path(&["w:tcPr", "w:vMerge"])
+            .is_some_and(|merged| val(merged).as_deref() != Some("restart"))
+    })
+}
+
+/// Makes a cell that starts nothing and goes on from nothing stand alone.
+fn alone(rows: &mut [Row]) {
+    for number in 0..rows.len() {
+        let mut column = 0;
+        for place in 0..rows[number].cells.len() {
+            let (span, joined) = {
+                let cell = &rows[number].cells[place];
+                (cell.span, cell.joined)
+            };
+            if joined == Joined::GoesOn {
+                let above = number.checked_sub(1).is_some_and(|above| {
+                    let mut at = 0;
+                    rows[above].cells.iter().any(|cell| {
+                        let here = at == column && cell.joined != Joined::No;
+                        at += cell.span;
+                        here
+                    })
+                });
+                if !above {
+                    rows[number].cells[place].joined = Joined::No;
+                }
+            }
+            column += span;
+        }
     }
 }
 
@@ -2471,7 +2620,75 @@ fn kinds(xml: &str) -> HashMap<String, Kind> {
     kinds
 }
 
-fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Option<Paper> {
+/// Where each `w:sectPr` of a body starts and ends, in the order they
+/// stand in: the paper of a section is said where the section ends, so
+/// they are looked for ahead of the reading.
+fn sections_said(xml: &str) -> Vec<(usize, usize)> {
+    const OPEN: &str = "<w:sectPr";
+    const CLOSE: &str = "</w:sectPr>";
+    let bytes = xml.as_bytes();
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = xml[from..].find(OPEN) {
+        let start = from + at;
+        let after = start + OPEN.len();
+        // Not the start of a longer name, as `w:sectPrChange` is.
+        if !matches!(
+            bytes.get(after),
+            Some(b' ' | b'>' | b'/' | b'\t' | b'\r' | b'\n')
+        ) {
+            from = after;
+            continue;
+        }
+        let Some(close) = xml[after..].find('>') else {
+            break;
+        };
+        let opened = after + close + 1;
+        let end = if bytes[opened - 2] == b'/' {
+            opened
+        } else {
+            xml[opened..]
+                .find(CLOSE)
+                .map_or(xml.len(), |at| opened + at + CLOSE.len())
+        };
+        found.push((start, end));
+        if found.len() >= MOST_PAGES {
+            break;
+        }
+        from = end;
+    }
+    found
+}
+
+/// How many pages the file says it had when it was last written.
+fn pages_said<R: Read + Seek>(package: &mut Package<R>) -> Option<usize> {
+    let (xml, _) = package.text("docProps/app.xml")?;
+    let tree = Element::parse(&xml);
+    tree.find("Pages")?
+        .text()
+        .trim()
+        .parse()
+        .ok()
+        .filter(|pages| *pages > 0)
+}
+
+/// A document whose parts are read and whose text is not yet.
+struct Started<'a> {
+    reader: Reader<'a>,
+    /// The body as it is written.
+    xml: String,
+    /// Where its sections say what their paper is.
+    said: Vec<(usize, usize)>,
+}
+
+/// Reads all of a document but its text: what its styles, its lists and
+/// its theme say, the paper of each section with its heads and feet, and
+/// where its notes are. Nothing of the zip is needed after this.
+fn start<'a, R: Read + Seek>(
+    package: &mut Package<R>,
+    stop: &'a AtomicBool,
+    sink: &'a mut dyn FnMut(&mut Paper) -> bool,
+) -> Option<Started<'a>> {
     // The body is the part the list of kinds calls the main document.
     let body = package
         .text("[Content_Types].xml")
@@ -2480,12 +2697,12 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
                 Token::Open {
                     name, attributes, ..
                 } if name.ends_with("Override") => {
-                    let kind = crate::markup::attribute(attributes, "ContentType")?;
+                    let kind = attribute(attributes, "ContentType")?;
                     (kind.ends_with("document.main+xml")
                         || kind.ends_with("template.main+xml")
                         || kind.ends_with("macroEnabled.main+xml")
                         || kind.ends_with("macroEnabledTemplate.main+xml"))
-                    .then(|| crate::markup::attribute(attributes, "PartName"))
+                    .then(|| attribute(attributes, "PartName"))
                     .flatten()
                     .map(|part| part.trim_start_matches('/').to_string())
                 }
@@ -2499,15 +2716,15 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
         .map_or(String::new(), |(folder, _)| format!("{folder}/"));
     let relations = package.relations(&body);
     let mut reader = Reader {
-        package,
         stop,
-        folder,
+        sink,
         styles: Styles::default(),
         lists: Lists::default(),
         theme: Theme::default(),
         paper: Paper {
             tab: 36.,
             cut,
+            said: pages_said(package),
             ..Paper::default()
         },
         relations,
@@ -2515,9 +2732,10 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
         blocks: 0,
         full: false,
         margin: false,
+        deep: 0,
         fields: Vec::new(),
-        footnotes: HashMap::new(),
-        endnotes: HashMap::new(),
+        footnotes: Notes::default(),
+        endnotes: Notes::default(),
         noted: 0,
         ended: Vec::new(),
         boxes: Vec::new(),
@@ -2525,19 +2743,22 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
         heads: [None, None],
         feet: [None, None],
     };
-    if let Some(xml) = reader.part("theme/theme1.xml") {
+    let part = |package: &mut Package<R>, name: &str| {
+        package.text(&format!("{folder}{name}")).map(|(xml, _)| xml)
+    };
+    if let Some(xml) = part(package, "theme/theme1.xml") {
         reader.theme = theme(&xml);
     }
-    if let Some(xml) = reader.part("styles.xml") {
+    if let Some(xml) = part(package, "styles.xml") {
         reader.styles = styles(&xml, &reader.theme);
     }
-    if let Some(xml) = reader.part("numbering.xml") {
+    if let Some(xml) = part(package, "numbering.xml") {
         reader.lists = lists(&xml, &reader.theme, &reader.styles);
     }
-    if let Some(xml) = reader.part("fontTable.xml") {
+    if let Some(xml) = part(package, "fontTable.xml") {
         reader.paper.kinds = kinds(&xml);
     }
-    if let Some(xml) = reader.part("settings.xml") {
+    if let Some(xml) = part(package, "settings.xml") {
         let tree = Element::parse(&xml);
         if let Some(tab) = tree
             .find("w:defaultTabStop")
@@ -2547,55 +2768,99 @@ fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Opti
             reader.paper.tab = tab;
         }
     }
-    reader.footnotes = reader.notes("footnotes.xml", "w:footnotes", "w:footnote");
-    reader.endnotes = reader.notes("endnotes.xml", "w:endnotes", "w:endnote");
+    reader.footnotes = notes(
+        package,
+        &folder,
+        "footnotes.xml",
+        "w:footnotes",
+        "w:footnote",
+    );
+    reader.endnotes = notes(package, &folder, "endnotes.xml", "w:endnotes", "w:endnote");
 
-    let mut blocks = Vec::new();
-    for (name, source) in inner(&xml, "w:body") {
+    let said = sections_said(&xml);
+    for (from, to) in &said {
         if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let tree = Element::parse(&xml[*from..*to]);
+        let section = match tree.child("w:sectPr") {
+            Some(said) => reader.section(package, said),
+            None => Section::default(),
+        };
+        reader.paper.sections.push(section);
+    }
+    if reader.paper.sections.is_empty() {
+        reader.paper.sections.push(Section::default());
+    }
+    Some(Started { reader, xml, said })
+}
+
+/// Reads the text of a document a block at a time, handing each over as
+/// it is read. `None` when it is told to stop.
+fn text(started: Started) -> Option<Paper> {
+    let Started {
+        mut reader,
+        xml,
+        said,
+    } = started;
+    let base = xml.as_ptr() as usize;
+    // The section being read.
+    let mut section = 0;
+    let mut blocks = Vec::new();
+    for (name, source) in each(&xml, "w:body") {
+        if reader.stop.load(Ordering::Relaxed) {
             return None;
         }
         if reader.full {
             reader.paper.cut = true;
             break;
         }
-        let tree = Element::parse(source);
         if name == "w:sectPr" {
-            if let Some(said) = tree.child("w:sectPr") {
-                let section = reader.section(said);
-                reader.paper.sections.push(section);
-            }
             continue;
         }
+        let tree = Element::parse(source);
         reader.blocks_into(&tree, None, &mut blocks);
         // A section ends in the paragraph that says what its paper was.
-        if name == "w:p"
-            && let Some(said) = tree.path(&["w:p", "w:pPr", "w:sectPr"])
-        {
-            let section = reader.section(said);
-            reader.paper.sections.push(section);
-            blocks.push(Block::Section(reader.paper.sections.len()));
+        let until = source.as_ptr() as usize - base + source.len();
+        while said.get(section).is_some_and(|(from, _)| *from < until) {
+            section += 1;
+            if section < reader.paper.sections.len() {
+                blocks.push(Block::Section(section));
+            }
         }
+        reader.paper.blocks.append(&mut blocks);
+        reader.flush();
     }
-    if stop.load(Ordering::Relaxed) {
+    if reader.stop.load(Ordering::Relaxed) {
         return None;
     }
     // The notes that go to the end of the document.
     for note in std::mem::take(&mut reader.ended) {
-        blocks.extend(note);
+        reader.paper.blocks.extend(note);
     }
-    let mut paper = reader.paper;
-    if paper.sections.is_empty() {
-        paper.sections.push(Section::default());
-    }
-    paper.blocks = blocks;
-    Some(paper)
+    Some(reader.paper)
 }
 
-/// A Word document as paper. `None` when the file is not one.
-pub fn read(path: &Path, stop: &AtomicBool) -> Option<Paper> {
+#[cfg(test)]
+fn document<R: Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Option<Paper> {
+    text(start(package, stop, &mut |_| true)?)
+}
+
+/// Reads a Word document as paper, a block at a time: `sink` is given the
+/// paper each time it has gained a block or a stretch of a table, takes
+/// those from it, and says whether to go on. What comes back is the paper
+/// with what `sink` was not given. `None` when the file is not one or the
+/// reading is stopped.
+pub fn open(
+    path: &Path,
+    stop: &AtomicBool,
+    sink: &mut dyn FnMut(&mut Paper) -> bool,
+) -> Option<Paper> {
     let file = BufReader::new(File::open(path).ok()?);
-    document(&mut Package::open(file)?, stop)
+    // The file is let go before its text is read, which can take as long
+    // as the document is on show.
+    let started = start(&mut Package::open(file)?, stop, sink)?;
+    text(started)
 }
 
 #[cfg(test)]

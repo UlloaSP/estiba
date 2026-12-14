@@ -80,16 +80,24 @@ pub enum Preview {
     /// [`Estiba::pdf`].
     Pdf,
     Text {
+        /// The rows of the text: its lines, and a line too long for one
+        /// row as several.
         lines: Rc<Vec<SharedString>>,
+        /// The number of the line each row starts, or none where the row
+        /// goes on from the one before.
+        numbers: Rc<Vec<u32>>,
         /// What to colour in each line.
         spans: Rc<Vec<Vec<syntax::Span>>>,
         language: Option<&'static str>,
+        /// The file goes on, and no more of it will be read.
         truncated: bool,
         /// Where the text is, when its lines wrap.
         scroll: ListState,
         /// The line with the most letters, which says how far the others
         /// go when they do not wrap.
         longest: usize,
+        /// The rest of the file, read as the view goes down to it.
+        more: Option<More>,
     },
     /// A Markdown file as a page, the text of an Office document, or the
     /// specimen of a font. What was read of it is in [`Estiba::previews`].
@@ -1148,6 +1156,38 @@ pub struct Estiba {
 
 pub const TEXT_PREVIEW_BYTES: usize = 256 * 1024;
 const TEXT_PREVIEW_LINES: usize = 4000;
+/// How far into a file its text is read as the view goes down. Past it the
+/// preview says that it has the start.
+const TEXT_MOST_BYTES: u64 = 64 << 20;
+/// How many lines before the last one it has the view asks for the next.
+pub const TEXT_AHEAD: usize = 400;
+/// How long a row of a text may be. A line longer than this goes on in the
+/// next row: one row of hundreds of thousands of letters holds up the
+/// window while it is laid out.
+const TEXT_ROW_BYTES: usize = 2000;
+
+/// What is left to read of a text whose preview has the start.
+pub struct More {
+    path: PathBuf,
+    /// Where in the file the next row starts.
+    at: u64,
+    /// Whether that row goes on from the last one here.
+    open: bool,
+    language: Option<&'static syntax::Language>,
+    carry: syntax::Carry,
+    asked: bool,
+}
+
+/// The lines that follow the ones a preview has.
+struct Next {
+    lines: Vec<SharedString>,
+    starts: Vec<bool>,
+    spans: Vec<Vec<syntax::Span>>,
+    at: u64,
+    open: bool,
+    carry: syntax::Carry,
+    ended: bool,
+}
 
 impl Estiba {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -1963,6 +2003,85 @@ impl Estiba {
         })
         .detach();
         None
+    }
+
+    /// Reads the next lines of the text in the preview, in the background.
+    /// The view asks when it draws a line near the last one it has.
+    pub fn more_text(&mut self, cx: &mut Context<Self>) {
+        let Preview::Text {
+            more: Some(more), ..
+        } = &mut self.tabs[self.active].preview
+        else {
+            return;
+        };
+        if more.asked {
+            return;
+        }
+        more.asked = true;
+        let (path, at, open) = (more.path.clone(), more.at, more.open);
+        let (language, carry) = (more.language, more.carry.clone());
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let next = cx
+                .background_spawn(async move { read_more_text(&file, at, open, language, carry) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // The cursor may be on another file by now.
+                for tab in &mut this.tabs {
+                    let Preview::Text {
+                        lines,
+                        numbers,
+                        spans,
+                        truncated,
+                        scroll,
+                        longest,
+                        more,
+                        ..
+                    } = &mut tab.preview
+                    else {
+                        continue;
+                    };
+                    if !more
+                        .as_ref()
+                        .is_some_and(|more| more.asked && more.at == at && more.path == path)
+                    {
+                        continue;
+                    }
+                    let Some(next) = next else {
+                        *more = None;
+                        *truncated = true;
+                        break;
+                    };
+                    let old = lines.len();
+                    let grown = Rc::make_mut(lines);
+                    let widest = grown.get(*longest).map_or(0, |line| line.len());
+                    if let Some(index) =
+                        (0..next.lines.len()).max_by_key(|&index| next.lines[index].len())
+                        && next.lines[index].len() > widest
+                    {
+                        *longest = old + index;
+                    }
+                    grown.extend(next.lines);
+                    number_rows(Rc::make_mut(numbers), &next.starts);
+                    Rc::make_mut(spans).extend(next.spans);
+                    scroll.splice(old..old, grown.len() - old);
+                    if next.ended {
+                        *more = None;
+                    } else if next.at >= TEXT_MOST_BYTES {
+                        *more = None;
+                        *truncated = true;
+                    } else if let Some(more) = more {
+                        more.at = next.at;
+                        more.open = next.open;
+                        more.carry = next.carry;
+                        more.asked = false;
+                    }
+                    break;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn refresh_preview(&mut self) {
@@ -5728,6 +5847,8 @@ pub fn has_extension(name: &str, wanted: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
 }
 
+/// The start of a file as the preview of a text, when it is one. The rest
+/// is read as the view goes down to it.
 fn read_text_preview(path: &Path, name: &str) -> Option<Preview> {
     use std::io::Read;
     let mut buffer = Vec::with_capacity(TEXT_PREVIEW_BYTES);
@@ -5736,35 +5857,176 @@ fn read_text_preview(path: &Path, name: &str) -> Option<Preview> {
         .take(TEXT_PREVIEW_BYTES as u64)
         .read_to_end(&mut buffer)
         .ok()?;
-    text_preview(buffer, name)
+    text_start(&buffer, name, Some(path))
 }
 
 /// The start of a file as the preview of a text, when it is one.
 pub fn text_preview(buffer: Vec<u8>, name: &str) -> Option<Preview> {
+    text_start(&buffer, name, None)
+}
+
+/// That preview from the first bytes of the file. With the path of the
+/// file, the rest can be read later. Without, the preview is its start.
+fn text_start(buffer: &[u8], name: &str, path: Option<&Path>) -> Option<Preview> {
     if buffer.is_empty() || buffer.contains(&0) {
         return None;
     }
-    let cut = buffer.len() == TEXT_PREVIEW_BYTES;
-    let text = String::from_utf8_lossy(&buffer);
-    let mut lines: Vec<SharedString> = text
-        .lines()
-        .take(TEXT_PREVIEW_LINES + 1)
-        .map(|line| line.replace('\t', "    ").into())
-        .collect();
-    let truncated = cut || lines.len() > TEXT_PREVIEW_LINES;
-    lines.truncate(TEXT_PREVIEW_LINES);
+    let last = buffer.len() < TEXT_PREVIEW_BYTES;
+    let taken = take_lines(buffer, last, false);
     let language = syntax::language(name);
-    let spans = language.map_or_else(Vec::new, |language| language.highlight(&lines));
-    let longest = (0..lines.len())
-        .max_by_key(|&index| lines[index].len())
+    let mut carry = syntax::Carry::Nothing;
+    let spans = language.map_or_else(Vec::new, |language| {
+        language.highlight_on(&taken.rows, &mut carry)
+    });
+    let longest = (0..taken.rows.len())
+        .max_by_key(|&index| taken.rows[index].len())
         .unwrap_or(0);
+    let mut numbers = Vec::new();
+    number_rows(&mut numbers, &taken.starts);
+    let goes_on = !last || taken.bytes < buffer.len();
+    let more = path.filter(|_| goes_on).map(|path| More {
+        path: path.to_path_buf(),
+        at: taken.bytes as u64,
+        open: taken.open,
+        language,
+        carry,
+        asked: false,
+    });
     Some(Preview::Text {
-        scroll: ListState::new(lines.len(), ListAlignment::Top, px(600.)),
+        scroll: ListState::new(taken.rows.len(), ListAlignment::Top, px(600.)),
         longest,
-        lines: Rc::new(lines),
+        lines: Rc::new(taken.rows),
+        numbers: Rc::new(numbers),
         spans: Rc::new(spans),
         language: language.map(|language| language.name),
-        truncated,
+        truncated: goes_on && more.is_none(),
+        more,
+    })
+}
+
+/// Rows taken from some bytes of a text.
+struct Taken {
+    rows: Vec<SharedString>,
+    /// Whether each row starts a line or goes on from the row before.
+    starts: Vec<bool>,
+    /// How many of the bytes the rows are.
+    bytes: usize,
+    /// Whether the last row is a line cut short, which goes on in the bytes
+    /// that follow.
+    open: bool,
+}
+
+/// The whole lines at the start of some bytes of a text, as 4,000 rows at
+/// most. `last` says that the bytes reach the end of the file, where a line
+/// needs no break after it, and `open` that they start inside a line.
+fn take_lines(bytes: &[u8], last: bool, mut open: bool) -> Taken {
+    let (mut rows, mut starts) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    while at < bytes.len() && rows.len() < TEXT_PREVIEW_LINES {
+        // Two bytes more, so that a line of just that length has its break.
+        let window = &bytes[at..bytes.len().min(at + TEXT_ROW_BYTES + 2)];
+        let (end, next, whole) = match window.iter().position(|&byte| byte == b'\n') {
+            Some(length) => (at + length, at + length + 1, true),
+            None if window.len() > TEXT_ROW_BYTES => {
+                let end = at + whole_letters(&window[..TEXT_ROW_BYTES]);
+                (end, end, false)
+            }
+            None if last => (bytes.len(), bytes.len(), true),
+            // The rest of this line is in the bytes that follow.
+            None => break,
+        };
+        let row = String::from_utf8_lossy(&bytes[at..end]);
+        let row = row.strip_suffix('\r').filter(|_| whole).unwrap_or(&row);
+        rows.push(row.replace('\t', "    ").into());
+        starts.push(!open);
+        open = !whole;
+        at = next;
+    }
+    Taken {
+        rows,
+        starts,
+        bytes: at,
+        open,
+    }
+}
+
+/// Gives each new row the number of the line it starts, counted on from the
+/// rows before, or none where it goes on from the row before it.
+fn number_rows(numbers: &mut Vec<u32>, starts: &[bool]) {
+    let mut number = last_line(numbers);
+    numbers.extend(starts.iter().map(|&start| {
+        if start {
+            number += 1;
+            number
+        } else {
+            0
+        }
+    }));
+}
+
+/// The number of the last line among some rows.
+pub fn last_line(numbers: &[u32]) -> u32 {
+    numbers
+        .iter()
+        .rev()
+        .find(|number| **number != 0)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// How many of some bytes of UTF-8 are whole letters: all of them, or all
+/// but the letter the end cuts in two.
+fn whole_letters(bytes: &[u8]) -> usize {
+    let tail = bytes.len().saturating_sub(4);
+    let Some(start) = bytes[tail..].iter().rposition(|byte| byte & 0xC0 != 0x80) else {
+        return bytes.len();
+    };
+    let start = tail + start;
+    let needs = match bytes[start] {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    };
+    if start > 0 && bytes.len() - start < needs {
+        start
+    } else {
+        bytes.len()
+    }
+}
+
+/// The rows of a text from a place in its file on, or nothing when the
+/// file cannot be read there or what follows is not text.
+fn read_more_text(
+    path: &Path,
+    at: u64,
+    open: bool,
+    language: Option<&'static syntax::Language>,
+    mut carry: syntax::Carry,
+) -> Option<Next> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let mut buffer = Vec::with_capacity(TEXT_PREVIEW_BYTES);
+    file.take(TEXT_PREVIEW_BYTES as u64)
+        .read_to_end(&mut buffer)
+        .ok()?;
+    if buffer.contains(&0) {
+        return None;
+    }
+    let last = buffer.len() < TEXT_PREVIEW_BYTES;
+    let taken = take_lines(&buffer, last, open);
+    let spans = language.map_or_else(Vec::new, |language| {
+        language.highlight_on(&taken.rows, &mut carry)
+    });
+    Some(Next {
+        ended: last && taken.bytes == buffer.len(),
+        at: at + taken.bytes as u64,
+        open: taken.open,
+        lines: taken.rows,
+        starts: taken.starts,
+        spans,
+        carry,
     })
 }
 
@@ -6047,6 +6309,102 @@ fn delete_paths(paths: &[PathBuf], permanently: bool) -> Vec<(PathBuf, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_are_taken_whole_until_the_file_ends() {
+        let taken = take_lines(b"one\r\ntwo\n\tthr", false, false);
+        assert_eq!(taken.rows, ["one", "two"]);
+        assert_eq!((taken.bytes, taken.open), (9, false));
+        let taken = take_lines(b"one\r\ntwo\n\tthr", true, false);
+        assert_eq!(taken.rows, ["one", "two", "    thr"]);
+        assert_eq!(taken.starts, [true, true, true]);
+        assert_eq!(taken.bytes, 13);
+        let many = "x\n".repeat(TEXT_PREVIEW_LINES + 5);
+        let taken = take_lines(many.as_bytes(), true, false);
+        assert_eq!(
+            (taken.rows.len(), taken.bytes),
+            (TEXT_PREVIEW_LINES, 2 * TEXT_PREVIEW_LINES)
+        );
+    }
+
+    #[test]
+    fn a_line_too_long_for_a_row_goes_on_in_the_next() {
+        // The second row would end inside the "ñ", so it ends before it.
+        let long = format!(
+            "{}ñ{}\nshort",
+            "a".repeat(2 * TEXT_ROW_BYTES - 1),
+            "b".repeat(10)
+        );
+        let taken = take_lines(long.as_bytes(), true, false);
+        let lengths: Vec<usize> = taken.rows.iter().map(|row| row.len()).collect();
+        assert_eq!(lengths, [TEXT_ROW_BYTES, TEXT_ROW_BYTES - 1, 12, 5]);
+        assert_eq!(taken.starts, [true, false, false, true]);
+        let mut numbers = vec![7, 0];
+        number_rows(&mut numbers, &taken.starts);
+        assert_eq!(numbers, [7, 0, 8, 0, 0, 9]);
+        assert_eq!(last_line(&numbers), 9);
+        // A line of just the length of a row is one row.
+        let fits = format!("{}\r\nnext", "a".repeat(TEXT_ROW_BYTES));
+        assert_eq!(
+            take_lines(fits.as_bytes(), true, false).starts,
+            [true, true]
+        );
+        // Bytes that end inside a long line leave it open for the next.
+        let cut = take_lines("a".repeat(TEXT_ROW_BYTES + 500).as_bytes(), false, true);
+        assert_eq!(
+            (cut.starts.as_slice(), cut.bytes, cut.open),
+            ([false].as_slice(), TEXT_ROW_BYTES, true)
+        );
+    }
+
+    #[test]
+    fn a_long_text_is_read_on_from_where_the_preview_stopped() {
+        let path = std::env::temp_dir().join(format!("estiba-text-{}.rs", std::process::id()));
+        let mut text: String = (0..60_000)
+            .map(|line| format!("let line_{line} = \"año\"; /* open\n   still */\n"))
+            .collect();
+        text.push_str(&"ñ".repeat(300_000));
+        text.push_str("\nlast");
+        fs::write(&path, &text).unwrap();
+        let Some(Preview::Text {
+            lines,
+            numbers,
+            truncated,
+            more: Some(more),
+            ..
+        }) = read_text_preview(&path, "long.rs")
+        else {
+            panic!("a text with more to read");
+        };
+        assert!(!truncated);
+        let mut rows: Vec<SharedString> = lines.to_vec();
+        let mut numbers = numbers.to_vec();
+        let (mut at, mut open, mut carry) = (more.at, more.open, more.carry);
+        loop {
+            let next = read_more_text(&path, at, open, more.language, carry).unwrap();
+            assert_eq!(next.spans.len(), next.lines.len());
+            rows.extend(next.lines);
+            number_rows(&mut numbers, &next.starts);
+            if next.ended {
+                break;
+            }
+            assert!(next.at > at);
+            (at, open, carry) = (next.at, next.open, next.carry);
+        }
+        fs::remove_file(&path).unwrap();
+        // Put together again, the rows are the lines of the file.
+        let mut read: Vec<String> = Vec::new();
+        for (row, number) in rows.iter().zip(&numbers) {
+            match number {
+                0 => read.last_mut().unwrap().push_str(row),
+                _ => read.push(row.to_string()),
+            }
+        }
+        let whole: Vec<&str> = text.lines().collect();
+        assert_eq!(read.len(), whole.len());
+        assert_eq!(last_line(&numbers) as usize, whole.len());
+        assert!(read.iter().zip(&whole).all(|(read, whole)| read == whole));
+    }
 
     fn sheet(bytes: usize) -> PagePicture {
         let pixels = image::RgbaImage::new(1, 1);
