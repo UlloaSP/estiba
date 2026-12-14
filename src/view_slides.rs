@@ -1,9 +1,16 @@
 //! The slides of a presentation, one under the other in a list that
 //! scrolls. Each is a card of the shape of the slide with its shapes where
 //! the file has them, in the colours and the sizes of the file: nothing of
-//! the theme of Estiba is inside a slide.
+//! the theme of Estiba is inside a slide. A slide that is not read yet is
+//! its card, white: the list says at each draw which slides are in view,
+//! and a thread of the presentation's own reads those and the ones around
+//! them.
 
-use std::sync::Arc;
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Font, FontFeatures, FontStyle, FontWeight,
@@ -14,13 +21,48 @@ use gpui::{
 
 use crate::{
     app::Estiba,
+    feed::{Ends, First},
     files::Entry,
     lang::tf,
+    office,
     preview::DocState,
-    slides::{self, Align, Anchor, Fill, Inside, Paragraph, Round, Shape, Show, Table, Text},
+    slides::{
+        self, Align, Anchor, Asked, Fill, Inside, Paragraph, Round, Shape, Show, Table, Text,
+    },
     theme::*,
     view_preview::Around,
 };
+
+/// Starts on a presentation, on a thread of its own that reads the slides
+/// the window has in view and those around them, and waits there for the
+/// view to move. Comes back when the first slides are read, with the hold
+/// the window keeps on the rest: letting go of it ends the thread. `None`
+/// for a file that is no presentation.
+pub fn open(path: &Path, stop: &AtomicBool) -> Result<Option<Asked>, &'static str> {
+    if !office::is_deck(path) {
+        return Ok(None);
+    }
+    let asked = Asked::default();
+    let (feed, path) = (asked.0.clone(), path.to_path_buf());
+    let started = std::thread::Builder::new()
+        .name("slides".into())
+        .stack_size(4 << 20)
+        .spawn(move || {
+            let _ends = Ends(&*feed);
+            if office::deck(&path, &mut |reader| slides::serve(reader, &feed)).is_none() {
+                feed.fail(None);
+            }
+        });
+    if started.is_err() {
+        return Ok(None);
+    }
+    match asked.0.first(stop) {
+        First::Ready => Ok(Some(asked)),
+        First::Nothing => Ok(None),
+        First::Failed(reason) => Err(reason),
+        First::Stopped => Err(office::STOPPED),
+    }
+}
 
 /// The room kept free beside the slides, above the first and below the last.
 const SIDE: f32 = 16.;
@@ -250,8 +292,8 @@ impl Estiba {
     }
 
     /// The slides of a presentation, each as wide as the room lets it.
-    /// Only the slides in view and their neighbours are drawn, and their
-    /// pictures are decoded as the view reaches them.
+    /// Only the slides in view and their neighbours are drawn. They are
+    /// read, and their pictures decoded, as the view reaches them.
     pub fn render_slides(
         &self,
         around: Around,
@@ -266,14 +308,16 @@ impl Estiba {
         };
         let room = document.room.clone();
         let (across, down) = room.get();
-        let slides = show.deck.slides.len();
+        let slides = show.count();
         let top = document.scroll.logical_scroll_top();
-        let (_, tall) = card(show.deck.size, (across, down));
+        let (_, tall) = card(show.size, (across, down));
         let on_show = slide_on_show(top.item_ix, f32::from(top.offset_in_item), tall, slides) + 1;
-        let place = if show.deck.cut {
-            Some(tf!("Slide {} of the first {}", on_show, slides))
-        } else {
-            (slides > 1).then(|| tf!("Slide {} of {}", on_show, slides))
+        // A file whose slides are not parts of their own is looked through
+        // for them while its first ones show.
+        let place = match show.whole {
+            Some(true) => (slides > 1).then(|| tf!("Slide {} of {}", on_show, slides)),
+            Some(false) => Some(tf!("Slide {} of the first {}", on_show, slides)),
+            None => Some(tf!("Slide {} of {} or more", on_show, slides)),
         };
         let this = cx.entity();
         around.show(
@@ -297,8 +341,8 @@ impl Estiba {
                 .child(
                     // Comes after the list, so that by now the list has
                     // said which slides it shows. Measures the room for the
-                    // next draw, and starts on the pictures that are
-                    // missing.
+                    // next draw, asks for the slides in view that are not
+                    // read, and starts on the pictures that are missing.
                     canvas(
                         move |bounds, window, cx| {
                             let measured = (
@@ -308,7 +352,10 @@ impl Estiba {
                             if room.replace(measured) != measured {
                                 window.request_animation_frame();
                             }
-                            this.update(cx, |this, cx| this.load_slide_pictures(cx));
+                            this.update(cx, |this, cx| {
+                                this.want_slides(cx);
+                                this.load_slide_pictures(cx);
+                            });
                         },
                         |_, _, _, _| {},
                     )
@@ -329,27 +376,27 @@ impl Estiba {
             return div().into_any_element();
         };
         show.want(index);
-        let deck = show.deck.clone();
-        let Some(slide) = deck.slides.get(index) else {
-            return div().into_any_element();
-        };
-        let (width, height) = card(deck.size, room);
-        let by = width / deck.size.0.max(1.);
-        let last = index + 1 == deck.slides.len();
+        let show = &*show;
+        let (width, height) = card(show.size, room);
+        let by = width / show.size.0.max(1.);
+        let last = index + 1 == show.count();
         let sheet = div()
             .w(px(width))
             .h(px(height))
             .flex_none()
             .relative()
             .overflow_hidden()
-            // The paper, which a picture that is still being read leaves
-            // in view.
+            // The paper, which a slide and a picture that are still being
+            // read leave in view.
             .bg(rgba(slides::WHITE))
             .font_family(UI_FONT)
             .font_weight(FontWeight::NORMAL)
             .text_color(rgba(slides::BLACK));
-        let sheet = fill(sheet, &slide.ground, 0., show)
-            .children(slide.shapes.iter().map(|one| shape(one, by, show)));
+        let sheet = match show.slide(index) {
+            Some(slide) => fill(sheet, &slide.ground, 0., show)
+                .children(slide.shapes.iter().map(|one| shape(one, by, show))),
+            None => sheet,
+        };
         div()
             .w_full()
             .flex()
@@ -368,6 +415,85 @@ impl Estiba {
             .into_any_element()
     }
 
+    /// Tells the reader of the presentation which slides are in view, and
+    /// looks out for the ones it has to read until they come.
+    fn want_slides(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &mut self.previews.document else {
+            return;
+        };
+        let DocState::Deck(show) = &mut document.state else {
+            return;
+        };
+        let room = document.room.get();
+        let top = document.scroll.logical_scroll_top();
+        let (_, tall) = card(show.size, room);
+        let reach = f32::from(top.offset_in_item) + room.1;
+        let in_view = (reach / (tall + GAP)).ceil().max(1.) as usize;
+        show.look((top.item_ix, top.item_ix + in_view - 1));
+        if show.waiting() && !show.watching {
+            show.watching = true;
+            let stop = document.stop.clone();
+            // The slides come from another thread, which is asked every
+            // few moments for as long as some are owed.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                    let waiting = this.update(cx, |this, cx| this.gain_slides(&stop, cx));
+                    if !waiting.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Takes the slides that were read since the last look, and makes the
+    /// list as long as the slides that were found. Says whether more are
+    /// waited for.
+    fn gain_slides(&mut self, stop: &Arc<AtomicBool>, cx: &mut Context<Self>) -> bool {
+        let Some(document) = &mut self.previews.document else {
+            return false;
+        };
+        // The cursor may be on another file by now.
+        if !Arc::ptr_eq(&document.stop, stop) {
+            return false;
+        }
+        let DocState::Deck(show) = &mut document.state else {
+            return false;
+        };
+        if let Some(added) = show.gain() {
+            let had = show.count() - added;
+            if added > 0 {
+                // The list grows at its end and stays where it is. The
+                // slide that was the last is measured again: it gives up
+                // the room it had under it.
+                document.scroll.splice(had..had, added);
+                document
+                    .scroll
+                    .remeasure_items(had.saturating_sub(1)..had + added);
+                // The view was sent beyond the slides there were.
+                let top = document.scroll.logical_scroll_top().item_ix;
+                let to = (top + show.owed).min(show.count() - 1);
+                if to > top {
+                    show.owed -= to - top;
+                    document.scroll.scroll_to(ListOffset {
+                        item_ix: to,
+                        offset_in_item: px(0.),
+                    });
+                }
+            }
+            if show.whole.is_some() {
+                show.owed = 0;
+            }
+            cx.notify();
+        }
+        show.watching = show.waiting();
+        show.watching
+    }
+
     /// Decodes the next picture the slides in view are waiting for, in the
     /// background, one at a time. Called when the list has said which
     /// slides it shows, and again when a picture is done.
@@ -384,16 +510,15 @@ impl Estiba {
         let Some(index) = show.next() else {
             return;
         };
+        let Some(file) = show.file(index).cloned() else {
+            return;
+        };
         show.loading = true;
-        let (path, stop, deck) = (
-            document.path.clone(),
-            document.stop.clone(),
-            show.deck.clone(),
-        );
+        let (path, stop, share) = (document.path.clone(), document.stop.clone(), file.share);
         cx.spawn(async move |this, cx| {
             let picture = cx
                 .background_spawn(async move {
-                    let pixels = slides::pixels(&path, deck.pictures.get(index)?)?;
+                    let pixels = slides::pixels(&path, &file)?;
                     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
                 })
                 .await;
@@ -403,7 +528,7 @@ impl Estiba {
                     Some(document) if Arc::ptr_eq(&document.stop, &stop) => {
                         if let DocState::Deck(show) = &mut document.state {
                             show.loading = false;
-                            this.old_pictures.extend(show.take(index, picture));
+                            this.old_pictures.extend(show.take(index, share, picture));
                         }
                     }
                     _ => this.old_pictures.extend(picture),
@@ -416,26 +541,37 @@ impl Estiba {
     }
 
     /// Goes `by` slides forward in the presentation on show, or back. Going
-    /// back from the middle of a slide goes to its top first.
+    /// back from the middle of a slide goes to its top first. A slide need
+    /// not be read to be gone to: it is when the view is on it.
     pub fn turn_slide(&mut self, by: i32) {
-        let Some((document, show)) = self.deck_on_show() else {
+        let Some(document) = &mut self.previews.document else {
             return;
         };
-        let slides = show.deck.slides.len();
+        let DocState::Deck(show) = &mut document.state else {
+            return;
+        };
+        let slides = show.count();
         if slides == 0 {
             return;
         }
         let top = document.scroll.logical_scroll_top();
         let into = f32::from(top.offset_in_item);
-        let (_, tall) = card(show.deck.size, document.room.get());
+        let (_, tall) = card(show.size, document.room.get());
         let on_show = slide_on_show(top.item_ix, into, tall, slides);
         let back_to_its_top = by < 0 && on_show == top.item_ix && into > EDGE + 1.;
-        let to = if back_to_its_top {
+        let asked = if back_to_its_top {
             on_show.saturating_add_signed(by as isize + 1)
         } else {
             on_show.saturating_add_signed(by as isize)
-        }
-        .min(slides - 1);
+        };
+        let to = asked.min(slides - 1);
+        // Further than the slides found so far in a file that is still
+        // looked through: the view goes on as they are found.
+        show.owed = if by > 0 && show.whole.is_none() {
+            show.owed + (asked - to)
+        } else {
+            0
+        };
         document.scroll.scroll_to(ListOffset {
             item_ix: to,
             offset_in_item: px(0.),

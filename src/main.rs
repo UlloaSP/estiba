@@ -20,6 +20,7 @@ mod duplicates;
 mod explorer;
 mod export;
 mod far;
+mod feed;
 mod files;
 mod find;
 mod font;
