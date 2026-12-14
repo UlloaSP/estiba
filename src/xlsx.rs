@@ -1416,6 +1416,7 @@ impl Source for Workbook {
             sheet: self.book.on,
             first: 0,
             last: 60,
+            end: false,
         });
         let at = ask.sheet;
         if at >= self.leaves.len() {
@@ -1426,6 +1427,18 @@ impl Source for Workbook {
             self.scout = None;
         }
         if let Some((first, _)) = out.missing(ask) {
+            // For a view that stays at the end of a sheet that does not
+            // say where it ends, that is found first: every row on the
+            // way there would otherwise be read for it, as the last one
+            // known of moves on.
+            let reading = &self.leaves[at].reading;
+            if ask.end
+                && !reading.counted
+                && reading.tagged >= reading.said.1
+                && self.look_on(at, out)
+            {
+                return Step::More;
+            }
             if self.aim(at, first) {
                 self.advance(out);
             } else {
@@ -1779,6 +1792,32 @@ mod tests {
         );
         assert!(known(28_500) && !known(20_000));
         assert_eq!(feed.book().sheets[0].merged.len(), 1);
+    }
+
+    #[test]
+    fn the_end_of_a_sheet_is_found_before_the_rows_on_the_way_to_it() {
+        let feed = feed_of(&[&long(60_000)], &texts(60_000));
+        // A view that stays at the last row known of, while that one moves.
+        for _ in 0..20_000 {
+            let (rows, there) = {
+                let book = feed.book();
+                let sheet = &book.sheets[0];
+                (sheet.used.1, sheet.known.has(sheet.used.1.max(1) - 1))
+            };
+            if rows == 60_000 && there {
+                break;
+            }
+            feed.ask(Ask {
+                sheet: 0,
+                first: rows.saturating_sub(40),
+                last: rows,
+                end: true,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let book = feed.book();
+        let sheet = &book.sheets[0];
+        assert!(sheet.known.has(59_999) && sheet.filled.len() < 20_000);
     }
 
     #[test]

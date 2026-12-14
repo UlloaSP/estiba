@@ -1650,37 +1650,71 @@ impl<'a> Reading<'a> {
                 None => return,
             }
         }
-        for token in Tokens::new(piece) {
-            if self.past {
-                if token == Token::Close("table:table") {
-                    self.end_table();
+        'rows: loop {
+            for token in Tokens::new(piece) {
+                if self.past {
+                    if token == Token::Close("table:table") {
+                        self.end_table();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if let Some((skipped, depth)) = &mut self.skip {
+                if let Some((skipped, depth)) = &mut self.skip {
+                    match token {
+                        Token::Open { name, closed, .. } if name == skipped && !closed => {
+                            *depth += 1
+                        }
+                        Token::Close(name) if name == skipped => {
+                            *depth -= 1;
+                            if *depth == 0 {
+                                self.skip = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 match token {
-                    Token::Open { name, closed, .. } if name == skipped && !closed => *depth += 1,
-                    Token::Close(name) if name == skipped => {
-                        *depth -= 1;
-                        if *depth == 0 {
-                            self.skip = None;
+                    Token::Open {
+                        name,
+                        attributes,
+                        closed,
+                    } => {
+                        self.open(name, attributes, closed);
+                        if name == "table:table-row"
+                            && !closed
+                            && let Some(end) = self.row_end(piece, attributes)
+                        {
+                            piece = &piece[end..];
+                            continue 'rows;
                         }
                     }
-                    _ => {}
+                    Token::Close(name) => self.close(name),
+                    Token::Text(text) => self.say(&decoded(text)),
+                    Token::Raw(text) => self.say(text),
                 }
-                continue;
             }
-            match token {
-                Token::Open {
-                    name,
-                    attributes,
-                    closed,
-                } => self.open(name, attributes, closed),
-                Token::Close(name) => self.close(name),
-                Token::Text(text) => self.say(&decoded(text)),
-                Token::Raw(text) => self.say(text),
-            }
+            break;
         }
+    }
+
+    /// Where the row that was just opened ends in this piece, when nothing
+    /// of it is kept and it holds nothing but plain cells: a merged cell, a
+    /// picture and a sheet inside a cell are noted even in a row passed
+    /// over.
+    fn row_end(&self, piece: &str, attributes: &str) -> Option<usize> {
+        let open = self.sheet.as_ref()?;
+        if !(open.in_row && open.passing) || self.skip.is_some() {
+            return None;
+        }
+        let from =
+            (attributes.as_ptr() as usize).checked_sub(piece.as_ptr() as usize)? + attributes.len();
+        let inside = piece.get(from..)?;
+        let end = inside.find("</table:table-row>")?;
+        let inside = &inside[..end];
+        ["spanned", "<draw:", "<table:table ", "<table:table>"]
+            .iter()
+            .all(|mark| !inside.contains(mark))
+            .then_some(from + end)
     }
 
     /// Goes through a short part. The answer is whether it was not told to
@@ -1964,6 +1998,7 @@ impl Source for Workbook {
                 sheet,
                 first: 0,
                 last: 60,
+                end: false,
             }),
             _ => None,
         });
@@ -1984,6 +2019,12 @@ impl Source for Workbook {
             return Step::Rest;
         }
         if let Some((first, end)) = out.missing(ask) {
+            // For a view that stays at the end of the sheet, where it ends
+            // is found first: every row on the way there would otherwise
+            // be read for it, as the last one known of moves on.
+            if ask.end && !self.scouted && self.look_on(out) {
+                return Step::More;
+            }
             self.aim(ask.sheet, first, end);
             if !self.read_on(out) && out.missing(ask).is_some_and(|gap| gap.0 == first) {
                 // The part ends before them: there is nothing there.
@@ -2401,8 +2442,13 @@ mod tests {
         let table = |name: &str, rows: u32| {
             let mut table = format!(r#"<table:table table:name="{name}">"#);
             for row in 0..rows {
+                let merged = if row == 20_000 {
+                    r#" table:number-rows-spanned="5500""#
+                } else {
+                    ""
+                };
                 table.push_str(&format!(
-                    r#"<table:table-row><table:table-cell office:value-type="string"><text:p>{name} {row}</text:p></table:table-cell></table:table-row>"#
+                    r#"<table:table-row><table:table-cell office:value-type="string"{merged}><text:p>{name} {row}</text:p></table:table-cell></table:table-row>"#
                 ));
             }
             table
@@ -2445,6 +2491,8 @@ mod tests {
         feed.rows(1, 25_000, 25_040);
         assert_eq!(text(1, 25_020).as_deref(), Some("Two 25020"));
         assert!(known(1, 24_990) && !known(1, 15_000));
+        // A merged cell of a row passed on the way reaches the rows read.
+        assert_eq!(feed.book().sheets[1].merged, [[0, 20_000, 0, 25_499]]);
         feed.rows(2, 0, 40);
         assert_eq!(text(2, 699).as_deref(), Some("Three 699"));
         assert!(known(2, 2_000_000));

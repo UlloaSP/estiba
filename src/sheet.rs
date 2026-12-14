@@ -966,6 +966,9 @@ pub struct Ask {
     pub sheet: usize,
     pub first: u32,
     pub last: u32,
+    /// The view stays at the end of the sheet, wherever that turns out to
+    /// be.
+    pub end: bool,
 }
 
 impl Ask {
@@ -1217,7 +1220,12 @@ impl Feed {
     }
 
     pub fn rows(&self, sheet: usize, first: u32, last: u32) {
-        self.ask(Ask { sheet, first, last });
+        self.ask(Ask {
+            sheet,
+            first,
+            last,
+            end: false,
+        });
         self.settle();
     }
 
@@ -1353,6 +1361,7 @@ impl Show {
             sheet: self.on,
             first,
             last,
+            end: self.place().scrolled.1 == f64::MAX,
         };
         if self.asked.replace(Some(ask)) != Some(ask) {
             self.feed.ask(ask);
@@ -1696,6 +1705,7 @@ mod tests {
             sheet: 0,
             first: 500,
             last: 519,
+            end: false,
         };
         assert_eq!(out.missing(ask), None);
         out.trim(ask, 20_000);
@@ -1720,6 +1730,7 @@ mod tests {
             sheet: 0,
             first: 10,
             last: 20,
+            end: false,
         };
         assert_eq!(out.missing(back), Some((2, 142)));
         assert!(near > 142);
@@ -1747,6 +1758,7 @@ mod tests {
                 sheet: 0,
                 first: 0,
                 last: 9,
+                end: false,
             });
             match out.missing(ask) {
                 Some((first, end)) => {
