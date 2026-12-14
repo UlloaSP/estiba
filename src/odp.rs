@@ -17,17 +17,17 @@ use std::{
     fs::File,
     io::{BufReader, Seek},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::{
+    docx::{Inner, each},
     markdown::{in_letters, in_roman},
     markup::decoded,
     ooxml::Package,
     slides::{
-        Align, Anchor, BLACK, Bullet, Cell, Deck, Element, Fill, Frame, Inside, MOST_LETTERS,
-        MOST_PARAGRAPHS, MOST_SHAPES, MOST_SLIDES, MOST_TABLE_COLUMNS, MOST_TABLE_ROWS, Node,
-        Paragraph, Round, Row, Run, Shape, Slide, Table, Text, WHITE, bullet_sign, family_here,
+        Align, Anchor, BLACK, Bullet, Cell, Deck, Element, Fill, Frame, Inside, MOST_PARAGRAPHS,
+        MOST_SHAPES, MOST_SLIDES, MOST_TABLE_COLUMNS, MOST_TABLE_ROWS, Node, Paragraph, Reader,
+        Round, Row, Run, Shape, Slide, Table, Text, WHITE, bullet_sign, family_here,
     },
 };
 
@@ -912,33 +912,145 @@ pub(crate) fn part_of(link: &str) -> Option<String> {
         .then(|| link.to_string())
 }
 
-fn deck<R: std::io::Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) -> Option<Deck> {
+fn master_of<'t>(book: &Book<'t>, page: Found<'t>) -> Option<Found<'t>> {
+    let name = page.get("draw:master-page-name")?;
+    book.named.get(&format!("master/{name}")).copied()
+}
+
+/// A page as a slide: what its master puts behind it, then its own
+/// frames. `number` is that of the page, from one.
+fn slide_of<'t>(book: &Book<'t>, page: Found<'t>, number: usize, deck: &mut Deck) -> Slide {
+    const PAGE: &str = "style:drawing-page-properties";
+    let master = master_of(book, page);
+    let own = book.chain(Scope::Pages, "drawing-page", page.get("draw:style-name"));
+    let above = book.chain(
+        Scope::Masters,
+        "drawing-page",
+        master.and_then(|master| master.get("draw:style-name")),
+    );
+    let mut scene = Scene {
+        book,
+        scope: Scope::Pages,
+        number,
+        width: deck.size.0,
+        on_dark: false,
+    };
+    let wide = deck.size.0;
+    let ground = [&own, &above]
+        .into_iter()
+        .map(|chain| scene.fill(chain, PAGE, wide, deck))
+        .find(|ground| *ground != Fill::None)
+        .unwrap_or(Fill::Solid(WHITE));
+    scene.on_dark = match ground {
+        Fill::Solid(colour) => dark(colour),
+        Fill::Blend(from, to, _) => dark(from) && dark(to),
+        _ => false,
+    };
+    let mut shapes = Vec::new();
+    let shows = said(&own, PAGE, "presentation:background-objects-visible");
+    if let Some(master) = master.filter(|_| shows.as_deref() != Some("false")) {
+        scene.scope = Scope::Masters;
+        scene.shapes(master, deck, &mut shapes, 0);
+        scene.scope = Scope::Pages;
+    }
+    scene.shapes(page, deck, &mut shapes, 0);
+    Slide { ground, shapes }
+}
+
+/// How many pages are looked for in one go.
+const STEP: usize = 64;
+
+/// A presentation that is open: its styles, and where each page that was
+/// found so far is in `content.xml`. The pages are found a few at a time,
+/// and a page is only read into a tree when its slide is asked for.
+struct Opened<'s, 't> {
+    book: &'s Book<'t>,
+    size: (f32, f32),
+    /// Goes through what is after the pages found so far.
+    rest: Inner<'t>,
+    /// The source of each page found.
+    pages: Vec<&'t str>,
+    /// The pages are all found, and whether they are all the file has.
+    whole: Option<bool>,
+}
+
+impl Opened<'_, '_> {
+    /// Looks for that many pages more.
+    fn look(&mut self, most: usize) {
+        let mut found = 0;
+        while self.whole.is_none() && found < most {
+            match self.rest.next() {
+                None => self.whole = Some(true),
+                Some(("draw:page", _)) if self.pages.len() >= MOST_SLIDES => {
+                    self.whole = Some(false);
+                }
+                Some(("draw:page", source)) => {
+                    self.pages.push(source);
+                    found += 1;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+impl Reader for Opened<'_, '_> {
+    fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    fn find(&mut self) -> (usize, Option<bool>) {
+        self.look(STEP);
+        (self.pages.len(), self.whole)
+    }
+
+    fn slide(&mut self, index: usize, deck: &mut Deck) -> Slide {
+        let tree = self.pages.get(index).map(|source| Element::parse(source));
+        match tree.as_ref().and_then(|tree| tree.child("draw:page")) {
+            Some(page) => slide_of(self.book, page, index + 1, deck),
+            None => Slide {
+                ground: Fill::Solid(WHITE),
+                shapes: Vec::new(),
+            },
+        }
+    }
+}
+
+/// Opens the presentation in a package for `serve`, which asks it for
+/// the slides it wants for as long as it wants any. Both files are taken
+/// out of the zip whole and the styles of both are read at once, since
+/// any page may name any of them. The pages are the last thing in
+/// `content.xml`: they are not looked through here.
+fn opened<R: std::io::Read + Seek>(
+    package: &mut Package<R>,
+    serve: &mut dyn FnMut(&mut dyn Reader),
+) -> Option<()> {
     let (content, _) = package.text("content.xml")?;
     let styles = package
         .text("styles.xml")
         .map(|(styles, _)| styles)
         .unwrap_or_default();
-    let content = Element::parse(&content);
+    let (before, body) = content.split_at(content.find("<office:body")?);
+    if !body.contains("<office:presentation") {
+        return None;
+    }
+    let before = Element::parse(before);
     let styles = Element::parse(&styles);
-    let pages = content.path(&[
-        "office:document-content",
-        "office:body",
-        "office:presentation",
-    ])?;
-    let book = Book::new(&content, &styles);
-    let master_of = |page: Found| {
-        let name = page.get("draw:master-page-name")?;
-        book.named.get(&format!("master/{name}")).copied()
-    };
-    let mut deck = Deck {
+    let book = Book::new(&before, &styles);
+    let mut opened = Opened {
+        book: &book,
         size: (793.7, 595.3),
-        ..Deck::default()
+        rest: each(body, "office:presentation"),
+        pages: Vec::new(),
+        whole: None,
     };
     // Every page is as large as the layout of the first master says.
-    let layout = pages
-        .all("draw:page")
-        .next()
-        .and_then(master_of)
+    opened.look(1);
+    let first = opened.pages.first().map(|source| Element::parse(source));
+    let layout = first
+        .as_ref()
+        .and_then(|tree| tree.child("draw:page"))
+        .and_then(|page| master_of(&book, page))
         .or_else(|| {
             book.named
                 .iter()
@@ -955,74 +1067,17 @@ fn deck<R: std::io::Read + Seek>(package: &mut Package<R>, stop: &AtomicBool) ->
                 .filter(|side| (10. ..=20_000.).contains(side))
         };
         if let (Some(wide), Some(tall)) = (side("fo:page-width"), side("fo:page-height")) {
-            deck.size = (wide, tall);
+            opened.size = (wide, tall);
         }
     }
-    const PAGE: &str = "style:drawing-page-properties";
-    let mut letters = 0;
-    for (index, page) in pages.all("draw:page").enumerate() {
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
-        if index >= MOST_SLIDES || letters >= MOST_LETTERS {
-            deck.cut = true;
-            break;
-        }
-        let master = master_of(page);
-        let own = book.chain(Scope::Pages, "drawing-page", page.get("draw:style-name"));
-        let above = book.chain(
-            Scope::Masters,
-            "drawing-page",
-            master.and_then(|master| master.get("draw:style-name")),
-        );
-        let mut scene = Scene {
-            book: &book,
-            scope: Scope::Pages,
-            number: index + 1,
-            width: deck.size.0,
-            on_dark: false,
-        };
-        let wide = deck.size.0;
-        let ground = [&own, &above]
-            .into_iter()
-            .map(|chain| scene.fill(chain, PAGE, wide, &mut deck))
-            .find(|ground| *ground != Fill::None)
-            .unwrap_or(Fill::Solid(WHITE));
-        scene.on_dark = match ground {
-            Fill::Solid(colour) => dark(colour),
-            Fill::Blend(from, to, _) => dark(from) && dark(to),
-            _ => false,
-        };
-        let mut shapes = Vec::new();
-        let shows = said(&own, PAGE, "presentation:background-objects-visible");
-        if let Some(master) = master.filter(|_| shows.as_deref() != Some("false")) {
-            scene.scope = Scope::Masters;
-            scene.shapes(master, &mut deck, &mut shapes, 0);
-            scene.scope = Scope::Pages;
-        }
-        scene.shapes(page, &mut deck, &mut shapes, 0);
-        letters += shapes
-            .iter()
-            .map(|shape| match &shape.inside {
-                Inside::Text(text) => text.letters(),
-                Inside::Table(table) => table
-                    .rows
-                    .iter()
-                    .flat_map(|row| &row.cells)
-                    .map(|cell| cell.text.letters())
-                    .sum(),
-                Inside::Nothing => 0,
-            })
-            .sum::<usize>();
-        deck.slides.push(Slide { ground, shapes });
-    }
-    Some(deck)
+    serve(&mut opened);
+    Some(())
 }
 
-/// The slides of a presentation. `None` when the file is not one.
-pub fn read(path: &Path, stop: &AtomicBool) -> Option<Deck> {
+/// Opens a presentation for `serve`. `None` when the file is not one.
+pub fn open(path: &Path, serve: &mut dyn FnMut(&mut dyn Reader)) -> Option<()> {
     let file = BufReader::new(File::open(path).ok()?);
-    deck(&mut Package::open(file)?, stop)
+    opened(&mut Package::open(file)?, serve)
 }
 
 #[cfg(test)]
@@ -1041,8 +1096,13 @@ mod tests {
         Package::open(Cursor::new(zip.finish().unwrap().into_inner())).unwrap()
     }
 
-    fn going() -> AtomicBool {
-        AtomicBool::new(false)
+    /// The presentation read in one go.
+    fn deck<R: std::io::Read + Seek>(package: &mut Package<R>) -> Option<Deck> {
+        let mut read = None;
+        opened(package, &mut |reader| {
+            read = Some(crate::slides::whole(reader));
+        })?;
+        read
     }
 
     const STYLES: &str = r##"<office:document-styles>
@@ -1186,7 +1246,7 @@ mod tests {
               <draw:text-box><text:p>Notes</text:p></draw:text-box></draw:frame></presentation:notes>
           </draw:page>"#;
         let mut package = package(&[("content.xml", &content(pages)), ("styles.xml", STYLES)]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         assert!(close(deck.size.0, 793.70) && close(deck.size.1, 446.46));
         let slide = &deck.slides[0];
         // The ground of the master page, and the bar it draws behind: its
@@ -1268,7 +1328,7 @@ mod tests {
           </draw:page>
           <draw:page draw:style-name="dp3" draw:master-page-name="Default"/>"#;
         let mut package = package(&[("content.xml", &content(pages)), ("styles.xml", STYLES)]);
-        let deck = deck(&mut package, &going()).unwrap();
+        let deck = deck(&mut package).unwrap();
         let slide = &deck.slides[0];
         // A picture for a ground, and nothing of the master behind.
         assert_eq!(slide.ground, Fill::Picture(0));
@@ -1343,7 +1403,7 @@ mod tests {
             <text:list-style style:name="L1">"##;
         let content = content(pages).replace(r#"<text:list-style style:name="L1">"#, styles);
         let mut package = package(&[("content.xml", &content), ("styles.xml", STYLES)]);
-        let deck_read = deck(&mut package, &going()).unwrap();
+        let deck_read = deck(&mut package).unwrap();
         let Inside::Table(table) = &deck_read.slides[0].shapes[1].inside else {
             panic!("no table");
         };
@@ -1364,25 +1424,74 @@ mod tests {
         // A presentation with no pages is one still. A text document is
         // none, and neither is a file whose pages cannot be read.
         let mut empty = super::tests::package(&[("content.xml", &self::content(""))]);
-        let read = deck(&mut empty, &going()).unwrap();
+        let read = deck(&mut empty).unwrap();
         assert!(read.slides.is_empty());
         assert_eq!(read.size, (793.7, 595.3));
         let text = "<office:document-content><office:body><office:text/></office:body></office:document-content>";
-        assert!(
-            deck(
-                &mut super::tests::package(&[("content.xml", text)]),
-                &going()
-            )
-            .is_none()
-        );
-        assert!(
-            deck(
-                &mut super::tests::package(&[("content.xml", "\u{1}\u{2}")]),
-                &going()
-            )
-            .is_none()
-        );
-        let mut stopped = super::tests::package(&[("content.xml", &self::content(pages))]);
-        assert!(deck(&mut stopped, &AtomicBool::new(true)).is_none());
+        assert!(deck(&mut super::tests::package(&[("content.xml", text)])).is_none());
+        assert!(deck(&mut super::tests::package(&[("content.xml", "\u{1}\u{2}")])).is_none());
+    }
+
+    #[test]
+    fn pages_are_found_a_few_at_a_time_and_read_in_any_order() {
+        let pages: String = (0..STEP + 6)
+            .map(|number| {
+                format!(
+                    r#"<draw:page draw:style-name="dp1" draw:master-page-name="Default">
+                    <draw:frame draw:style-name="gr1" svg:x="0cm" svg:y="0cm" svg:width="14cm" svg:height="5cm">
+                      <draw:image xlink:href="Pictures/p{}.png"/></draw:frame>
+                    <draw:frame draw:style-name="gr1" svg:x="1cm" svg:y="6cm" svg:width="9cm" svg:height="2cm">
+                      <draw:text-box><text:p>Page <text:page-number/> is {number}</text:p></draw:text-box>
+                    </draw:frame></draw:page>"#,
+                    number % 3
+                )
+            })
+            .collect();
+        let text = content(&pages);
+        let parts = [("content.xml", text.as_str()), ("styles.xml", STYLES)];
+        let in_turn = deck(&mut package(&parts)).unwrap();
+        assert_eq!((in_turn.slides.len(), in_turn.cut), (STEP + 6, false));
+        assert_eq!(in_turn.pictures.len(), 3);
+
+        let blank = Slide {
+            ground: Fill::Solid(WHITE),
+            shapes: Vec::new(),
+        };
+        opened(&mut package(&parts), &mut |reader| {
+            // The first page was found for the size of them all.
+            assert_eq!(reader.find(), (STEP + 1, None));
+            let mut read = Deck {
+                size: reader.size(),
+                ..Deck::default()
+            };
+            let mut same = |reader: &mut dyn Reader, index: usize| {
+                let slide = reader.slide(index, &mut read);
+                assert_eq!(
+                    crate::slides::named(&slide, &read.pictures),
+                    crate::slides::named(&in_turn.slides[index], &in_turn.pictures)
+                );
+            };
+            for index in [STEP, 2, 0, 7, 2] {
+                same(reader, index);
+            }
+            // A page that is not found yet is not there to read.
+            assert_eq!(reader.slide(STEP + 3, &mut Deck::default()), blank);
+            assert_eq!(reader.find(), (STEP + 6, Some(true)));
+            assert_eq!(reader.find(), (STEP + 6, Some(true)));
+            same(reader, STEP + 3);
+        })
+        .unwrap();
+
+        // More pages than have a place: the rest are not looked for.
+        let many = content(&"<draw:page/>".repeat(MOST_SLIDES + 3));
+        opened(&mut package(&[("content.xml", &many)]), &mut |reader| {
+            let found = loop {
+                if let (found, Some(all)) = reader.find() {
+                    break (found, all);
+                }
+            };
+            assert_eq!(found, (MOST_SLIDES, false));
+        })
+        .unwrap();
     }
 }

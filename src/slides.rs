@@ -4,12 +4,19 @@
 //! Without GPUI but for the pictures of the slides on show, which are kept
 //! here as the window draws them.
 //!
+//! A presentation is not read whole before it shows. `pptx` and `odp` open
+//! one as a `Reader` that gives any slide when asked, and `serve` reads
+//! the slides the window has in view and a few around them, on a thread of
+//! the presentation's own that waits on a `Feed` until the view moves. A
+//! `Show` is what the window has of it: a place for every slide, and the
+//! slides that are read so far.
+//!
 //! Lengths are in points, 72 to the inch, from the top left of the slide. A
 //! colour is `0xRRGGBBAA`.
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::File,
     io::{BufReader, Cursor, Read as _},
     path::Path,
@@ -21,18 +28,30 @@ use image::{DynamicImage, ImageDecoder as _, ImageReader, Limits, RgbaImage, ima
 use zip::ZipArchive;
 
 use crate::{
+    feed,
+    lang::en,
     listing::NOT_ON_THIS_DISK,
     markdown::{in_letters, in_roman},
     markup::{Token, Tokens, decoded},
 };
 
-/// The most slides taken from a file. A longer one shows its start.
-pub const MOST_SLIDES: usize = 300;
+/// The most slides of a file that have a place in the list. A longer one
+/// shows its start.
+pub const MOST_SLIDES: usize = 5_000;
+/// The most slides kept read at once, and the most text in them. Past
+/// either, the ones furthest from the view are let go, and read again when
+/// the view comes back to them.
+const MOST_HELD: usize = 300;
+const MOST_LETTERS: usize = 400_000;
+/// How many slides are read before a presentation is shown: a short one is
+/// whole from its first draw.
+const FIRST: usize = 4;
+/// How many slides before the view and after it are read before the view
+/// gets to them.
+const AHEAD: usize = 8;
 /// The most shapes drawn on one slide, and the most paragraphs in one shape.
 pub const MOST_SHAPES: usize = 400;
 pub const MOST_PARAGRAPHS: usize = 200;
-/// The most text taken from a file. A longer one shows its start.
-pub const MOST_LETTERS: usize = 400_000;
 /// The most rows and columns of a table on a slide.
 pub const MOST_TABLE_ROWS: usize = 60;
 pub const MOST_TABLE_COLUMNS: usize = 30;
@@ -50,12 +69,17 @@ const PICTURES_BYTES: usize = 128 << 20;
 pub const WHITE: u32 = 0xFFFF_FFFF;
 pub const BLACK: u32 = 0x0000_00FF;
 
+pub const NO_SLIDES: &str = en!("This presentation has no slides.");
+
+/// What the slides of a presentation have in common, and the slides
+/// themselves where it was read in one go.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Deck {
     /// The width and height of every slide.
     pub size: (f32, f32),
     pub slides: Vec<Slide>,
-    /// The picture files the slides draw, each of them once.
+    /// The picture files the slides draw, each of them once. A file keeps
+    /// its place: the slides read later add to the end.
     pub pictures: Vec<PictureFile>,
     /// There are more slides than are taken.
     pub cut: bool,
@@ -111,6 +135,22 @@ pub struct Slide {
 }
 
 impl Slide {
+    pub fn letters(&self) -> usize {
+        self.shapes
+            .iter()
+            .map(|shape| match &shape.inside {
+                Inside::Text(text) => text.letters(),
+                Inside::Table(table) => table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .map(|cell| cell.text.letters())
+                    .sum(),
+                Inside::Nothing => 0,
+            })
+            .sum()
+    }
+
     /// The pictures the slide draws, as places in the list of the deck.
     pub fn pictures(&self) -> impl Iterator<Item = usize> + '_ {
         std::iter::once(&self.ground)
@@ -686,17 +726,204 @@ pub(crate) fn drawn(bytes: &[u8], file: &PictureFile) -> Option<RgbaImage> {
     Some(pixels)
 }
 
+// A presentation read as the view goes through it.
+
+/// A presentation that is open. It gives any of its slides when asked, in
+/// any order, and the same slide again when asked again.
+pub trait Reader {
+    /// The width and height of every slide.
+    fn size(&self) -> (f32, f32);
+    /// Looks further into the file for slides. Says how many it has found
+    /// so far and, once it has looked through all of it, whether those are
+    /// all there are: false where the file has more than are taken.
+    fn find(&mut self) -> (usize, Option<bool>);
+    /// Reads a slide, from zero. Its pictures join the list of `deck`.
+    fn slide(&mut self, index: usize, deck: &mut Deck) -> Slide;
+}
+
+/// A presentation read in one go.
+#[cfg(test)]
+pub fn whole(reader: &mut dyn Reader) -> Deck {
+    let mut deck = Deck {
+        size: reader.size(),
+        ..Deck::default()
+    };
+    let (slides, all) = loop {
+        if let (slides, Some(all)) = reader.find() {
+            break (slides, all);
+        }
+    };
+    for index in 0..slides {
+        let slide = reader.slide(index, &mut deck);
+        deck.slides.push(slide);
+    }
+    deck.cut = !all;
+    deck
+}
+
+/// A slide with the files of its pictures in place of where they are in a
+/// list, which depends on what was read before it.
+#[cfg(test)]
+pub fn named(slide: &Slide, files: &[PictureFile]) -> (Slide, Vec<PictureFile>) {
+    let pictures = slide.pictures().map(|index| files[index].clone()).collect();
+    let mut slide = slide.clone();
+    for fill in
+        std::iter::once(&mut slide.ground).chain(slide.shapes.iter_mut().map(|one| &mut one.fill))
+    {
+        if let Fill::Picture(index) = fill {
+            *index = 0;
+        }
+    }
+    (slide, pictures)
+}
+
+/// What the window asks of a presentation.
+#[derive(Default)]
+pub struct Ask {
+    /// The first and the last slide in view.
+    view: (usize, usize),
+    /// The slides it had and let go of.
+    gone: Vec<usize>,
+}
+
+/// What was read of a presentation that the window has not taken.
+#[derive(Default)]
+pub struct Read {
+    size: (f32, f32),
+    slides: Vec<(usize, Slide)>,
+    /// The picture files that are new, or drawn wider than was said, with
+    /// their places in the list.
+    pictures: Vec<(usize, PictureFile)>,
+    /// How many slides were found in the file.
+    count: usize,
+    /// Those are all it was looked through for, and whether they are all
+    /// it has.
+    whole: Option<bool>,
+}
+
+pub type Feed = feed::Feed<Ask, Read>;
+/// The hold a window has on a presentation being read.
+pub type Asked = feed::Asked<Ask, Read>;
+
+/// The slide to read next for a view: the first in view that is not read,
+/// or else the nearest to the view, after it before before it, and no
+/// further than `AHEAD`.
+fn next(view: (usize, usize), slides: usize, read: impl Fn(usize) -> bool) -> Option<usize> {
+    let last = slides.checked_sub(1)?;
+    let from = view.0.min(last);
+    let to = view.1.clamp(from, last);
+    (from..=to)
+        .chain(
+            (1..=AHEAD)
+                .flat_map(|by| [to.checked_add(by), from.checked_sub(by)])
+                .flatten(),
+        )
+        .find(|index| *index <= last && !read(*index))
+}
+
+/// Reads the slides of a presentation as the window asks for them through
+/// `feed`: the ones in view first, then the ones around them. Between two
+/// it looks further for how many slides the file has, where that is not
+/// known yet, and with nothing to do it waits for the view to move. Comes
+/// back when the window lets go.
+pub fn serve(reader: &mut dyn Reader, feed: &Feed) {
+    let mut deck = Deck {
+        size: reader.size(),
+        ..Deck::default()
+    };
+    // Which slides the window has, and how wide it was told each picture
+    // is drawn.
+    let mut read: Vec<bool> = Vec::new();
+    let mut shares: Vec<f32> = Vec::new();
+    let mut whole = None;
+    let mut begun = false;
+    loop {
+        let found = feed.wait(|ask| {
+            for gone in ask.gone.drain(..) {
+                if let Some(read) = read.get_mut(gone) {
+                    *read = false;
+                }
+            }
+            match next(ask.view, read.len(), |index| read[index]) {
+                Some(index) => Some(Some(index)),
+                None if whole.is_none() => Some(None),
+                None => None,
+            }
+        });
+        match found {
+            None => return,
+            Some(Some(index)) => {
+                let slide = reader.slide(index, &mut deck);
+                read[index] = true;
+                let mut fresh = Vec::new();
+                for (place, file) in deck.pictures.iter().enumerate() {
+                    if shares.get(place) != Some(&file.share) {
+                        fresh.push((place, file.clone()));
+                    }
+                }
+                shares.clear();
+                shares.extend(deck.pictures.iter().map(|file| file.share));
+                begun = begun || read.iter().take(FIRST).all(|read| *read);
+                feed.give(|goods| {
+                    goods.slides.push((index, slide));
+                    goods.pictures.extend(fresh);
+                    begun
+                });
+            }
+            Some(None) => {
+                let (slides, all) = reader.find();
+                if slides == 0 && all.is_some() {
+                    feed.fail(Some(NO_SLIDES));
+                    return;
+                }
+                read.resize(slides.max(read.len()), false);
+                whole = all;
+                let size = deck.size;
+                feed.give(|goods| {
+                    goods.size = size;
+                    goods.count = read.len();
+                    goods.whole = all;
+                    false
+                });
+            }
+        }
+    }
+}
+
 struct Held {
     picture: Arc<RenderImage>,
     bytes: usize,
+    /// How wide a slide drew it when it was decoded.
+    share: f32,
     /// The draw that last asked for it.
     seen: u64,
 }
 
-/// A presentation on show: its slides, and the pictures of the ones in view
-/// and near it.
+/// A presentation on show: a place for each of its slides, the slides
+/// that are read, and the pictures of the ones in view and near it.
 pub struct Show {
-    pub deck: Arc<Deck>,
+    /// The width and height of every slide.
+    pub size: (f32, f32),
+    /// Every slide the file is known to have. One that is not read has
+    /// its place and nothing in it.
+    slides: Vec<Option<Arc<Slide>>>,
+    /// Which are read, and how much text they have.
+    read: BTreeSet<usize>,
+    letters: usize,
+    /// The picture files the slides draw.
+    files: Vec<PictureFile>,
+    asked: Asked,
+    /// The first and the last slide in view, as the reader was told.
+    view: (usize, usize),
+    /// The slides are all counted, and whether they are all the file has.
+    pub whole: Option<bool>,
+    /// The reader is gone: what is not read stays so.
+    over: bool,
+    /// The slide the view was sent to, where that is the last found so
+    /// far or one beyond it: the view goes there as the slides are found.
+    pub goal: Option<usize>,
+    /// Something is waiting for the slides that were asked for.
+    pub watching: bool,
     held: HashMap<usize, Held>,
     /// The pictures the list asked for at the last draw.
     wanted: Vec<usize>,
@@ -710,16 +937,134 @@ pub struct Show {
 }
 
 impl Show {
-    pub fn new(deck: Deck) -> Self {
-        Show {
-            deck: Arc::new(deck),
+    /// A presentation whose first slides are read.
+    pub fn new(asked: Asked) -> Self {
+        let mut show = Show {
+            size: (0., 0.),
+            slides: Vec::new(),
+            read: BTreeSet::new(),
+            letters: 0,
+            files: Vec::new(),
+            asked,
+            view: (0, 0),
+            whole: None,
+            over: false,
+            goal: None,
+            watching: false,
             held: HashMap::new(),
             wanted: Vec::new(),
             blank: HashSet::new(),
             draw: 0,
             loading: false,
             laid_for: (0., 0.),
+        };
+        show.gain();
+        show
+    }
+
+    /// How many slides the list has.
+    pub fn count(&self) -> usize {
+        self.slides.len()
+    }
+
+    /// A slide, where it is read.
+    pub fn slide(&self, index: usize) -> Option<&Arc<Slide>> {
+        self.slides.get(index)?.as_ref()
+    }
+
+    pub fn file(&self, index: usize) -> Option<&PictureFile> {
+        self.files.get(index)
+    }
+
+    /// Takes what was read since it last did. Says how many places for
+    /// slides that added to the list, or nothing when no news came.
+    pub fn gain(&mut self) -> Option<usize> {
+        let (news, over) = self.asked.0.take(|read, over| {
+            let news = Read {
+                size: read.size,
+                slides: std::mem::take(&mut read.slides),
+                pictures: std::mem::take(&mut read.pictures),
+                count: read.count,
+                whole: read.whole,
+            };
+            (news, over)
+        })?;
+        self.size = news.size;
+        let had = self.slides.len();
+        self.slides.resize(news.count.max(had), None);
+        self.whole = news.whole.or(over.then_some(false));
+        self.over = over;
+        for (place, file) in news.pictures {
+            match self.files.get_mut(place) {
+                Some(known) => *known = file,
+                None => self.files.push(file),
+            }
         }
+        for (index, slide) in news.slides {
+            let Some(place) = self.slides.get_mut(index) else {
+                continue;
+            };
+            self.letters += slide.letters();
+            if let Some(old) = place.replace(Arc::new(slide)) {
+                self.letters = self.letters.saturating_sub(old.letters());
+            }
+            self.read.insert(index);
+        }
+        self.let_go();
+        Some(self.slides.len() - had)
+    }
+
+    /// Lets go of the slides furthest from the view while there are more
+    /// read, or more text in them, than is kept. The ones in view and
+    /// around it stay.
+    fn let_go(&mut self) {
+        let near = self.view.0.saturating_sub(AHEAD)..=self.view.1.saturating_add(AHEAD);
+        let mut gone = Vec::new();
+        while self.read.len() > MOST_HELD || self.letters > MOST_LETTERS {
+            let (Some(&first), Some(&last)) = (self.read.first(), self.read.last()) else {
+                break;
+            };
+            let before = near.start().saturating_sub(first);
+            let after = last.saturating_sub(*near.end());
+            let furthest = if before >= after { first } else { last };
+            if near.contains(&furthest) {
+                break;
+            }
+            self.read.remove(&furthest);
+            if let Some(slide) = self.slides[furthest].take() {
+                self.letters = self.letters.saturating_sub(slide.letters());
+            }
+            gone.push(furthest);
+        }
+        if !gone.is_empty() {
+            self.asked.0.ask(|ask| {
+                ask.gone.extend(gone);
+                false
+            });
+        }
+    }
+
+    /// Says which slides are in view, the first and the last: they are
+    /// read, and the ones around them.
+    pub fn look(&mut self, view: (usize, usize)) {
+        if view != self.view {
+            self.view = view;
+            self.asked.0.ask(|ask| {
+                ask.view = view;
+                true
+            });
+        }
+    }
+
+    /// Slides are still looked for, or some that were asked for have not
+    /// come.
+    pub fn waiting(&self) -> bool {
+        !self.over
+            && (self.whole.is_none()
+                || next(self.view, self.slides.len(), |index| {
+                    self.slides[index].is_some()
+                })
+                .is_some())
     }
 
     /// Before a draw: nothing is wanted until the list says so again. Says
@@ -732,7 +1077,7 @@ impl Show {
 
     /// The list is about to draw this slide, or keeps it ready.
     pub fn want(&mut self, slide: usize) {
-        let Some(slide) = self.deck.slides.get(slide) else {
+        let Some(Some(slide)) = self.slides.get(slide) else {
             return;
         };
         for index in slide.pictures() {
@@ -750,19 +1095,26 @@ impl Show {
     }
 
     /// The picture to decode next: the first the list asked for that is
-    /// neither held nor known to be undrawable.
+    /// not held and not known to be undrawable, or that a slide read since
+    /// draws a good deal wider than it was decoded for.
     pub fn next(&self) -> Option<usize> {
-        self.wanted
-            .iter()
-            .copied()
-            .find(|index| !self.held.contains_key(index) && !self.blank.contains(index))
+        self.wanted.iter().copied().find(|index| {
+            !self.blank.contains(index)
+                && self.held.get(index).is_none_or(|held| {
+                    self.files
+                        .get(*index)
+                        .is_some_and(|file| file.share > held.share * 1.25)
+                })
+        })
     }
 
-    /// Takes a picture that was decoded, or notes that it could not be.
-    /// Gives back the ones let go to make room.
+    /// Takes a picture that was decoded to be drawn across that share of
+    /// a slide, or notes that it could not be. Gives back the ones let go
+    /// to make room.
     pub fn take(
         &mut self,
         index: usize,
+        share: f32,
         picture: Option<Arc<RenderImage>>,
     ) -> Vec<Arc<RenderImage>> {
         let Some(picture) = picture else {
@@ -773,6 +1125,7 @@ impl Show {
         let held = Held {
             picture,
             bytes,
+            share,
             seen: self.draw,
         };
         let mut dropped: Vec<_> = self
@@ -814,6 +1167,11 @@ impl Show {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{Mutex, atomic::AtomicBool},
+        time::Duration,
+    };
+
     use super::*;
 
     #[test]
@@ -928,43 +1286,62 @@ mod tests {
 
     #[test]
     fn pictures_far_from_the_view_are_let_go() {
-        let mut deck = Deck::default();
-        for index in 0..6 {
-            let picture = deck.picture(&format!("p{index}.png"), [0.; 4], 1.);
-            deck.slides.push(Slide {
-                ground: Fill::Picture(picture),
-                shapes: Vec::new(),
-            });
-        }
-        let mut show = Show::new(deck);
+        let mut made = Made::new(6, 6);
+        made.shared = false;
+        let mut show = shown(made);
+        settle(&mut show);
         assert!(show.begin((400., 300.)));
         assert!(!show.begin((400., 300.)));
         show.want(0);
         show.want(1);
         assert_eq!(show.next(), Some(0));
         let third = PICTURES_BYTES / 3;
-        assert!(show.take(0, Some(sheet(third))).is_empty());
+        assert!(show.take(0, 1., Some(sheet(third))).is_empty());
         assert_eq!(show.next(), Some(1));
         // One that cannot be decoded is not asked for again.
-        assert!(show.take(1, None).is_empty());
+        assert!(show.take(1, 1., None).is_empty());
         assert_eq!(show.next(), None);
 
         show.begin((400., 300.));
         show.want(2);
         show.want(3);
-        assert!(show.take(2, Some(sheet(third))).is_empty());
-        assert!(show.take(3, Some(sheet(third))).is_empty());
+        assert!(show.take(2, 1., Some(sheet(third))).is_empty());
+        assert!(show.take(3, 1., Some(sheet(third))).is_empty());
         show.begin((400., 300.));
         show.want(4);
         show.want(3);
         // Over the allowance: the one wanted longest ago goes first, and
         // what the list shows stays.
-        assert_eq!(show.take(4, Some(sheet(third))).len(), 1);
+        assert_eq!(show.take(4, 1., Some(sheet(third))).len(), 1);
         assert!(show.picture(0).is_none());
         assert!(show.picture(2).is_some() && show.picture(3).is_some());
-        assert_eq!(show.take(4, Some(sheet(third * 2))).len(), 2);
+        assert_eq!(show.take(4, 1., Some(sheet(third * 2))).len(), 2);
         assert!(show.picture(3).is_some() && show.picture(4).is_some());
         assert_eq!(show.pictures().len(), 2);
+    }
+
+    #[test]
+    fn a_picture_a_later_slide_draws_wider_is_decoded_again() {
+        let mut show = shown(Made::new(40, 40));
+        settle(&mut show);
+        show.begin((400., 300.));
+        show.want(0);
+        assert_eq!(show.next(), Some(0));
+        let share = show.file(0).unwrap().share;
+        show.take(0, share, Some(sheet(400)));
+        show.take(1, 0.5, Some(sheet(400)));
+        assert_eq!(show.next(), None);
+        show.look((30, 31));
+        settle(&mut show);
+        show.begin((400., 300.));
+        show.want(30);
+        // What there is of it is drawn meanwhile.
+        assert!(show.picture(0).is_some());
+        assert_eq!(show.next(), Some(0));
+        let share = show.file(0).unwrap().share;
+        assert_eq!(show.take(0, share, Some(sheet(800))).len(), 1);
+        // The picture of its own is the first found since the start.
+        assert_eq!(show.next(), Some(AHEAD + 2));
     }
 
     #[test]
@@ -995,5 +1372,293 @@ mod tests {
         assert_eq!((kept.width(), kept.height()), (96, 48));
         assert_eq!(kept.get_pixel(0, 0).0, [9, 0, 0, 255]);
         assert!(drawn(b"not a picture", &half).is_none());
+    }
+
+    /// A presentation of so many slides, found `step` at a time. Each says
+    /// its number, and draws a picture all of them share and one of its
+    /// own.
+    struct Made {
+        slides: usize,
+        step: usize,
+        found: usize,
+        /// The file has more slides than these.
+        cut: bool,
+        /// How long the text of each slide is.
+        letters: usize,
+        /// Every slide draws one picture that is the same for all.
+        shared: bool,
+        /// The slides that were read, in the order they were.
+        read: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl Made {
+        fn new(slides: usize, step: usize) -> Self {
+            Made {
+                slides,
+                step,
+                found: 0,
+                cut: false,
+                letters: 4,
+                shared: true,
+                read: Arc::default(),
+            }
+        }
+    }
+
+    impl Reader for Made {
+        fn size(&self) -> (f32, f32) {
+            (960., 540.)
+        }
+
+        fn find(&mut self) -> (usize, Option<bool>) {
+            self.found = (self.found + self.step).min(self.slides);
+            (self.found, (self.found == self.slides).then_some(!self.cut))
+        }
+
+        fn slide(&mut self, index: usize, deck: &mut Deck) -> Slide {
+            self.read.lock().unwrap().push(index);
+            // One slide draws the picture of all much wider.
+            let share = if index == 30 { 0.9 } else { 0.2 };
+            let own = |deck: &mut Deck| deck.picture(&format!("media/{index}.png"), [0.; 4], 0.5);
+            let ground = if self.shared {
+                deck.picture("media/all.png", [0.; 4], share)
+            } else {
+                own(deck)
+            };
+            let own = own(deck);
+            let run = Run {
+                text: format!("{index:0>width$}", width = self.letters),
+                ..Run::default()
+            };
+            let text = Text {
+                paragraphs: vec![Paragraph {
+                    runs: vec![run],
+                    ..Paragraph::default()
+                }],
+                ..Text::default()
+            };
+            Slide {
+                ground: Fill::Picture(ground),
+                shapes: vec![Shape {
+                    fill: Fill::Picture(own),
+                    inside: Inside::Text(text),
+                    ..Shape::default()
+                }],
+            }
+        }
+    }
+
+    /// Starts a thread on a presentation, as the window does.
+    fn started(made: Made) -> Asked {
+        let asked = Asked::default();
+        let feed = asked.0.clone();
+        std::thread::spawn(move || {
+            let _ends = feed::Ends(&*feed);
+            let mut made = made;
+            serve(&mut made, &feed);
+        });
+        asked
+    }
+
+    fn shown(made: Made) -> Show {
+        let asked = started(made);
+        let never = AtomicBool::new(false);
+        assert!(matches!(asked.0.first(&never), feed::First::Ready));
+        Show::new(asked)
+    }
+
+    /// Takes what comes until nothing more is waited for.
+    fn settle(show: &mut Show) {
+        for _ in 0..10_000 {
+            show.gain();
+            if !show.waiting() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the slides never came");
+    }
+
+    fn read_of(show: &Show) -> Vec<usize> {
+        (0..show.count())
+            .filter(|index| show.slide(*index).is_some())
+            .collect()
+    }
+
+    /// What a slide says, and the files of the pictures it draws with how
+    /// wide each is drawn.
+    fn told(slide: &Slide, files: &[PictureFile]) -> (String, Vec<(String, f32)>) {
+        let said = match &slide.shapes[0].inside {
+            Inside::Text(text) => text.paragraphs[0].runs[0].text.clone(),
+            _ => String::new(),
+        };
+        let pictures = slide
+            .pictures()
+            .map(|index| (files[index].part.clone(), files[index].share))
+            .collect();
+        (said, pictures)
+    }
+
+    #[test]
+    fn the_slides_next_to_read_are_those_in_view_and_then_those_around_it() {
+        let none = |_: usize| false;
+        assert_eq!(next((0, 0), 0, none), None);
+        assert_eq!(next((0, 1), 40, none), Some(0));
+        assert_eq!(next((0, 1), 40, |index| index < 2), Some(2));
+        // After the view before before it, one step at a time.
+        assert_eq!(
+            next((10, 11), 40, |index| (10..=12).contains(&index)),
+            Some(9)
+        );
+        assert_eq!(
+            next((10, 11), 40, |index| (9..=12).contains(&index)),
+            Some(13)
+        );
+        // No further than a few slides, and no further than there are.
+        let near = |index: usize| (10 - AHEAD..=11 + AHEAD).contains(&index);
+        assert_eq!(next((10, 11), 40, near), None);
+        assert_eq!(next((38, 90), 40, |index| index >= 38 - AHEAD), None);
+        assert_eq!(next((90, 95), 40, none), Some(39));
+    }
+
+    #[test]
+    fn slides_read_as_the_view_moves_are_the_slides_read_in_one_go() {
+        let in_one_go = whole(&mut Made::new(40, 40));
+        let made = Made::new(40, 7);
+        let log = made.read.clone();
+        let mut show = shown(made);
+        settle(&mut show);
+        // The length of the list is known, and only its start is read.
+        assert_eq!((show.count(), show.whole), (40, Some(true)));
+        assert_eq!(read_of(&show), (0..=AHEAD).collect::<Vec<_>>());
+        assert_eq!(*log.lock().unwrap(), (0..=AHEAD).collect::<Vec<_>>());
+        let files_then: Vec<String> = show.files.iter().map(|file| file.part.clone()).collect();
+        assert_eq!(files_then.len(), AHEAD + 2);
+        assert_eq!(show.files[0].share, 0.2);
+
+        // A jump far ahead reads what is there, not what was passed over.
+        show.look((30, 31));
+        settle(&mut show);
+        assert_eq!(read_of(&show).len(), (AHEAD + 1) + (2 + 2 * AHEAD));
+        assert!(show.slide(15).is_none() && show.slide(39).is_some());
+        assert_eq!(
+            log.lock().unwrap()[AHEAD + 1..AHEAD + 6],
+            [30, 31, 32, 29, 33]
+        );
+        // The pictures found before keep their places, and the one a later
+        // slide draws wider says so.
+        let files_now: Vec<String> = show.files.iter().map(|file| file.part.clone()).collect();
+        assert_eq!(files_now[..files_then.len()], files_then);
+        assert_eq!(show.files[0].share, 0.9);
+
+        show.look((12, 13));
+        settle(&mut show);
+        assert_eq!(read_of(&show), (0..40).collect::<Vec<_>>());
+        // No slide was read twice.
+        assert_eq!(log.lock().unwrap().len(), 40);
+        for (index, slide) in in_one_go.slides.iter().enumerate() {
+            assert_eq!(
+                told(show.slide(index).unwrap(), &show.files),
+                told(slide, &in_one_go.pictures)
+            );
+        }
+        assert_eq!(show.files.len(), in_one_go.pictures.len());
+    }
+
+    #[test]
+    fn a_presentation_let_go_in_the_middle_is_read_no_further() {
+        // While its slides are still being found.
+        let made = Made::new(1_000_000, 1);
+        let log = made.read.clone();
+        let asked = started(made);
+        let feed = asked.0.clone();
+        let never = AtomicBool::new(false);
+        assert!(matches!(asked.0.first(&never), feed::First::Ready));
+        drop(asked);
+        let mut over = false;
+        for _ in 0..10_000 {
+            over = feed.take(|_, over| over).unwrap_or(over);
+            if over {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(over);
+        assert!(log.lock().unwrap().len() <= AHEAD + 1);
+        // A wait for its first slides that is given up lets it go too.
+        let slow = Feed::default();
+        assert!(matches!(
+            slow.first(&AtomicBool::new(true)),
+            feed::First::Stopped
+        ));
+        let mut made = Made::new(40, 40);
+        serve(&mut made, &slow);
+        assert!(made.read.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_presentation_shorter_than_its_start_is_whole_and_an_empty_one_says_so() {
+        let mut short = shown(Made::new(2, 1));
+        settle(&mut short);
+        assert_eq!((read_of(&short), short.whole), (vec![0, 1], Some(true)));
+        // The view is never asked beyond the slides there are.
+        short.look((5, 9));
+        settle(&mut short);
+        assert_eq!(short.count(), 2);
+
+        let mut cut = Made::new(6, 6);
+        cut.cut = true;
+        let mut cut = shown(cut);
+        settle(&mut cut);
+        assert_eq!((cut.count(), cut.whole), (6, Some(false)));
+
+        let empty = started(Made::new(0, 1));
+        let never = AtomicBool::new(false);
+        assert!(matches!(
+            empty.0.first(&never),
+            feed::First::Failed(NO_SLIDES)
+        ));
+    }
+
+    #[test]
+    fn the_slides_furthest_from_the_view_are_let_go_and_read_again() {
+        let slides = MOST_HELD + 200;
+        let made = Made::new(slides, slides);
+        let log = made.read.clone();
+        let mut show = shown(made);
+        for top in (0..slides).step_by(AHEAD) {
+            show.look((top, top + 1));
+            settle(&mut show);
+        }
+        assert_eq!(read_of(&show), (200..slides).collect::<Vec<_>>());
+        assert_eq!(show.letters, MOST_HELD * 4);
+        let pictures = show.files.len();
+        show.look((0, 1));
+        settle(&mut show);
+        assert_eq!(told(show.slide(0).unwrap(), &show.files).0, "0000");
+        assert_eq!(read_of(&show).len(), MOST_HELD);
+        // The other end of the presentation is now the furthest.
+        assert!(show.slide(slides - 1).is_none() && show.slide(200).is_some());
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|read| **read == 0)
+                .count(),
+            2
+        );
+        // A slide read again finds its pictures where they were.
+        assert_eq!(show.files.len(), pictures);
+
+        // Long texts count before the slides do. Those around the view
+        // stay whatever they hold.
+        let mut wordy = Made::new(40, 40);
+        wordy.letters = MOST_LETTERS / 8;
+        let mut wordy = shown(wordy);
+        settle(&mut wordy);
+        assert_eq!(read_of(&wordy), (0..=AHEAD).collect::<Vec<_>>());
+        wordy.look((30, 31));
+        settle(&mut wordy);
+        assert_eq!(read_of(&wordy), (30 - AHEAD..40).collect::<Vec<_>>());
     }
 }

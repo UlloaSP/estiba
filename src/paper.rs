@@ -22,15 +22,14 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use gpui::RenderImage;
 
-use crate::slides::BLACK;
+use crate::{feed, slides::BLACK};
 
 /// The most pages laid out. A longer document shows its start.
 pub const MOST_PAGES: usize = 1200;
@@ -2691,45 +2690,8 @@ pub fn lay_out(paper: &Paper, measure: &mut dyn Measure, stop: &AtomicBool) -> O
 /// than that are asked for: the window has them a few at a time.
 const BATCH: usize = 16;
 
-#[derive(Default)]
-struct Fed {
-    /// How many pages the window asks for.
-    wanted: usize,
-    /// How many it was given.
-    given: usize,
-    // What it has not taken yet.
-    pages: Vec<Page>,
-    remade: Vec<(usize, Vec<Mark>)>,
-    looks: Option<Vec<Look>>,
-    pictures: Option<Vec<PictureFile>>,
-    said: Option<usize>,
-    /// The pages are all there, and whether they are the whole document.
-    whole: Option<bool>,
-    /// There are no pages and will be none, and why where that is known.
-    failed: Option<Option<&'static str>>,
-    news: bool,
-}
-
-/// What the window that shows a document and the thread that lays it out
-/// tell each other: one how far it wants the pages, the other the pages.
-#[derive(Default)]
-pub struct Feed {
-    fed: Mutex<Fed>,
-    told: Condvar,
-    /// Nobody looks at the document any more.
-    pub stop: AtomicBool,
-}
-
-/// What the start of a document came to.
-pub enum First {
-    Pages,
-    /// There is nothing in it to lay out.
-    Nothing,
-    Failed(&'static str),
-    Stopped,
-}
-
 /// What a window gains of a document since it last asked.
+#[derive(Default)]
 pub struct News {
     pub pages: Vec<Page>,
     /// The heads and feet of earlier pages that changed, by page.
@@ -2737,141 +2699,40 @@ pub struct News {
     pub looks: Option<Vec<Look>>,
     pub pictures: Option<Vec<PictureFile>>,
     pub said: Option<usize>,
+    /// The pages are all there, and whether they are the whole document.
     pub whole: Option<bool>,
 }
 
+/// What the window that shows a document and the thread that lays it out
+/// tell each other: one up to which page it wants them, the other the
+/// pages.
+pub type Feed = feed::Feed<usize, News>;
+/// The hold a window has on a document being laid out.
+pub type Asked = feed::Asked<usize, News>;
+
 impl Feed {
-    fn fed(&self) -> MutexGuard<'_, Fed> {
-        self.fed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    // The side of the window.
-
-    /// Waits for the first pages, for as long as `stop` allows.
-    pub fn first(&self, pages: usize, stop: &AtomicBool) -> First {
-        self.want(pages);
-        let mut fed = self.fed();
-        loop {
-            if let Some(failed) = fed.failed {
-                return failed.map_or(First::Nothing, First::Failed);
-            }
-            if fed.given > 0 {
-                return First::Pages;
-            }
-            if stop.load(Ordering::Relaxed) {
-                drop(fed);
-                self.leave();
-                return First::Stopped;
-            }
-            fed = self
-                .told
-                .wait_timeout(fed, Duration::from_millis(40))
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
-    }
-
     /// Asks for the pages up to one. It never asks for fewer than before.
     pub fn want(&self, pages: usize) {
-        let mut fed = self.fed();
-        if pages > fed.wanted {
-            fed.wanted = pages;
-            self.told.notify_all();
-        }
+        self.ask(|wanted| {
+            let more = pages > *wanted;
+            if more {
+                *wanted = pages;
+            }
+            more
+        });
     }
 
-    pub fn take(&self) -> Option<News> {
-        let mut fed = self.fed();
-        if !std::mem::take(&mut fed.news) {
-            return None;
-        }
-        Some(News {
+    /// The pages laid out since the last look. Where the thread is gone
+    /// without saying so, they are not the whole document.
+    pub fn news(&self) -> Option<News> {
+        self.take(|fed, over| News {
             pages: std::mem::take(&mut fed.pages),
             remade: std::mem::take(&mut fed.remade),
             looks: fed.looks.take(),
             pictures: fed.pictures.take(),
             said: fed.said,
-            whole: fed.whole,
+            whole: fed.whole.or(over.then_some(false)),
         })
-    }
-
-    /// Lets the document go: its thread ends at the next thing it does.
-    pub fn leave(&self) {
-        let _fed = self.fed();
-        self.stop.store(true, Ordering::Relaxed);
-        self.told.notify_all();
-    }
-
-    // The side of the thread.
-
-    /// Waits until more pages are asked for than were given. `None` when
-    /// the window let go.
-    fn wait(&self, done: usize) -> Option<usize> {
-        let mut fed = self.fed();
-        loop {
-            if self.stop.load(Ordering::Relaxed) {
-                return None;
-            }
-            if fed.wanted > done {
-                return Some(fed.wanted);
-            }
-            fed = self.told.wait(fed).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    fn give(
-        &self,
-        handed: Handed,
-        pictures: Option<Vec<PictureFile>>,
-        said: Option<usize>,
-        whole: Option<bool>,
-    ) {
-        let mut fed = self.fed();
-        fed.given += handed.pages.len();
-        fed.pages.extend(handed.pages);
-        fed.remade.extend(handed.remade);
-        if handed.looks.is_some() {
-            fed.looks = handed.looks;
-        }
-        if pictures.is_some() {
-            fed.pictures = pictures;
-        }
-        fed.said = said;
-        fed.whole = whole;
-        fed.news = true;
-        self.told.notify_all();
-    }
-
-    /// Says there are no pages, and why where that is known.
-    pub fn fail(&self, reason: Option<&'static str>) {
-        let mut fed = self.fed();
-        if fed.given == 0 && fed.failed.is_none() {
-            fed.failed = Some(reason);
-        }
-        self.told.notify_all();
-    }
-
-    /// Says nothing more will come, whatever state that leaves: called
-    /// when the thread ends, so that no window waits for one that is gone.
-    pub fn end(&self) {
-        let mut fed = self.fed();
-        if fed.given == 0 {
-            fed.failed.get_or_insert(None);
-        } else if fed.whole.is_none() {
-            fed.whole = Some(false);
-            fed.news = true;
-        }
-        self.told.notify_all();
-    }
-}
-
-/// The hold a window has on a document being laid out. Dropping it lets
-/// the document go.
-pub struct Asked(pub Arc<Feed>);
-
-impl Drop for Asked {
-    fn drop(&mut self) {
-        self.0.leave();
     }
 }
 
@@ -2927,7 +2788,10 @@ impl<'a> Layout<'a> {
             // asked for: it has the first of them while the rest are
             // laid out.
             let given = self.engine.turned.len() - self.engine.pages.len();
-            let Some(wanted) = self.feed.wait(given) else {
+            let wanted = self
+                .feed
+                .wait(|wanted| (*wanted > given).then_some(*wanted));
+            let Some(wanted) = wanted else {
                 return;
             };
             if self.engine.go(wanted.min(given + BATCH)) || self.feed.stop.load(Ordering::Relaxed) {
@@ -2944,12 +2808,22 @@ impl<'a> Layout<'a> {
             );
             let changed = std::mem::replace(&mut self.pictures, now) != now;
             let whole = finished.then_some(!(self.engine.cut || self.engine.full));
-            self.feed.give(
-                self.engine.hand(),
-                changed.then(|| paper.pictures.clone()),
-                self.engine.said,
-                whole,
-            );
+            let handed = self.engine.hand();
+            let pictures = changed.then(|| paper.pictures.clone());
+            let said = self.engine.said;
+            self.feed.give(|fed| {
+                fed.pages.extend(handed.pages);
+                fed.remade.extend(handed.remade);
+                if handed.looks.is_some() {
+                    fed.looks = handed.looks;
+                }
+                if pictures.is_some() {
+                    fed.pictures = pictures;
+                }
+                fed.said = said;
+                fed.whole = whole;
+                true
+            });
             if finished {
                 return;
             }
@@ -3025,7 +2899,7 @@ impl Sheets {
     /// Takes what was laid out since it last did. Says how many pages
     /// that added, or nothing when no news came.
     pub fn gain(&mut self) -> Option<usize> {
-        let news = self.asked.0.take()?;
+        let news = self.asked.0.news()?;
         let added = news.pages.len();
         self.pages.extend(news.pages.into_iter().map(Arc::new));
         for (page, margin) in news.remade {
@@ -3142,7 +3016,10 @@ impl Sheets {
 
 #[cfg(test)]
 pub mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::feed::First;
 
     /// Letters half as wide as they are tall, in any family.
     pub struct Even;
@@ -3838,7 +3715,7 @@ pub mod tests {
     /// Waits for news of a document, which a thread is laying out.
     fn news(feed: &Feed) -> News {
         for _ in 0..5000 {
-            if let Some(news) = feed.take() {
+            if let Some(news) = feed.news() {
                 return news;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -3887,12 +3764,13 @@ pub mod tests {
                 read(a_page_each(40), &feed);
                 feed.end();
             });
-            assert!(matches!(feed.first(3, &never), First::Pages));
+            feed.want(3);
+            assert!(matches!(feed.first(&never), First::Ready));
             let first = news(&feed);
             assert_eq!((first.pages.len(), first.whole), (3, None));
             // No further than asked.
             std::thread::sleep(Duration::from_millis(30));
-            assert!(feed.take().is_none());
+            assert!(feed.news().is_none());
             feed.want(5);
             let next = news(&feed);
             assert_eq!((next.pages.len(), next.whole), (2, None));
@@ -3901,7 +3779,7 @@ pub mod tests {
             // waits for, and says the pages are not the whole document.
             feed.leave();
         });
-        assert_eq!(feed.take().map(|news| news.whole), Some(Some(false)));
+        assert_eq!(feed.news().map(|news| news.whole), Some(Some(false)));
     }
 
     #[test]
@@ -3919,10 +3797,10 @@ pub mod tests {
         for block in whole.blocks {
             paper.blocks.push(block);
             assert!(layout.put(&mut paper));
-            came.extend(feed.take().map(|news| news.pages.len()));
+            came.extend(feed.news().map(|news| news.pages.len()));
         }
         layout.end(&mut paper);
-        came.extend(feed.take().map(|news| news.pages.len()));
+        came.extend(feed.news().map(|news| news.pages.len()));
         assert_eq!(came, [16, 16, 16, 12]);
     }
 
@@ -3935,25 +3813,17 @@ pub mod tests {
                 read(a_page_each(4), &feed);
                 feed.end();
             });
-            assert!(matches!(feed.first(100, &never), First::Pages));
+            feed.want(100);
+            assert!(matches!(feed.first(&never), First::Ready));
         });
-        let all = feed.take().unwrap();
+        let all = feed.news().unwrap();
         assert_eq!((all.pages.len(), all.whole), (4, Some(true)));
         assert_eq!(all.pages[0].words(), "1 of 4 p0");
 
-        // Nothing in it, a reader that fails, and a wait that is given up.
+        // Nothing in it.
         let empty = Feed::default();
         empty.want(8);
         read(Paper::default(), &empty);
-        assert!(matches!(empty.first(8, &never), First::Nothing));
-        let broken = Feed::default();
-        broken.fail(Some("broken"));
-        assert!(matches!(broken.first(8, &never), First::Failed("broken")));
-        let slow = Feed::default();
-        assert!(matches!(
-            slow.first(8, &AtomicBool::new(true)),
-            First::Stopped
-        ));
-        assert!(slow.stop.load(Ordering::Relaxed));
+        assert!(matches!(empty.first(&never), First::Nothing));
     }
 }

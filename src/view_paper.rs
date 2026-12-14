@@ -37,12 +37,12 @@ use windows::{
 
 use crate::{
     app::Estiba,
+    feed::{Ends, First},
     files::Entry,
     lang::tf,
     office,
     paper::{
-        Asked, Face, Feed, First, Kept, Kind, Layout, Look, Mark, Measure, Page, PictureFile,
-        Sheets, stand_in,
+        Asked, Face, Kept, Kind, Layout, Look, Mark, Measure, Page, PictureFile, Sheets, stand_in,
     },
     preview::DocState,
     slides,
@@ -78,20 +78,13 @@ pub fn open(
     if !office::is_paper(path) {
         return Ok(None);
     }
-    let asked = Asked(Arc::new(Feed::default()));
+    let asked = Asked::default();
     let (feed, path) = (asked.0.clone(), path.to_path_buf());
     let started = std::thread::Builder::new()
         .name("paper".into())
         .stack_size(4 << 20)
         .spawn(move || {
-            // However the thread ends, nobody is left waiting for it.
-            struct Ends<'a>(&'a Feed);
-            impl Drop for Ends<'_> {
-                fn drop(&mut self) {
-                    self.0.end();
-                }
-            }
-            let _ends = Ends(&feed);
+            let _ends = Ends(&*feed);
             // The lines are broken with the fonts of this machine, here
             // and not in the window.
             let mut fonts = Fonts::new(fonts);
@@ -105,8 +98,9 @@ pub fn open(
     if started.is_err() {
         return Ok(None);
     }
-    match asked.0.first(FIRST, stop) {
-        First::Pages => Ok(Some(asked)),
+    asked.0.want(FIRST);
+    match asked.0.first(stop) {
+        First::Ready => Ok(Some(asked)),
         First::Nothing => Ok(None),
         First::Failed(reason) => Err(reason),
         First::Stopped => Err(office::STOPPED),
