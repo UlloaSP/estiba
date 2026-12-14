@@ -474,19 +474,20 @@ impl Estiba {
                 document
                     .scroll
                     .remeasure_items(had.saturating_sub(1)..had + added);
-                // The view was sent beyond the slides there were.
-                let top = document.scroll.logical_scroll_top().item_ix;
-                let to = (top + show.owed).min(show.count() - 1);
-                if to > top {
-                    show.owed -= to - top;
+            }
+            // The view was sent to the end of the slides there were, or
+            // beyond it.
+            if let Some(goal) = show.goal {
+                let last = show.count().saturating_sub(1);
+                if added > 0 {
                     document.scroll.scroll_to(ListOffset {
-                        item_ix: to,
+                        item_ix: goal.min(last),
                         offset_in_item: px(0.),
                     });
                 }
-            }
-            if show.whole.is_some() {
-                show.owed = 0;
+                if show.whole.is_some() || goal < last {
+                    show.goal = None;
+                }
             }
             cx.notify();
         }
@@ -559,19 +560,18 @@ impl Estiba {
         let (_, tall) = card(show.size, document.room.get());
         let on_show = slide_on_show(top.item_ix, into, tall, slides);
         let back_to_its_top = by < 0 && on_show == top.item_ix && into > EDGE + 1.;
+        // At the end of the slides found so far in a file that is still
+        // looked through, the view cannot say how far it was sent: the last
+        // slide of a list never reaches the top.
+        let from = show.goal.filter(|_| by > 0).unwrap_or(on_show);
         let asked = if back_to_its_top {
             on_show.saturating_add_signed(by as isize + 1)
         } else {
-            on_show.saturating_add_signed(by as isize)
+            from.saturating_add_signed(by as isize)
         };
         let to = asked.min(slides - 1);
-        // Further than the slides found so far in a file that is still
-        // looked through: the view goes on as they are found.
-        show.owed = if by > 0 && show.whole.is_none() {
-            show.owed + (asked - to)
-        } else {
-            0
-        };
+        // The view goes on to it as the slides are found.
+        show.goal = (by > 0 && show.whole.is_none() && asked >= slides - 1).then_some(asked);
         document.scroll.scroll_to(ListOffset {
             item_ix: to,
             offset_in_item: px(0.),

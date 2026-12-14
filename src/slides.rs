@@ -919,9 +919,9 @@ pub struct Show {
     pub whole: Option<bool>,
     /// The reader is gone: what is not read stays so.
     over: bool,
-    /// How many slides beyond the ones counted the view was asked to go:
-    /// it goes there as they are.
-    pub owed: usize,
+    /// The slide the view was sent to, where that is the last found so
+    /// far or one beyond it: the view goes there as the slides are found.
+    pub goal: Option<usize>,
     /// Something is waiting for the slides that were asked for.
     pub watching: bool,
     held: HashMap<usize, Held>,
@@ -949,7 +949,7 @@ impl Show {
             view: (0, 0),
             whole: None,
             over: false,
-            owed: 0,
+            goal: None,
             watching: false,
             held: HashMap::new(),
             wanted: Vec::new(),
