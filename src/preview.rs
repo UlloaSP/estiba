@@ -48,8 +48,14 @@ const PIECES_KEPT: usize = 24;
 /// The longest side of a picture Windows decodes for the preview. The whole
 /// window asks for it again, larger.
 const PICTURE_SIDE: u32 = 1600;
-/// How much of a Markdown file is read. A longer one shows its start.
-const MARKDOWN_BYTES: u64 = 192 * 1024;
+/// How much of a Markdown or an HTML file is read at first, and how much
+/// further each time the view comes near the end of what it has.
+const PAGE_BYTES: u64 = 256 * 1024;
+/// How many times a page is read further. Past them it shows its start.
+const PAGE_STEPS: u32 = 31;
+/// How far from the end of what it has, in pixels and besides two heights
+/// of the view, the page reads further.
+pub const PAGE_AHEAD: f32 = 3000.;
 /// The widest and the tallest a picture of a page is kept. A larger one is
 /// made smaller: a page shows it no wider than its text.
 const PAGE_PICTURE: (u32, u32) = (1440, 2880);
@@ -169,14 +175,20 @@ pub struct Document {
     /// drawn for.
     pub room: Rc<Cell<(f32, f32)>>,
     drawn_for: (f32, f32),
+    /// How many times the page was read further into its file.
+    step: u32,
 }
 
 pub enum DocState {
     Reading,
     Page {
         blocks: Rc<Vec<Block>>,
-        /// There is more in the file than the page shows.
+        /// There is more in the file than the page shows, and it stays
+        /// that way.
         cut: bool,
+        /// There is more in the file, read when the view comes near the
+        /// end of these blocks.
+        more: bool,
     },
     /// The slides of a presentation.
     Deck(Show),
@@ -189,7 +201,9 @@ pub enum DocState {
 }
 
 enum Made {
-    Page(Vec<Block>, bool),
+    /// The blocks, whether the page is cut short, and whether more of it
+    /// can be read.
+    Page(Vec<Block>, bool, bool),
     /// The hold on a presentation whose first slides are read.
     Deck(slides::Asked),
     Book(sheet::Feed),
@@ -249,8 +263,7 @@ fn page_picture(source: &Source) -> Option<(Arc<RenderImage>, (u32, u32))> {
 
 /// Decodes the pictures of a page. One that cannot be shown leaves the
 /// words the document has for it, or nothing.
-fn with_pictures(blocks: Vec<Block>, stop: &AtomicBool) -> Vec<Block> {
-    let mut pixels = 0;
+fn with_pictures(blocks: Vec<Block>, mut pixels: u64, stop: &AtomicBool) -> Vec<Block> {
     blocks
         .into_iter()
         .filter_map(|mut block| {
@@ -305,6 +318,65 @@ fn pictures_of(state: DocState) -> Vec<Arc<RenderImage>> {
     }
 }
 
+/// The blocks of a Markdown or an HTML page from the block `keep` on, read
+/// `step` steps into the file, with whether the page is cut short and
+/// whether more of it can be read. The file is read from its start each
+/// time: where a block ends is only known by reading up to it. `pixels` is
+/// what the pictures before `keep` take.
+fn page(
+    path: &Path,
+    kind: DocKind,
+    step: u32,
+    keep: usize,
+    pixels: u64,
+    stop: &AtomicBool,
+) -> Result<(Vec<Block>, bool, bool), &'static str> {
+    let steps = step as usize + 1;
+    let most_bytes = PAGE_BYTES * steps as u64;
+    let most_blocks = markdown::MOST_BLOCKS * steps;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(most_bytes).read_to_end(&mut bytes))
+        .map_err(|_| en!("This file could not be read."))?;
+    let (mut blocks, full) = match kind {
+        DocKind::Markdown => {
+            let text = String::from_utf8_lossy(&bytes);
+            markdown::blocks(text.trim_start_matches('\u{feff}'), most_blocks)
+        }
+        _ => html::blocks(
+            &markup::text_of(&bytes),
+            path.parent(),
+            most_blocks,
+            markdown::MOST_PICTURES * steps,
+        ),
+    };
+    let goes_on = full || bytes.len() as u64 == most_bytes;
+    let more = goes_on && step < PAGE_STEPS;
+    blocks.drain(..keep.min(blocks.len()));
+    let blocks = match kind {
+        DocKind::Html => with_pictures(blocks, pixels, stop),
+        _ => blocks,
+    };
+    Ok((blocks, goes_on && !more, more))
+}
+
+/// What the drawn pictures of some blocks take, in pixels.
+fn pixels_of(blocks: &[Block]) -> u64 {
+    blocks
+        .iter()
+        .filter_map(|block| match &block.part {
+            Part::Picture(markdown::Picture {
+                source: Source::Drawn(picture),
+                ..
+            }) => Some(picture.size(0)),
+            _ => None,
+        })
+        .map(|size| {
+            u64::from(size.width.0.unsigned_abs()) * u64::from(size.height.0.unsigned_abs())
+        })
+        .sum()
+}
+
 /// Reads a document and makes what the preview draws of it.
 fn make(
     path: &Path,
@@ -316,34 +388,12 @@ fn make(
 ) -> Result<Made, &'static str> {
     const WORDLESS: &str = en!("This file has no text to show.");
     match kind {
-        DocKind::Markdown => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|file| file.take(MARKDOWN_BYTES).read_to_end(&mut bytes))
-                .map_err(|_| en!("This file could not be read."))?;
-            let text = String::from_utf8_lossy(&bytes);
-            let (blocks, cut) = markdown::blocks(text.trim_start_matches('\u{feff}'));
+        DocKind::Markdown | DocKind::Html => {
+            let (blocks, cut, more) = page(path, kind, 0, 0, 0, stop)?;
             if blocks.is_empty() {
                 return Err(WORDLESS);
             }
-            Ok(Made::Page(
-                blocks,
-                cut || bytes.len() as u64 == MARKDOWN_BYTES,
-            ))
-        }
-        DocKind::Html => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|file| file.take(html::MOST_BYTES).read_to_end(&mut bytes))
-                .map_err(|_| en!("This file could not be read."))?;
-            let (blocks, cut) = html::blocks(&markup::text_of(&bytes), path.parent());
-            if blocks.is_empty() {
-                return Err(WORDLESS);
-            }
-            Ok(Made::Page(
-                with_pictures(blocks, stop),
-                cut || bytes.len() as u64 == html::MOST_BYTES,
-            ))
+            Ok(Made::Page(blocks, cut, more))
         }
         DocKind::Office => {
             // The first slides of a presentation: the rest are read as
@@ -360,7 +410,7 @@ fn make(
                 return Ok(Made::Paper(asked));
             }
             let (blocks, cut) = office::page(path, stop)?;
-            Ok(Made::Page(with_pictures(blocks, stop), cut))
+            Ok(Made::Page(with_pictures(blocks, 0, stop), cut, false))
         }
         DocKind::Font => {
             let font = font::read(path, room.0, room.1)?;
@@ -787,6 +837,85 @@ impl Estiba {
         .detach();
     }
 
+    /// Reads further into the page in the preview, in the background. The
+    /// view asks when it draws a block near the last one it has.
+    pub fn more_page(&mut self, cx: &mut Context<Self>) {
+        if self.previews.reading {
+            return;
+        }
+        let Some(document) = &mut self.previews.document else {
+            return;
+        };
+        let DocState::Page {
+            blocks, more: true, ..
+        } = &document.state
+        else {
+            return;
+        };
+        self.previews.reading = true;
+        document.step += 1;
+        // The last block may be one the end of the read cut short.
+        let keep = blocks.len().saturating_sub(1);
+        let pixels = pixels_of(&blocks[..keep]);
+        let (path, kind, step) = (document.path.clone(), document.kind, document.step);
+        let stop = document.stop.clone();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn({
+                    let stop = stop.clone();
+                    async move { page(&path, kind, step, keep, pixels, &stop) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.reading = false;
+                cx.notify();
+                // The cursor may be on another file by now.
+                let Some(document) = &mut this.previews.document else {
+                    return;
+                };
+                if !Arc::ptr_eq(&document.stop, &stop) {
+                    return;
+                }
+                let DocState::Page { blocks, cut, more } = &mut document.state else {
+                    return;
+                };
+                match read {
+                    Ok((tail, now_cut, now_more)) if !tail.is_empty() => {
+                        let old = blocks.len();
+                        let page = Rc::make_mut(blocks);
+                        this.old_pictures
+                            .extend(page.drain(keep..).filter_map(|block| match block.part {
+                                Part::Picture(markdown::Picture {
+                                    source: Source::Drawn(picture),
+                                    ..
+                                }) => Some(picture),
+                                _ => None,
+                            }));
+                        page.extend(tail);
+                        // A splice puts a view that starts in the block it
+                        // replaces at the top of that block.
+                        let top = document.scroll.logical_scroll_top();
+                        document.scroll.splice(keep..old, page.len() - keep);
+                        if top.item_ix >= keep {
+                            document.scroll.scroll_to(top);
+                        }
+                        // The list measures what a splice brings only as
+                        // it comes into view, and the view would seem to
+                        // be at the end of the page until then.
+                        document.scroll.remeasure_items(keep..page.len());
+                        // A block that all of this did not end is drawn as
+                        // one piece, and would only get slower to draw.
+                        let stuck = page.len() == old && now_more;
+                        (*cut, *more) = (now_cut || stuck, now_more && !stuck);
+                    }
+                    // The file is shorter now, or cannot be read.
+                    _ => *more = false,
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Reads the document under the cursor in the background, lets go of the
     /// one the cursor left, and draws the specimen of a font again when its
     /// room changes.
@@ -814,6 +943,7 @@ impl Estiba {
                 scroll: ListState::new(0, ListAlignment::Top, px(400.)),
                 room: Rc::new(Cell::new((0., 0.))),
                 drawn_for: (0., 0.),
+                step: 0,
             });
             if let Some(old) = std::mem::replace(&mut self.previews.document, next) {
                 old.stop.store(true, Ordering::Relaxed);
@@ -873,7 +1003,7 @@ impl Estiba {
                     return;
                 }
                 let state = match made {
-                    Ok(Made::Page(blocks, cut)) => {
+                    Ok(Made::Page(blocks, cut, more)) => {
                         // Every block is measured once, so that a screen
                         // forward is a screen and not a guess.
                         document.scroll =
@@ -882,6 +1012,7 @@ impl Estiba {
                         DocState::Page {
                             blocks: Rc::new(blocks),
                             cut,
+                            more,
                         }
                     }
                     // A slide is as tall as the next: none is drawn, or
@@ -1220,6 +1351,54 @@ impl Estiba {
 mod tests {
     use super::*;
     use crate::archive::tests::{FILES, scratch, write_zip};
+
+    #[test]
+    fn a_page_read_in_steps_is_the_page_read_in_one_go() {
+        let dir = scratch("page");
+        let words = "some words to fill a line up ".repeat(50);
+        let markdown: String = (0..600)
+            .map(|n| {
+                format!("## Part {n}\n\n{words}*{n}* and [more](https://example.com/{n}).\n\n")
+            })
+            .collect();
+        let html: String = (0..600)
+            .map(|n| {
+                format!(
+                    "<h2>Part {n}</h2>\n<p>{words}<em>{n}</em> and <a href=\"/{n}\">more</a>.</p>\n"
+                )
+            })
+            .collect();
+        let stop = AtomicBool::new(false);
+        for (name, kind, text) in [
+            ("long.md", DocKind::Markdown, &markdown),
+            ("long.html", DocKind::Html, &html),
+        ] {
+            assert!(text.len() as u64 > 3 * PAGE_BYTES);
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            let (mut blocks, cut, mut more) = page(&path, kind, 0, 0, 0, &stop).unwrap();
+            assert!(more && !cut);
+            let mut step = 0;
+            while more {
+                step += 1;
+                // The read ends in the middle of the last block.
+                let keep = blocks.len() - 1;
+                let (tail, cut, goes_on) = page(&path, kind, step, keep, 0, &stop).unwrap();
+                assert!(!cut);
+                blocks.truncate(keep);
+                blocks.extend(tail);
+                more = goes_on;
+            }
+            assert!(step >= 3);
+            let whole = match kind {
+                DocKind::Markdown => markdown::blocks(text, usize::MAX).0,
+                _ => html::blocks(text, path.parent(), usize::MAX, 0).0,
+            };
+            assert_eq!(blocks.len(), whole.len());
+            assert!(blocks == whole);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn an_archive_is_summed_up_for_its_preview() {
