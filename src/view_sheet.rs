@@ -3,9 +3,16 @@
 //! it, whatever the theme: only the letters of its columns, the numbers of
 //! its rows, the bars it scrolls by and the tabs are Estiba's. Nothing but
 //! the cells in view is drawn, so a sheet of a million rows scrolls like
-//! one of ten.
+//! one of ten. Nothing but the rows in view and a little more is read
+//! either: the view says which rows it shows, and draws what is there of
+//! them. A row that is not read yet is empty, with its number fainter.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ContentMask, Context, Corners,
@@ -19,8 +26,8 @@ use smallvec::SmallVec;
 
 use crate::{
     app::Estiba,
-    files::{Entry, format_count},
-    lang::{t, tf, tn},
+    files::Entry,
+    lang::tn,
     numfmt::{self, GENERAL_WIDTH, Locale},
     preview::DocState,
     sheet::{
@@ -249,7 +256,7 @@ fn area(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
 
 /// All that a draw of a sheet needs, taken from the state before it.
 struct Scene {
-    book: Arc<Book>,
+    book: Arc<Mutex<Book>>,
     on: usize,
     scrolled: (f64, f64),
     zoom: f32,
@@ -945,14 +952,16 @@ impl Painter<'_> {
 /// Draws the sheet on show into the room it has: the cells in view, the
 /// letters and the numbers at their sides, and the bars.
 fn paint(bounds: Bounds<Pixels>, scene: &Scene, hovered: bool, window: &mut Window, cx: &mut App) {
-    let Some(sheet) = scene.book.sheets.get(scene.on) else {
+    // The reader waits the moment a draw takes before it hands more over.
+    let book = scene.book.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(sheet) = book.sheets.get(scene.on) else {
         return;
     };
     let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let frame = Frame::of(sheet, room, scene.zoom, scene.scrolled);
     let scale = window.scale_factor().max(0.5);
     let mut painter = Painter {
-        book: &scene.book,
+        book: &book,
         sheet,
         frame: &frame,
         locale: Locale::here(),
@@ -1091,7 +1100,7 @@ fn paint(bounds: Bounds<Pixels>, scene: &Scene, hovered: bool, window: &mut Wind
     // The letters of the columns and the numbers of the rows.
     let text_system = window.text_system().clone();
     let size = (11. * frame.zoom).round();
-    let head = |text: String| {
+    let head = |text: String, tint: u32| {
         let run = TextRun {
             len: text.len(),
             font: Font {
@@ -1101,7 +1110,7 @@ fn paint(bounds: Bounds<Pixels>, scene: &Scene, hovered: bool, window: &mut Wind
                 weight: FontWeight::NORMAL,
                 style: FontStyle::Normal,
             },
-            color: c(TEXT_2),
+            color: c(tint),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -1113,7 +1122,7 @@ fn paint(bounds: Bounds<Pixels>, scene: &Scene, hovered: bool, window: &mut Wind
         let within = area(left + band.from, top, left + band.to, top + frame.head.1);
         window.with_content_mask(Some(ContentMask { bounds: within }), |window| {
             for column in painter.spans(band, false) {
-                let line = head(letters(column.index));
+                let line = head(letters(column.index), TEXT_2);
                 let x = (column.from + column.to - f32::from(line.width)) / 2.;
                 if f32::from(line.width) + 2. <= column.to - column.from {
                     let _ = line.paint(
@@ -1136,7 +1145,13 @@ fn paint(bounds: Bounds<Pixels>, scene: &Scene, hovered: bool, window: &mut Wind
         let within = area(left, top + band.from, left + frame.head.0, top + band.to);
         window.with_content_mask(Some(ContentMask { bounds: within }), |window| {
             for row in painter.spans(band, true) {
-                let line = head((row.index + 1).to_string());
+                // A row that is not read yet has a fainter number.
+                let tint = if sheet.known.has(row.index) {
+                    TEXT_2
+                } else {
+                    TEXT_3
+                };
+                let line = head((row.index + 1).to_string(), tint);
                 let tall = f32::from(line.ascent + line.descent).ceil();
                 let x = left + (frame.head.0 - f32::from(line.width)) / 2.;
                 if tall <= row.to - row.from + 2. {
@@ -1226,21 +1241,62 @@ impl Estiba {
     fn sheet_frame(&mut self) -> Option<(Frame, &mut Show)> {
         let zoom = text_scale();
         let (show, room) = self.book_on_show()?;
-        let scrolled = show.scrolled.get(show.on).copied()?;
-        let frame = Frame::of(show.sheet()?, room, zoom, scrolled);
+        let frame = {
+            let book = show.feed.book();
+            Frame::of(book.sheets.get(show.on)?, room, zoom, show.place().scrolled)
+        };
         Some((frame, show))
     }
 
-    /// Moves the sheet on show by so many of its own pixels.
+    /// Notes the row at the top of what scrolls of the sheet on show, where
+    /// the view stays while more of the sheet is read.
+    fn hold_sheet_row(&mut self) {
+        let Some((frame, show)) = self.sheet_frame() else {
+            return;
+        };
+        let top = (show.place().scrolled.1 != f64::MAX)
+            .then(|| {
+                let book = show.feed.book();
+                let rows = &book.sheets.get(show.on)?.rows;
+                let at = frame.still.1 + frame.scrolled.1;
+                let row = rows.at(at);
+                Some((row, at - rows.start(row)))
+            })
+            .flatten();
+        show.place_mut().top = top;
+    }
+
+    /// Puts the sheet on show back at the row it was at, after rows above
+    /// it were read and turned out to be of another height.
+    fn settle_sheet(&mut self) {
+        let Some((frame, show)) = self.sheet_frame() else {
+            return;
+        };
+        let Some((row, into)) = show.place().top else {
+            return;
+        };
+        let start = match show.feed.book().sheets.get(show.on) {
+            Some(sheet) => sheet.rows.start(row),
+            None => return,
+        };
+        show.place_mut().scrolled.1 = (start + into - frame.still.1).max(0.);
+    }
+
+    /// Moves the sheet on show by so many of its own pixels. All the way
+    /// down is its end, wherever that turns out to be once it is read.
     pub fn scroll_sheet(&mut self, across: f64, down: f64) {
         let Some((frame, show)) = self.sheet_frame() else {
             return;
         };
-        let on = show.on;
-        show.scrolled[on] = (
+        show.place_mut().scrolled = (
             (frame.scrolled.0 + across).clamp(0., frame.most.0),
-            (frame.scrolled.1 + down).clamp(0., frame.most.1),
+            if down == f64::MAX {
+                f64::MAX
+            } else {
+                (frame.scrolled.1 + down).clamp(0., frame.most.1)
+            },
         );
+        self.hold_sheet_row();
     }
 
     fn sheet_wheel(&mut self, delta: ScrollDelta) {
@@ -1283,12 +1339,10 @@ impl Estiba {
             } else {
                 let screen = f64::from((track / frame.zoom) * 0.9);
                 let by = if along < at { -screen } else { screen };
-                let on = show.on;
-                let scrolled = &mut show.scrolled[on];
                 if down {
-                    scrolled.1 = (frame.scrolled.1 + by).clamp(0., frame.most.1);
+                    self.scroll_sheet(0., by);
                 } else {
-                    scrolled.0 = (frame.scrolled.0 + by).clamp(0., frame.most.0);
+                    self.scroll_sheet(by, 0.);
                 }
             }
             return true;
@@ -1305,12 +1359,15 @@ impl Estiba {
             return false;
         };
         let to = frame.scrolled_to(down, if down { y } else { x } - grip);
-        let on = show.on;
-        if down {
-            show.scrolled[on] = (frame.scrolled.0, to);
+        show.place_mut().scrolled = if !down {
+            (to, frame.scrolled.1)
+        } else if to >= frame.most.1 {
+            // Held at the bottom, it stays at the end as the sheet is read.
+            (frame.scrolled.0, f64::MAX)
         } else {
-            show.scrolled[on] = (to, frame.scrolled.1);
-        }
+            (frame.scrolled.0, to)
+        };
+        self.hold_sheet_row();
         true
     }
 
@@ -1319,10 +1376,11 @@ impl Estiba {
         let Some((show, _)) = self.book_on_show() else {
             return;
         };
+        let sheets = show.feed.book().sheets.len();
         let to = show
             .on
             .saturating_add_signed(by as isize)
-            .min(show.book.sheets.len().saturating_sub(1));
+            .min(sheets.saturating_sub(1));
         self.show_sheet(to);
     }
 
@@ -1350,6 +1408,41 @@ impl Estiba {
         }
     }
 
+    /// Draws the workbook under the cursor again whenever more of it is
+    /// read, for as long as it is the one on show.
+    pub fn watch_sheets(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.previews.document else {
+            return;
+        };
+        let stop = document.stop.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let busy = this.update(cx, |this, cx| {
+                    let document = this.previews.document.as_mut()?;
+                    let DocState::Book(show) = &mut document.state else {
+                        return None;
+                    };
+                    if !Arc::ptr_eq(&document.stop, &stop) {
+                        return None;
+                    }
+                    let (read, busy) = (show.feed.stamp(), show.feed.busy());
+                    if std::mem::replace(&mut show.seen, read) != read {
+                        this.settle_sheet();
+                        cx.notify();
+                    }
+                    Some(busy)
+                });
+                let Ok(Some(busy)) = busy else {
+                    break;
+                };
+                // Often while the reader is at work, seldom while it rests.
+                let pause = Duration::from_millis(if busy { 40 } else { 120 });
+                cx.background_executor().timer(pause).await;
+            }
+        })
+        .detach();
+    }
+
     /// Decodes the next picture the sheet on show is waiting for, in the
     /// background, one at a time.
     pub fn load_sheet_pictures(&mut self, cx: &mut Context<Self>) {
@@ -1362,19 +1455,15 @@ impl Estiba {
         if show.loading {
             return;
         }
-        let Some(index) = show.next() else {
+        let Some((index, file)) = show.next() else {
             return;
         };
         show.loading = true;
-        let (path, stop, book) = (
-            document.path.clone(),
-            document.stop.clone(),
-            show.book.clone(),
-        );
+        let (path, stop) = (document.path.clone(), document.stop.clone());
         cx.spawn(async move |this, cx| {
             let picture = cx
                 .background_spawn(async move {
-                    let pixels = slides::pixels(&path, book.pictures.get(index)?)?;
+                    let pixels = slides::pixels(&path, &file)?;
                     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
                 })
                 .await;
@@ -1398,7 +1487,14 @@ impl Estiba {
 
     /// The tabs of the sheets, along the bottom as a workbook has them.
     fn sheet_tabs(&self, show: &Show, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = show.book.sheets.iter().enumerate().map(|(index, sheet)| {
+        let sheets: Vec<(SharedString, Option<u32>)> = show
+            .feed
+            .book()
+            .sheets
+            .iter()
+            .map(|sheet| (SharedString::new(sheet.name.as_str()), sheet.tab))
+            .collect();
+        let tabs = sheets.into_iter().enumerate().map(|(index, (name, tint))| {
             let on = index == show.on;
             div()
                 .id(("sheet-tab", index))
@@ -1422,7 +1518,7 @@ impl Estiba {
                 }))
                 // The colour the file gives the tab, as a dot before its
                 // name.
-                .when_some(sheet.tab, |tab, tint| {
+                .when_some(tint, |tab, tint| {
                     tab.child(
                         div()
                             .size(px(8.))
@@ -1431,7 +1527,7 @@ impl Estiba {
                             .bg(colour(tint)),
                     )
                 })
-                .child(clipped(SharedString::new(sheet.name.as_str())))
+                .child(clipped(name))
         });
         div()
             .id("sheet-tabs")
@@ -1465,34 +1561,42 @@ impl Estiba {
         }) else {
             return around.frame.into_any_element();
         };
-        let Some(sheet) = show.sheet() else {
+        let zoom = text_scale();
+        let scrolled = show.place().scrolled;
+        let looked = {
+            let book = show.feed.book();
+            book.sheets.get(show.on).map(|sheet| {
+                // The rows in view are the ones to read first.
+                let frame = Frame::of(sheet, document.room.get(), zoom, scrolled);
+                if let Some(band) = frame.bands(true).last() {
+                    let tall = f64::from((band.to - band.from).max(0.) / frame.zoom);
+                    show.ask(sheet.rows.at(band.at), sheet.rows.at(band.at + tall));
+                }
+                let pictures = sheet
+                    .pictures
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(place, placed)| Some((place, show.picture(placed.picture)?)))
+                    .collect();
+                (book.more, pictures)
+            })
+        };
+        let Some((more, pictures)) = looked else {
             return around.frame.into_any_element();
         };
-        let count = |count: u32| format_count(u64::from(count));
-        let place = match sheet.cut {
-            Some((0, _)) => Some(t("Left out: the workbook is too large").to_string()),
-            Some((rows, Some(all))) if all > rows => {
-                Some(tf!("The first {} of {} rows", count(rows), count(all)))
-            }
-            Some((rows, _)) => Some(tf!("The first {} rows", count(rows))),
-            None if show.book.more > 0 => Some(tn!(
-                show.book.more,
+        let place = (more > 0).then(|| {
+            tn!(
+                more,
                 "{} more sheet is not shown.",
                 "{} more sheets are not shown."
-            )),
-            None => None,
-        };
+            )
+        });
         let scene = Scene {
-            book: show.book.clone(),
+            book: show.feed.shared(),
             on: show.on,
-            scrolled: show.scrolled.get(show.on).copied().unwrap_or_default(),
-            zoom: text_scale(),
-            pictures: sheet
-                .pictures
-                .iter()
-                .enumerate()
-                .filter_map(|(place, placed)| Some((place, show.picture(placed.picture)?)))
-                .collect(),
+            scrolled,
+            zoom,
+            pictures,
             held: show.held.map(|(down, _)| down),
         };
         let room = document.room.clone();
@@ -1591,20 +1695,11 @@ impl Estiba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sheet::{Axis, Cell, Row};
+    use crate::sheet::Axis;
 
     fn sheet(columns: u32, rows: u32) -> Sheet {
         let mut sheet = Sheet::new("S".into(), Axis::new(64.), Axis::new(20.));
-        sheet.filled = vec![Row {
-            index: rows - 1,
-            style: None,
-            cells: vec![Cell {
-                column: columns - 1,
-                style: 0,
-                value: Value::Number(1.),
-            }],
-        }];
-        sheet.settle();
+        sheet.used = (columns, rows);
         sheet
     }
 
