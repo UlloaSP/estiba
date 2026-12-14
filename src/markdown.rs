@@ -367,16 +367,16 @@ impl Reader {
     }
 }
 
-/// The blocks of a Markdown text, and whether there were more than a page
-/// holds.
-pub fn blocks(text: &str) -> (Vec<Block>, bool) {
+/// The blocks of a Markdown text, `most` of them at most, and whether there
+/// were more.
+pub fn blocks(text: &str, most: usize) -> (Vec<Block>, bool) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut reader = Reader::default();
     for event in Parser::new_ext(text, options) {
-        if reader.blocks.len() >= MOST_BLOCKS {
+        if reader.blocks.len() >= most {
             return (reader.blocks, true);
         }
         match event {
@@ -417,7 +417,11 @@ mod tests {
     use super::*;
 
     fn parts(text: &str) -> Vec<Part> {
-        blocks(text).0.into_iter().map(|block| block.part).collect()
+        blocks(text, MOST_BLOCKS)
+            .0
+            .into_iter()
+            .map(|block| block.part)
+            .collect()
     }
 
     #[test]
@@ -446,8 +450,10 @@ mod tests {
 
     #[test]
     fn lists_keep_their_depth_and_their_numbers() {
-        let (read, cut) =
-            blocks("- one\n- two\n  1. first\n  2. second\n\n     more\n- [x] done\n\ntext\n");
+        let (read, cut) = blocks(
+            "- one\n- two\n  1. first\n  2. second\n\n     more\n- [x] done\n\ntext\n",
+            MOST_BLOCKS,
+        );
         assert!(!cut);
         let seen: Vec<_> = read
             .iter()
@@ -477,6 +483,7 @@ mod tests {
         let (read, _) = blocks(
             "---\ntitle: hidden\n---\n\n```rust\nfn main() {\n\tprintln!();\n}\n```\n\n> quoted\n\n\
              ***\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n<p align=\"center\">gone</p>\n",
+            MOST_BLOCKS,
         );
         assert_eq!(
             read[0].part,
@@ -524,7 +531,7 @@ mod tests {
     #[test]
     fn a_long_file_is_cut() {
         let text = "line\n\n".repeat(MOST_BLOCKS + 10);
-        let (read, cut) = blocks(&text);
+        let (read, cut) = blocks(&text, MOST_BLOCKS);
         assert!(cut);
         assert_eq!(read.len(), MOST_BLOCKS);
     }

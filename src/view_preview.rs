@@ -18,7 +18,7 @@ use crate::{
     hex,
     lang::{t, tf},
     markdown::{self, Block, Marker, Part, Rich},
-    preview::{DocKind, DocState, Hex, PictureState, Room, Sum, SumState, hex_line_h},
+    preview::{DocKind, DocState, Hex, PAGE_AHEAD, PictureState, Room, Sum, SumState, hex_line_h},
     theme::*,
     ui::{clipped, icon, meter, tip, tool_button},
     view_browse::{message, whole},
@@ -461,7 +461,12 @@ impl Estiba {
 
     /// A Markdown file as a page, the text of an Office document, or the
     /// specimen of a font.
-    pub fn render_document(&self, around: Around, entry: &Entry) -> AnyElement {
+    pub fn render_document(
+        &self,
+        around: Around,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let document = self.previews.document.as_ref();
         let Some(document) = document.filter(|document| document.path == entry.path) else {
             return around.frame.into_any_element();
@@ -507,10 +512,12 @@ impl Estiba {
                     .when_some(picture, |area, picture| area.child(whole(img(picture)))),
             );
         }
-        let (blocks, cut) = match &document.state {
-            DocState::Page { blocks, cut } => (blocks.clone(), *cut),
-            _ => (Rc::new(Vec::new()), false),
+        let (blocks, cut, more) = match &document.state {
+            DocState::Page { blocks, cut, more } => (blocks.clone(), *cut, *more),
+            _ => (Rc::new(Vec::new()), false, false),
         };
+        let page = document.scroll.clone();
+        let this = cx.weak_entity();
         around.show(
             cut.then(|| t("The start of it").to_string()),
             div()
@@ -521,11 +528,35 @@ impl Estiba {
                 .overflow_hidden()
                 .child(
                     list(document.scroll.clone(), move |index, _, _| {
-                        page_block(&blocks[index], index == 0, index + 1 == blocks.len())
-                            .into_any_element()
+                        // The page may have grown since this was built.
+                        match blocks.get(index) {
+                            Some(block) => page_block(block, index == 0, index + 1 == blocks.len())
+                                .into_any_element(),
+                            None => div().into_any_element(),
+                        }
                     })
                     .size_full(),
-                ),
+                )
+                .when(more, |area| {
+                    // The list measures every block it has, so it cannot
+                    // tell which are in view. This comes after it and reads
+                    // more of the file when the view is near the end.
+                    area.child(
+                        canvas(
+                            move |_, _, cx| {
+                                let left = page.max_offset_for_scrollbar().y
+                                    + page.scroll_px_offset_for_scrollbar().y;
+                                let ahead = page.viewport_bounds().size.height * 2.;
+                                if left < ahead + px(PAGE_AHEAD) {
+                                    let _ = this.update(cx, |this, cx| this.more_page(cx));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                }),
         )
     }
 

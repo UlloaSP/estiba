@@ -14,14 +14,12 @@ use std::{
 
 use crate::{
     markdown::{
-        Block, CODE, EMPHASIS, LINK, MOST_BLOCKS, MOST_PICTURES, Marker, Part, Pen, Picture, Rich,
-        STRONG, STRUCK, Source, UNDERLINED, in_letters, in_roman,
+        Block, CODE, EMPHASIS, LINK, Marker, Part, Pen, Picture, Rich, STRONG, STRUCK, Source,
+        UNDERLINED, in_letters, in_roman,
     },
     markup::{Token, Tokens, attribute, decoded},
 };
 
-/// How much of an HTML file is read. A longer one shows its start.
-pub const MOST_BYTES: u64 = 4 << 20;
 /// A picture written into the page that is larger than this is left out.
 const MOST_PICTURE: usize = 16 << 20;
 const MOST_TABLE_ROWS: usize = 200;
@@ -134,6 +132,7 @@ struct Reader<'a> {
     code: Option<String>,
     tables: Vec<Table>,
     pictures: usize,
+    most_pictures: usize,
 }
 
 fn marks_of(name: &str, attributes: &str) -> u8 {
@@ -457,7 +456,7 @@ impl Reader<'_> {
         let says = attribute(attributes, "alt")
             .map(|says| says.trim().to_string())
             .unwrap_or_default();
-        let found = (self.pictures < MOST_PICTURES)
+        let found = (self.pictures < self.most_pictures)
             .then(|| attribute(attributes, "src"))
             .flatten()
             .and_then(|src| source(&src, self.folder));
@@ -746,11 +745,18 @@ impl Reader<'_> {
     }
 }
 
-/// The blocks of an HTML text, and whether there were more than a page
-/// holds. `folder` is where the file is, for the pictures beside it.
-pub fn blocks(text: &str, folder: Option<&Path>) -> (Vec<Block>, bool) {
+/// The blocks of an HTML text, and whether there were more than `most` of
+/// them. `folder` is where the file is, for the pictures beside it, of which
+/// `most_pictures` are taken.
+pub fn blocks(
+    text: &str,
+    folder: Option<&Path>,
+    most: usize,
+    most_pictures: usize,
+) -> (Vec<Block>, bool) {
     let mut reader = Reader {
         folder,
+        most_pictures,
         blocks: Vec::new(),
         stack: Vec::new(),
         unseen: 0,
@@ -767,7 +773,7 @@ pub fn blocks(text: &str, folder: Option<&Path>) -> (Vec<Block>, bool) {
     };
     let mut tokens = Tokens::new(text);
     while let Some(token) = tokens.next() {
-        if reader.blocks.len() >= MOST_BLOCKS {
+        if reader.blocks.len() >= most {
             return (reader.blocks, true);
         }
         match token {
@@ -800,9 +806,10 @@ pub fn blocks(text: &str, folder: Option<&Path>) -> (Vec<Block>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::{MOST_BLOCKS, MOST_PICTURES};
 
     fn read(text: &str) -> Vec<Block> {
-        blocks(text, None).0
+        blocks(text, None, MOST_BLOCKS, MOST_PICTURES).0
     }
 
     fn parts(text: &str) -> Vec<Part> {
@@ -957,6 +964,8 @@ mod tests {
              <img src=\"notes.txt\"><img src=\"icon.png\" width=16>\
              <img src=\"data:text/html;base64,aGk=\"><img src=\"../up.jpg\"></p>",
             Some(folder),
+            MOST_BLOCKS,
+            MOST_PICTURES,
         )
         .0
         .into_iter()
@@ -1020,7 +1029,12 @@ mod tests {
 
     #[test]
     fn a_long_page_is_cut() {
-        let (read, cut) = blocks(&"<p>line</p>".repeat(MOST_BLOCKS + 10), None);
+        let (read, cut) = blocks(
+            &"<p>line</p>".repeat(MOST_BLOCKS + 10),
+            None,
+            MOST_BLOCKS,
+            MOST_PICTURES,
+        );
         assert!(cut);
         assert_eq!(read.len(), MOST_BLOCKS);
     }

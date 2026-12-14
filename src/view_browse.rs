@@ -2121,7 +2121,7 @@ impl Estiba {
                 self.render_sheets(around, entry, cx)
             }
             Preview::Document if self.previews.paper() => self.render_paper(around, entry, cx),
-            Preview::Document => self.render_document(around, entry),
+            Preview::Document => self.render_document(around, entry, cx),
             Preview::Folder { entries, error } => {
                 let folders = entries.iter().filter(|child| child.is_dir).count() as u64;
                 let file_count = entries.len() as u64 - folders;
